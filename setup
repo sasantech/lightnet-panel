@@ -1,44 +1,147 @@
 #!/usr/bin/env bash
-# Bootstrap a new host without storing any GitHub credentials.
 set -euo pipefail
 
+repo=https://github.com/sasantech/lightnet-panel.git
+project=lightnet-private
+target=/srv/lightnet-panel
+backup_root=/var/backups/lightnet-panel
+fail() { echo "$*" >&2; exit 1; }
+dc() { docker compose -p "$project" -f compose.personal.yaml -f personal/public.yaml --profile https --profile issue "$@"; }
+
+# Only manage the public installer's checkout and explicitly named Compose project.
+check_checkout() {
+    [[ -d .git && ! -L .git && -f compose.personal.yaml && -f personal/public.yaml ]] ||
+        fail 'Unrecognized directory. No files replaced.'
+    case "$(git remote get-url origin)" in
+        "$repo"|git@github.com:sasantech/lightnet-panel.git) ;;
+        *) fail 'Unexpected repository. Nothing changed.' ;;
+    esac
+    [[ $(git branch --show-current) == main && -z $(git status --porcelain --untracked-files=no) ]] ||
+        fail 'Expected a clean main branch. Save your local edits first.'
+}
+
+latest() {
+    GIT_TERMINAL_PROMPT=0 git -c credential.helper= fetch --no-tags "$repo" main
+    git merge --ff-only FETCH_HEAD
+}
+
+# Use a consistent SQLite snapshot, including the credential key when present.
+snapshot() {
+    install -d -m 700 "$backup_root"
+    local file
+    file=$(mktemp "$backup_root/pre-change-XXXXXXXX.tar")
+    dc run --rm --no-deps -T --entrypoint python app - >"$file" <<'PY'
+import pathlib, sqlite3, sys, tarfile, tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    db=sqlite3.connect("file:/data/light.db?mode=ro",uri=True)
+    path=pathlib.Path(tmp)/"light.db"
+    copy=sqlite3.connect(path)
+    db.backup(copy)
+    if copy.execute("pragma integrity_check").fetchone()!=("ok",):
+        sys.exit("Database check failed")
+    copy.close()
+    with tarfile.open(fileobj=sys.stdout.buffer,mode="w|") as archive:
+        archive.add(path,"light.db")
+        key=pathlib.Path("/data/credentials.key")
+        if key.exists():
+            archive.add(key,"credentials.key")
+PY
+    tar -tf "$file" | grep -Fx light.db >/dev/null
+    echo "Private backup (contains sensitive data): $file"
+}
+
+check_project() {
+    docker info >/dev/null
+    local owner
+    owner=$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}' "${project}_db")
+    [[ $owner == "$project" ]] || fail 'Unexpected database owner.'
+    [[ -f .env && ! -L .env ]] || fail 'Missing .env. Restore the original configuration first.'
+    dc config -q
+}
+
+manage() {
+    local choice reply
+    printf '\nLightnet Panel  |  %s\n1) Update (keep data and admin)\n2) Reinstall (rebuild, keep data and admin)\n3) Uninstall\n0) Exit\n' "$target"
+    read -rp 'Choose [0-3]: ' choice
+    case "$choice" in
+        0|'') return ;;
+        1|2|3) ;;
+        *) fail 'Invalid choice.' ;;
+    esac
+    check_checkout
+    if [[ ! -f .env ]] && ! docker volume inspect "${project}_db" >/dev/null 2>&1; then
+        [[ $choice != 3 ]] || fail 'No configured installation found. Local files retained.'
+        echo 'Only a source checkout found. Continuing first installation.'
+        latest
+        sh prerequisites.sh
+        sh install.sh
+        return
+    fi
+    check_project
+    if [[ $choice == 3 ]]; then
+        read -rp 'Remove panel containers? Type REMOVE to confirm: ' reply
+        [[ $reply == REMOVE ]] || return 0
+        snapshot
+        dc down
+        echo 'Containers removed. Data, certificates, source and backup retained.'
+        read -rp 'Optional: type DELETE-DATA to erase the database and certificates, or Enter to keep: ' reply
+        if [[ $reply == DELETE-DATA ]]; then
+            dc down --volumes
+            rm -- .env
+            echo 'Panel volumes removed. Source files and private backup retained.'
+        fi
+        return
+    fi
+    if [[ $choice == 2 ]]; then
+        read -rp 'Recreate all panel containers? Type REINSTALL: ' reply
+        [[ $reply == REINSTALL ]] || return 0
+    fi
+    snapshot
+    latest
+    dc config -q
+    if [[ $choice == 2 ]]; then
+        dc build --no-cache app inventory-reader ssh-connect
+        dc up -d --no-build --force-recreate --wait --wait-timeout 120
+    else
+        dc build app inventory-reader ssh-connect
+        dc up -d --no-build --wait --wait-timeout 120
+    fi
+    dc exec -T app python -c 'import sqlite3,sys; db=sqlite3.connect("file:/data/light.db?mode=ro",uri=True); sys.exit(0 if db.execute("select 1 from config where k=?",("admin",)).fetchone() else "No admin configured. Follow README recovery steps.")'
+    echo 'Panel ready. Sign in with your existing account.'
+}
+
 main() {
-    local target=/srv/lightnet-panel
-    [[ $EUID == 0 && $(uname -m) == x86_64 && -t 0 ]] || {
-        echo 'Run as root in an interactive Linux amd64 terminal.' >&2
-        exit 1
-    }
-    shopt -s nullglob dotglob
-    local -a contents
-    for target in /srv/lightnet-panel /srv/lightnet-panel-new; do
-        if [[ -L "$target" || ( -e "$target" && ! -d "$target" ) ]]; then
-            echo "Unsafe installation path: $target" >&2
-            exit 1
-        fi
-        if [[ -e "$target/.env" || -L "$target/.env" ]]; then
-            echo "Configuration exists in $target. See README for recovery. Nothing changed." >&2
-            exit 1
-        fi
-        contents=("$target"/*)
-        if (( ${#contents[@]} == 0 )); then break; fi
-        echo "Keeping existing files in $target untouched."
-    done
-    if (( ${#contents[@]} )); then
-        echo 'Both paths contain files. See README for recovery.' >&2
-        exit 1
-    fi
-    if command -v docker >/dev/null && docker volume inspect lightnet-private_db >/dev/null 2>&1; then
-        echo 'Existing Lightnet database detected. See README for recovery.' >&2
-        exit 1
-    fi
-    echo "Installation directory: $target"
+    [[ $EUID == 0 && $(uname -m) == x86_64 && -t 0 ]] || fail 'Run as root in an interactive Linux amd64 terminal.'
     . /etc/os-release
-    case "$ID" in ubuntu|debian) ;; *) echo 'Ubuntu or Debian required'; exit 1;; esac
+    case "$ID" in ubuntu|debian) ;; *) fail 'Ubuntu or Debian required';; esac
+    unset PANEL_IP COMPOSE_PROFILES COMPOSE_PROJECT_NAME
+    shopt -s nullglob dotglob
+    local path configured='' checkout=''
+    local -a contents
+    for path in "$target" "$target-new"; do
+        [[ ! -L "$path" && ( ! -e "$path" || -d "$path" ) ]] || fail "Unsafe path: $path"
+        if [[ -e "$path/.env" || -L "$path/.env" ]]; then
+            [[ -z $configured ]] || fail 'Two configurations found. Verify the active installation first.'
+            configured=$path
+        elif [[ -d "$path/.git" && -f "$path/compose.personal.yaml" ]]; then
+            checkout=${checkout:-$path}
+        fi
+    done
+    if [[ -n $configured || -n $checkout ]]; then
+        target=${configured:-$checkout}
+        cd "$target"
+        manage
+        return
+    fi
+    contents=("$target"/*)
+    (( ${#contents[@]} == 0 )) || fail "Unrecognized files in $target. Nothing changed."
+    if command -v docker >/dev/null && docker volume inspect "${project}_db" >/dev/null 2>&1; then
+        fail 'Database exists without a checkout. Restore the original configuration first.'
+    fi
     apt-get update
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove ca-certificates git
     mkdir -p /srv
-    GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone --depth 1 --branch main \
-        https://github.com/sasantech/lightnet-panel.git "$target"
+    GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone --depth 1 --branch main "$repo" "$target"
     cd "$target"
     sh prerequisites.sh
     sh install.sh
