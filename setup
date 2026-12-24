@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Bootstrap a new host without storing any GitHub credentials.
+set -euo pipefail
+
+main() {
+    local target=/srv/lightnet-panel
+    [[ $EUID == 0 && $(uname -m) == x86_64 && -t 0 ]] || {
+        echo 'Run as root in an interactive Linux amd64 terminal.' >&2
+        exit 1
+    }
+    [[ ! -e "$target" && ! -L "$target" ]] || {
+        echo "Existing $target detected. Nothing changed." >&2
+        exit 1
+    }
+    . /etc/os-release
+    case "$ID" in ubuntu|debian) ;; *) echo 'Ubuntu or Debian required'; exit 1;; esac
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove ca-certificates git
+    mkdir -p /srv
+    GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone --depth 1 --branch main \
+        https://github.com/sasantech/lightnet-panel.git "$target"
+    cd "$target"
+    sh prerequisites.sh
+    sh install.sh
+}
+
+main
