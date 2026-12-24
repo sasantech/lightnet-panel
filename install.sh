@@ -19,8 +19,11 @@ if not ip.is_global or str(ip) not in [a['local'] for i in json.loads(subprocess
 PY
 echo 'HTTPS on TCP 8443. TCP 80 for HTTP-01. Your IP will appear in public certificate logs.'
 printf "Accept Let's Encrypt terms (https://letsencrypt.org/repository/) and enable these listeners? Type YES: "
-read -r answer
-[ "$answer" = YES ] || exit 1
+read -r answer || answer=
+case "$answer" in
+    [Yy][Ee][Ss]) ;;
+    *) echo 'Installation cancelled. Run setup again to resume.' >&2; exit 1 ;;
+esac
 export PANEL_IP="$addr"
 mkdir -p engines
 dc config -q
