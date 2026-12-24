@@ -30,7 +30,7 @@ snapshot() {
     install -d -m 700 "$backup_root"
     local file
     file=$(mktemp "$backup_root/pre-change-XXXXXXXX.tar")
-    dc run --rm --no-deps -T --entrypoint python app - >"$file" <<'PY'
+    dc run --pull never --rm --no-deps -T --entrypoint python app - >"$file" <<'PY'
 import pathlib, sqlite3, sys, tarfile, tempfile
 with tempfile.TemporaryDirectory() as tmp:
     db=sqlite3.connect("file:/data/light.db?mode=ro",uri=True)
@@ -59,9 +59,11 @@ check_project() {
     dc config -q
 }
 
+load_images() { sh personal/runtime.sh; }
+
 manage() {
     local choice reply
-    printf '\nLightnet Panel  |  %s\n1) Update (keep data and admin)\n2) Reinstall (rebuild, keep data and admin)\n3) Uninstall\n0) Exit\n' "$target"
+    printf '\nLightnet Panel  |  %s\n1) Update (keep data and admin)\n2) Reinstall (reload images, keep data and admin)\n3) Uninstall\n0) Exit\n' "$target"
     read -rp 'Choose [0-3]: ' choice
     case "$choice" in
         0|'') return ;;
@@ -99,12 +101,11 @@ manage() {
     snapshot
     latest
     dc config -q
+    load_images
     if [[ $choice == 2 ]]; then
-        dc build --no-cache app inventory-reader ssh-connect
-        dc up -d --no-build --force-recreate --wait --wait-timeout 120
+        dc up -d --pull never --no-build --force-recreate --wait --wait-timeout 120
     else
-        dc build app inventory-reader ssh-connect
-        dc up -d --no-build --wait --wait-timeout 120
+        dc up -d --pull never --no-build --wait --wait-timeout 120
     fi
     dc exec -T app python -c 'import sqlite3,sys; db=sqlite3.connect("file:/data/light.db?mode=ro",uri=True); sys.exit(0 if db.execute("select 1 from config where k=?",("admin",)).fetchone() else "No admin configured. Follow README recovery steps.")'
     echo 'Panel ready. Sign in with your existing account.'

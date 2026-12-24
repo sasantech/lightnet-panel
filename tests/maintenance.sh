@@ -8,12 +8,12 @@ base=$PWD
 cd "$backup_root"
 touch .env
 dc() {
-    if [[ $1 == build ]]; then set -- build app; fi
     docker compose -p "$project" -f "$base/compose.personal.yaml" "$@"
 }
 trap 'dc down -v --rmi local; rm -rf "$backup_root"' EXIT
 check_checkout() { :; }
 latest() { :; }
+load_images() { :; }
 check_project() { docker volume inspect "${project}_db" >/dev/null; }
 dc up -d --build --wait app
 dc exec -T app python - <<'PY'

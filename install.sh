@@ -27,17 +27,9 @@ esac
 export PANEL_IP="$addr"
 mkdir -p engines
 dc config -q
-if [ "${LIGHTNET_LOCAL:-0}" = 1 ]; then
-    sh personal/runtime.sh
-elif [ ! -f .local-runtime ] && ! dc build app inventory-reader ssh-connect; then
-    echo 'Build failed. Trying the verified GitHub runtime.'
-    sh personal/runtime.sh
-fi
-if [ -f .local-runtime ]; then
-    dc build app inventory-reader ssh-connect
-fi
+sh personal/runtime.sh
 printf 'PANEL_IP=%s\n' "$addr" > .env
-dc up -d --wait app
+dc up -d --pull never --no-build --wait app
 dc exec app flask --app personal_app setup
 sh personal/activate.sh
 echo "Login: https://$addr:8443/  Username: admin"

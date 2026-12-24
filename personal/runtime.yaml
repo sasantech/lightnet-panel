@@ -1,14 +1,19 @@
 services:
-  app: &local
-    build:
-      dockerfile: Dockerfile.local
-      pull: false
-      network: none
-  inventory-reader: *local
-  ssh-connect: *local
+  app:
+    build: !reset null
+    image: localhost/lightnet/panel:ca200d8
+    pull_policy: never
+  inventory-reader:
+    build: !reset null
+    image: localhost/lightnet/panel:ca200d8
+    pull_policy: never
+  ssh-connect:
+    build: !reset null
+    image: localhost/lightnet/panel:ca200d8
+    pull_policy: never
   web:
-    image: lightnet-local/nginx:1
+    image: localhost/lightnet/nginx:1
     pull_policy: never
   issuer:
-    image: lightnet-local/certbot:1
+    image: localhost/lightnet/certbot:1
     pull_policy: never
