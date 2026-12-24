@@ -2,7 +2,7 @@ const pages={
  dashboard:t('Dashboard','داشبورد'),
  servers:t('Servers','سرورها'), tunnels:t('Tunnels','تونل‌ها'),topology:t('Topology','توپولوژی'),accounts:t('Providers','ارائه‌دهندگان'),dns:'CDN',
  notes:t('Notes','یادداشت‌ها'),backup:t('Backup & Restore','پشتیبان و بازیابی'),
- security:t('Security','امنیت'),audit:t('Activity log','گزارش فعالیت'),settings:t('Settings','تنظیمات')
+ security:t('Security','امنیت'),audit:t('Activity log','گزارش فعالیت'),settings:t('Settings','تنظیمات'),update:t('Update','به‌روزرسانی')
 }
 const entries=Object.entries, keys=Object.keys, count=o=>keys(o).length
 const box=(p,c)=>{const el=add(p,'div','');el.className=c;return el}
@@ -36,7 +36,8 @@ const icons=[
  'M4 10a8 8 0 1 1 1 7 M4 4v6h6 M12 8v5l3 2',
  'M2 12h5l3-8 4 16 3-8h5',
  'M12 2l9 4v6q0 6-9 10-9-4-9-10V6z M8 12l3 3 5-6',
- 'M3 7h4m4 0h10 M3 17h10m4 0h4 M7 5h4v4H7z M13 15h4v4h-4z'
+ 'M3 7h4m4 0h10 M3 17h10m4 0h4 M7 5h4v4H7z M13 15h4v4h-4z',
+ 'M20 6v5h-5 M20 11a8 8 0 1 0-2 7 M12 7v9 M8 12l4 4 4-4'
 ]
 for(const [key,title] of entries(pages)){
  const a=anchors[key]=add(nav,'a','')
@@ -198,11 +199,84 @@ function watchStatus(key,signal,render){
  window.addEventListener('hashchange',refresh,{signal})
  refresh()
 }
+function updatePage(root){
+ const card=box(root,'sheet update-card')
+ add(card,'h2',t('Lightnet Panel updates','به‌روزرسانی پنل Lightnet'))
+ const versions=box(card,'update-versions')
+ function version(title){
+  const cell=box(versions,'')
+  add(cell,'small',title)
+  return add(cell,'bdi','—')
+ }
+ const current=version(t('Installed version','نسخهٔ فعلی'))
+ const latest=version(t('Latest on GitHub','آخرین نسخهٔ گیت‌هاب'))
+ const status=add(card,'p','')
+ status.setAttribute('role','status')
+ const buttons=box(card,'tools')
+ const refresh=action(buttons,t('Check for updates','بررسی نسخهٔ جدید'),()=>load('check'))
+ const apply=action(buttons,t('Update now','به‌روزرسانی'),async()=>{
+  const selected=info
+  if(await askPanel(t('Update Lightnet Panel?','پنل به‌روز شود؟'),
+   t('A local backup will be created before restarting the panel. Your data and sign-in stay in place.',
+     'قبل از ری‌استارت پنل بکاپ محلی گرفته می‌شود. اطلاعات و مشخصات ورود شما حفظ می‌شوند.'),
+   t('Update now','به‌روزرسانی'),[[t('Version','نسخه'),selected.latest]])){
+   load('apply',selected.commit)
+  }
+ })
+ apply.className='primary'
+ apply.hidden=true
+ const hints={
+  checking:t('Checking GitHub…','در حال بررسی گیت‌هاب…'),
+  updating:t('Backing up and updating. The panel may disconnect briefly.','در حال پشتیبان‌گیری و به‌روزرسانی؛ ممکن است پنل لحظاتی قطع شود.'),
+  checkFailed:t('Could not read the GitHub version. Check connectivity and try again.','دریافت نسخه از گیت‌هاب ناموفق بود. اتصال را بررسی و دوباره تلاش کنید.'),
+  failed:t('Update failed. Check the updater service log before retrying.','به‌روزرسانی ناموفق بود. گزارش سرویس lightnet-updater را بررسی کنید.'),
+  expired:t('Check the latest version again before updating.','قبل از نصب دوباره نسخه را بررسی کنید.'),
+  unavailable:t('The host update service is unavailable. Run the installer once and choose Update.','سرویس به‌روزرسانی در دسترس نیست. یک بار نصب‌کننده را با گزینهٔ ۱ اجرا کنید.')
+ }
+ let timer,info,attempt=0
+ async function load(action,commit){
+  clearTimeout(timer)
+  refresh.disabled=apply.disabled=true
+  if(action==='check')status.textContent=hints.checking
+  const result=await api('panelUpdate',{action,commit,confirm:action==='apply'},false,true)
+  if(!result){
+   if(++attempt<60){timer=setTimeout(()=>load('status'),3000);return}
+   refresh.disabled=false
+   status.textContent=hints.unavailable
+   return
+  }
+  attempt=0
+  info=result
+  current.textContent=info.current
+  latest.textContent=info.latest||'—'
+  const busy=['updating','checking'].includes(info.status)
+  const newer=info.latest&&info.latest.localeCompare(info.current,'en',{numeric:true})>0
+  refresh.disabled=busy
+  apply.disabled=apply.hidden=!(info.status==='ready'&&newer)
+  status.textContent=hints[info.status]||(newer?t('New version available','نسخهٔ جدید موجود است'):t('Up to date','نسخهٔ فعلی به‌روز است'))
+  if(busy)timer=setTimeout(()=>load('status'),2000)
+  if(info.status==='idle')load('check')
+  if(info.status==='done'&&initialVersion&&info.current!==initialVersion)location.reload()
+ }
+ let initialVersion
+ return async()=>{
+  if(timer)clearTimeout(timer)
+  if(!initialVersion){
+   const initial=await api('panelUpdate',{action:'status'},false,true)
+   initialVersion=initial?.current
+   if(initial&&['checking','updating','failed','done'].includes(initial.status))return load('status')
+  }
+  load('check')
+ }
+}
+const openUpdates=updatePage(sections.update)
 function route(){
  const page=location.hash.slice(1).split('?')[0]
  const key=Object.hasOwn(pages,page)?page:'dashboard'
  for(const k of keys(pages)){sections[k].hidden=k!==key;anchors[k].classList.toggle('current',key===k)}
  updatePin(key)
+ if(key==='update'&&sections.update.dataset.open!=='yes')openUpdates()
+ sections.update.dataset.open=key==='update'?'yes':'no'
  for(const k of keys(pages))anchors[k].setAttribute('aria-current',key===k?'page':'false')
  const notice=$('#service-notice')
  if(notice)notice.hidden=key!=='dns'

@@ -691,7 +691,7 @@ def workspace_state(d):
 
 @app.post("/api/<op>")
 def handle(op):
-    if op not in {"sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
+    if op not in {"panelUpdate","sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
                   "zones","records","dns","note","export","restore","tunnel"}:
         return {"error":"unknown"},404
     if not session.get("csrf") or request.headers.get("X-CSRF") != session["csrf"]:
@@ -705,6 +705,9 @@ def handle(op):
         return {}
     if op != "login" and not session.get("admin"):
         return {"error":"login"},401
+    if op=="panelUpdate":
+        import panel_update
+        return jsonify(data=panel_update.request(d))
     if op=="state":
         return jsonify(data=workspace_state(d))
     if op=="provisionStatus":

@@ -22,18 +22,24 @@ check_checkout() {
 
 latest() {
     GIT_TERMINAL_PROMPT=0 git -c credential.helper= fetch --no-tags "$repo" main
+    if [[ -n ${expected_commit:-} ]]; then
+        [[ $(git rev-parse FETCH_HEAD) == "$expected_commit" ]] || fail 'Release changed. Check again.'
+    fi
     git merge --ff-only FETCH_HEAD
 }
 
 # Use a consistent SQLite snapshot, including the credential key when present.
 snapshot() {
     install -d -m 700 "$backup_root"
-    local file
+    local file mount
+    mount=$(docker volume inspect -f '{{.Mountpoint}}' "${project}_db")
+    [[ -f "$mount/light.db" && ! -L "$mount/light.db" ]] || fail 'Missing local database. No changes made.'
     file=$(mktemp "$backup_root/pre-change-XXXXXXXX.tar")
-    dc run --pull never --rm --no-deps -T --entrypoint python app - >"$file" <<'PY'
+    python3 -I - "$mount" >"$file" <<'PY'
 import pathlib, sqlite3, sys, tarfile, tempfile
 with tempfile.TemporaryDirectory() as tmp:
-    db=sqlite3.connect("file:/data/light.db?mode=ro",uri=True)
+    root=pathlib.Path(sys.argv[1])
+    db=sqlite3.connect((root/"light.db").as_uri()+"?mode=ro",uri=True)
     path=pathlib.Path(tmp)/"light.db"
     copy=sqlite3.connect(path)
     db.backup(copy)
@@ -42,7 +48,8 @@ with tempfile.TemporaryDirectory() as tmp:
     copy.close()
     with tarfile.open(fileobj=sys.stdout.buffer,mode="w|") as archive:
         archive.add(path,"light.db")
-        key=pathlib.Path("/data/credentials.key")
+        key=root/"credentials.key"
+        if key.is_symlink(): sys.exit("Unexpected credentials key path")
         if key.exists():
             archive.add(key,"credentials.key")
 PY
@@ -57,6 +64,10 @@ check_project() {
     [[ $owner == "$project" ]] || fail 'Unexpected database owner.'
     [[ -f .env && ! -L .env ]] || fail 'Missing .env. Restore the original configuration first.'
     dc config -q
+}
+
+configure_updater() {
+    if [[ -z ${expected_commit:-} ]]; then sh personal/updater-service.sh "$1"; fi
 }
 
 load_images() { sh personal/runtime.sh; }
@@ -84,6 +95,7 @@ manage() {
         read -rp 'Remove panel containers? Type REMOVE to confirm: ' reply
         [[ $reply == REMOVE ]] || return 0
         snapshot
+        configure_updater remove
         dc down
         echo 'Containers removed. Data, certificates, source and backup retained.'
         read -rp 'Optional: type DELETE-DATA to erase the database and certificates, or Enter to keep: ' reply
@@ -102,6 +114,7 @@ manage() {
     latest
     dc config -q
     load_images
+    configure_updater install
     if [[ $choice == 2 ]]; then
         dc up -d --pull never --no-build --force-recreate --wait --wait-timeout 120
     else
@@ -115,8 +128,19 @@ main() {
     [[ $EUID == 0 && $(uname -m) == x86_64 && -t 0 ]] || fail 'Run as root in an interactive Linux amd64 terminal.'
     . /etc/os-release
     case "$ID" in ubuntu|debian) ;; *) fail 'Ubuntu or Debian required';; esac
+    unset expected_commit
     unset PANEL_IP COMPOSE_PROFILES COMPOSE_PROJECT_NAME
+    exec 9>/run/lightnet-maintenance.lock
+    flock -n 9 || fail 'Maintenance already in progress.'
     shopt -s nullglob dotglob
+    if [[ ${1:-} == --web-update ]]; then
+        [[ ${2:-} =~ ^[0-9a-f]{40}$ && ( $PWD == "$target" || $PWD == "$target-new" ) ]] || fail 'Invalid update request.'
+        expected_commit=$2
+        target=$PWD
+        [[ -f .env ]] || fail 'Configuration missing.'
+        manage <<<1
+        return
+    fi
     local path configured='' checkout=''
     local -a contents
     for path in "$target" "$target-new"; do
@@ -148,4 +172,4 @@ main() {
     sh install.sh
 }
 
-main
+main "$@"

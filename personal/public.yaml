@@ -16,6 +16,7 @@ services:
       LIGHTNET_TEMP_TESTS: "1"
       LIGHTNET_SSH_SOCKET: /outbound/connect.sock
     volumes:
+      - /run/lightnet-updater:/updater:ro
       - provider-ipc:/provider:ro
       - outbound:/outbound:ro
       - ./engines:/opt/lightnet/bin:ro

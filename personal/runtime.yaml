@@ -1,15 +1,15 @@
 services:
   app:
     build: !reset null
-    image: localhost/lightnet/panel:saved-ssh-v1
+    image: localhost/lightnet/panel:1.0.0
     pull_policy: never
   inventory-reader:
     build: !reset null
-    image: localhost/lightnet/panel:saved-ssh-v1
+    image: localhost/lightnet/panel:1.0.0
     pull_policy: never
   ssh-connect:
     build: !reset null
-    image: localhost/lightnet/panel:saved-ssh-v1
+    image: localhost/lightnet/panel:1.0.0
     pull_policy: never
   web:
     image: localhost/lightnet/nginx:1

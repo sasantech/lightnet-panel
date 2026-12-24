@@ -33,13 +33,21 @@ bash <(curl -fsSL https://raw.githubusercontent.com/sasantech/lightnet-panel/mai
 
 ### دریافت تصاویر فقط از GitHub
 
-نصب اولیه، آپدیت و نصب مجدد مستقیماً [بستهٔ تصاویر Linux amd64](https://github.com/sasantech/lightnet-panel/releases/tag/images-saved-ssh-v1) را از GitHub Releases می‌گیرند. حجم دانلود حدود ۱۸۰ مگابایت است. تصویر آمادهٔ پنل شامل Python و وابستگی‌هاست و برای سرویس‌های SSH و ارائه‌دهنده‌ها هم استفاده می‌شود. Nginx و Certbot نیز در همین بسته‌اند.
+نصب اولیه، آپدیت و نصب مجدد مستقیماً [بستهٔ تصاویر Linux amd64](https://github.com/sasantech/lightnet-panel/releases/tag/v1.0.0) را از GitHub Releases می‌گیرند. حجم دانلود حدود ۱۸۰ مگابایت است. تصویر آمادهٔ پنل شامل Python و وابستگی‌هاست و برای سرویس‌های SSH و ارائه‌دهنده‌ها هم استفاده می‌شود. Nginx و Certbot نیز در همین بسته‌اند.
 
 - [اسکریپت دریافت](personal/runtime.sh) قبل از بارگذاری، SHA-256 فایل را بررسی می‌کند. در صورت شکست دانلود یا مغایرت فایل، نصب متوقف می‌شود.
 - [تنظیمات Compose](personal/runtime.yaml) ساخت تصویر و دریافت از رجیستری را غیرفعال می‌کند. نصب‌کننده به Docker Hub مراجعه نمی‌کند و نیازی به ورود به Docker ندارد.
 - برای دریافت کد و تصاویر، دسترسی به GitHub و میزبان‌های دانلود GitHub Releases لازم است. بسته‌های سیستم از طریق APT نصب می‌شوند. صدور گواهی به دسترسی به Let’s Encrypt نیاز دارد.
 
 **ادامه پس از خطای ۴۰۳ نسخهٔ قبلی** — همان دستور تک‌خطی بالا را اجرا و گزینهٔ ۱ را انتخاب کنید. اگر فقط سورس دانلود شده باشد، نصب اولیه در همان مسیر ادامه پیدا می‌کند.
+
+### به‌روزرسانی از داخل پنل
+
+از نسخهٔ 1.0.0، بخش **Update** نسخهٔ نصب‌شده و آخرین نسخهٔ شاخهٔ اصلی GitHub را نمایش می‌دهد. برای نصب‌های قدیمی یک بار دستور ابتدای راهنما را در ترمینال سرور اجرا و گزینهٔ ۱ را انتخاب کنید. اگر در نسخهٔ قبلی با خطای No such image مواجه شدید نیز همین کار را انجام دهید. بکاپ اکنون مستقیماً از دیتابیس محلی گرفته می‌شود.
+
+برای نسخه‌های بعدی از پنل **Update → Update now** را بزنید و تأیید کنید. پنل برای چند لحظه هنگام راه‌اندازی دوباره قطع می‌شود. حساب مدیر، اطلاعات و کلید رمزنگاری در همان فضای ذخیره‌سازی Docker می‌مانند. اگر اتصال قطع شد، پس از شروع مجدد پنل، نسخهٔ فعلی را بررسی کنید.
+
+سرویس محلی `lightnet-updater.service` با دسترسی مدیر میزبان، نسخهٔ تأییدشدهٔ مخزن ثابت را دریافت می‌کند. پنل از طریق سوکت محلی درخواست می‌فرستد و به سوکت Docker دسترسی ندارد. این قابلیت نیازمند اعتماد به نگهدارندگان مخزن، systemd، Docker محلی و دسترسی سرور به GitHub است. هیچ پورت عمومی اضافه نمی‌شود. گزارش خطا با `journalctl -u lightnet-updater.service -n 50` قابل مشاهده است.
 
 ### مدیریت نصب قبلی
 
@@ -94,4 +102,4 @@ Never commit credentials, production data, certificates or backups.
 
 ### Publishing a new application version
 
-The installer uses prebuilt images. For application changes, publish a new Linux amd64 archive to a versioned GitHub Release, update the image tags in `personal/runtime.yaml` and the URL, checksum and image names in `personal/runtime.sh` together, then run `bash tests/github-images.sh`. A source-only change does not update the packaged application.
+The installer uses prebuilt images. For application changes, increment the numeric major.minor.patch in version.py before building and publish a new Linux amd64 archive to a versioned GitHub Release, update the image tags in `personal/runtime.yaml` and the URL, checksum and image names in `personal/runtime.sh` together, then run `bash tests/github-images.sh`. A source-only change does not update the packaged application.

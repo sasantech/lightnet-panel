@@ -14,6 +14,7 @@ trap 'dc down -v --rmi local; rm -rf "$backup_root"' EXIT
 check_checkout() { :; }
 latest() { :; }
 load_images() { :; }
+configure_updater() { :; }
 check_project() { docker volume inspect "${project}_db" >/dev/null; }
 dc up -d --build --wait app
 dc exec -T app python - <<'PY'

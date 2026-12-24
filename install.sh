@@ -29,6 +29,7 @@ mkdir -p engines
 dc config -q
 sh personal/runtime.sh
 printf 'PANEL_IP=%s\n' "$addr" > .env
+sh personal/updater-service.sh install
 dc up -d --pull never --no-build --wait app
 dc exec app flask --app personal_app setup
 sh personal/activate.sh

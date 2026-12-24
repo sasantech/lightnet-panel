@@ -669,3 +669,9 @@ main:has([data-view=topology]:not([hidden])) h1{margin-bottom:8px;font-size:21px
 .identity-editor small{color:var(--muted)}
 .identity-editor .identity-actions{justify-content:flex-end}
 .identity-error{color:var(--negative)}
+.update-card{max-width:660px;padding:20px}
+.update-versions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.update-versions>div{padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:10px}
+.update-versions bdi{display:block;font-size:20px;font-weight:600;direction:ltr;margin-top:6px}
+.update-card .tools{margin:0;gap:8px}
+.update-card [hidden]{display:none}
