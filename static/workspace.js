@@ -264,7 +264,7 @@ function updatePage(root){
   if(!initialVersion){
    const initial=await api('panelUpdate',{action:'status'},false,true)
    initialVersion=initial?.current
-   if(initial&&['checking','updating','failed','done'].includes(initial.status))return load('status')
+   if(initial&&['checking','updating','failed'].includes(initial.status))return load('status')
   }
   load('check')
  }

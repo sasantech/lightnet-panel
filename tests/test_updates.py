@@ -11,7 +11,7 @@ import panel_update
 
 class TestUpdate(unittest.TestCase):
     def test_pinned_release(self):
-        info=dict(status='ready',latest='1.0.1',commit='a'*40)
+        info=dict(status='ready',latest='1.0.2',commit='a'*40)
         with patch.object(panel_update,'exchange',return_value=info) as call:
             for d in [dict(action='apply'),dict(action='apply',confirm=True,commit='b'*40)]:
                 self.assertEqual(panel_update.request(d)['status'],'expired')
@@ -32,7 +32,7 @@ class TestUpdate(unittest.TestCase):
             threading.Thread(target=server.serve_forever,daemon=True).start()
             self.addCleanup(server.server_close)
             self.addCleanup(server.shutdown)
-            status=dict(status='ready',latest='1.0.1',commit='a'*40)
+            status=dict(status='ready',latest='1.0.2',commit='a'*40)
             calls=[]
             def exchange(command):
                 calls.append(command)
@@ -50,8 +50,8 @@ class TestUpdate(unittest.TestCase):
                 page.fill('[name=password]',password)
                 page.click('#login button[type=submit]')
                 test_panel.navigate(page,"nav a[href='#update']")
-                page.wait_for_selector('.update-versions bdi:text("1.0.1")')
-                self.assertIn('1.0.0',page.inner_text('.update-versions'))
+                page.wait_for_selector('.update-versions bdi:text("1.0.2")')
+                self.assertIn('1.0.1',page.inner_text('.update-versions'))
                 page.locator('.update-card .primary').click()
                 self.assertFalse(any(c.startswith('apply ') for c in calls))
                 page.locator('.panel-question').get_by_text('Update now',exact=True).click()

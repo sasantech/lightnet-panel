@@ -33,7 +33,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/sasantech/lightnet-panel/mai
 
 ### دریافت تصاویر فقط از GitHub
 
-نصب اولیه، آپدیت و نصب مجدد مستقیماً [بستهٔ تصاویر Linux amd64](https://github.com/sasantech/lightnet-panel/releases/tag/v1.0.0) را از GitHub Releases می‌گیرند. حجم دانلود حدود ۱۸۰ مگابایت است. تصویر آمادهٔ پنل شامل Python و وابستگی‌هاست و برای سرویس‌های SSH و ارائه‌دهنده‌ها هم استفاده می‌شود. Nginx و Certbot نیز در همین بسته‌اند.
+نصب اولیه، آپدیت و نصب مجدد مستقیماً [بستهٔ تصاویر Linux amd64](https://github.com/sasantech/lightnet-panel/releases/tag/v1.0.1) را از GitHub Releases می‌گیرند. حجم دانلود حدود ۱۸۰ مگابایت است. تصویر آمادهٔ پنل شامل Python و وابستگی‌هاست و برای سرویس‌های SSH و ارائه‌دهنده‌ها هم استفاده می‌شود. Nginx و Certbot نیز در همین بسته‌اند.
 
 - [اسکریپت دریافت](personal/runtime.sh) قبل از بارگذاری، SHA-256 فایل را بررسی می‌کند. در صورت شکست دانلود یا مغایرت فایل، نصب متوقف می‌شود.
 - [تنظیمات Compose](personal/runtime.yaml) ساخت تصویر و دریافت از رجیستری را غیرفعال می‌کند. نصب‌کننده به Docker Hub مراجعه نمی‌کند و نیازی به ورود به Docker ندارد.
