@@ -1,0 +1,22 @@
+[Unit]
+Description=Lightnet peer interface %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/lightnet-native up %i
+ExecStopPost=/usr/local/libexec/lightnet-native down %i
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_INET AF_NETLINK AF_UNIX
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+TimeoutStartSec=12
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

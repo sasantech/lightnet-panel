@@ -1,0 +1,55 @@
+services:
+  web:
+    network_mode: host
+    environment:
+      ADDRESS: ${PANEL_IP:?Set PANEL_IP}
+  issuer:
+    environment:
+      PANEL_IP: ${PANEL_IP:?Set PANEL_IP}
+    network_mode: host
+  app:
+    environment:
+      LIGHTNET_PANEL_IP: ${PANEL_IP:?Set PANEL_IP}
+      LIGHTNET_CDN: "1"
+      LIGHTNET_PROVIDER_SOCKET: /provider/inventory.sock
+      LIGHTNET_SSH: "1"
+      LIGHTNET_TEMP_TESTS: "1"
+      LIGHTNET_SSH_SOCKET: /outbound/connect.sock
+    volumes:
+      - provider-ipc:/provider:ro
+      - outbound:/outbound:ro
+      - ./engines:/opt/lightnet/bin:ro
+    depends_on:
+      inventory-reader: {condition: service_healthy}
+      ssh-connect: {condition: service_healthy}
+  inventory-reader:
+    build: {context: ., target: personal}
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes: [provider-ipc:/ipc]
+    command: ["python", "provider_bridge.py"]
+    healthcheck:
+      test: ["CMD", "test", "-S", "/ipc/inventory.sock"]
+      interval: 10s
+      start_period: 6s
+      timeout: 3s
+  ssh-connect:
+    build: {context: ., target: personal}
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes: [outbound:/ipc]
+    command: ["python", "ssh_connector.py"]
+    healthcheck:
+      test: ["CMD", "test", "-S", "/ipc/connect.sock"]
+      interval: 10s
+      start_period: 6s
+      timeout: 3s
+volumes:
+  outbound:
+  provider-ipc:

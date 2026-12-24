@@ -1,0 +1,71 @@
+{% set fa = request.cookies.get('lang','fa') == 'fa' %}
+{% macro t(en, persian) %}{{ persian if fa else en }}{% endmacro %}
+{% macro eye() %}<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+<path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="M3 3L21 21"/>
+</svg>{% endmacro %}
+<!doctype html>
+<html lang="{{ t('en','fa') }}" dir="{{ t('ltr','rtl') }}">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf" content="{{ csrf }}">
+<title>Lightnet</title>
+<link rel="icon" type="image/svg+xml" sizes="any" href="/static/lightnet.svg">
+<link rel="stylesheet" href="/static/style.css">
+<script defer src="/static/panel.js"></script>
+{% if admin %}
+<link rel="stylesheet" href="/vendor/xterm.css">
+<script defer src="/vendor/xterm.js"></script>
+<script defer src="/vendor/addon-fit.js"></script>
+<script defer src="/static/workspace.js"></script>{% endif %}
+<body{% if admin %} data-loading{% else %} class="sign-in"{% endif %}>
+{% if admin %}
+<div id="startup" role="status">
+<span>{{ t('Loading panel…','در حال بارگذاری پنل…') }}</span>
+<a href="">{{ t('Retry','تلاش دوباره') }}</a>
+</div>
+{% endif %}
+<header>
+{% if admin %}<b class="lightnet-brand" dir="ltr">Lightnet</b>{% else %}
+<button type="button" id="login-theme">{{ t('Dark mode','حالت تاریک') }}</button>
+{% endif %}
+<button id="lang">{{ t('فارسی','English') }}</button>
+{% if admin %}<button id="logout">{{ t('Sign out','خروج') }}</button>{% endif %}</header>
+<main>
+{% if admin and config.get("LOCAL_DNS") and not config.get("CDN_ENABLED") %}<div id="service-notice" class="warn" hidden>{{ t("DNS edits are local. Live DNS is disabled.", "تغییرات DNS محلی است. DNS واقعی غیرفعال است.") }}</div>{% endif %}
+{% if not admin %}
+<form id="login">
+<div class="login-brand" dir="ltr"><img src="/static/lightnet.svg" width="64" height="64" alt="">Lightnet</div>
+<h1>{{ t('Admin sign in','ورود مدیر') }}</h1>
+<p role="alert" hidden></p>
+<label>{{ t('Username','نام کاربری') }}<input name="username" dir="ltr" autocomplete="username" required maxlength="48"></label>
+<div class="password-field">
+<label for="login-password">{{ t('Password','گذرواژه') }}</label>
+<div class="password-input">
+<input id="login-password" type="password" name="password" required autocomplete="current-password" dir="ltr">
+<button type="button" id="show-password" aria-controls="login-password" aria-label="{{ t('Show password','نمایش رمز عبور') }}">
+{{ eye() }}</button>
+</div></div>
+<label class="remember"><input type="checkbox" name="remember" value="yes">{{ t('Remember me','مرا به خاطر بسپار') }}</label>
+<button type="submit">{{ t('Sign in','ورود') }}</button></form>
+{% else %}
+<p role="alert" hidden></p>
+<h1>{{ t('Servers','سرورها') }}</h1>
+<template id="eye-icon">{{ eye() }}</template>
+<section hidden id="notes" class="grid"></section>
+<form hidden id="note">
+<label>{{ t('Note text','متن یادداشت') }}<textarea name="text" dir="auto" required maxlength="50000"></textarea></label>
+<label>{{ t('Linked servers','سرورهای مرتبط') }}<select multiple name="servers"></select></label>
+<button>{{ t('Save note','ذخیره یادداشت') }}</button>
+</form>
+<form hidden id="backup">
+<h2>{{ t('Encrypted backup','پشتیبان رمزگذاری‌شده') }}</h2>
+<p>{{ t('Store your recovery key separately. Restore replaces panel data and clears integration credentials. Tunnels stay stopped.','کلید بازیابی را جدا نگه دارید. بازیابی داده‌های پنل را جایگزین و اطلاعات احراز هویت سرویس‌ها را پاک می‌کند. تونل‌ها متوقف می‌مانند.') }}</p>
+<label>{{ t('Recovery key (16+ characters)','کلید بازیابی (حداقل ۱۶ نویسه)') }}<input type="password" name="key" autocomplete="new-password" minlength="16" required></label>
+<button value="export">{{ t('Download backup','دانلود پشتیبان') }}</button>
+<label>{{ t('Backup to restore','پشتیبان برای بازیابی') }}<input type="file" accept=".lnb" name="archive"></label>
+<button value="restore">{{ t('Preview restore','پیش‌نمایش بازیابی') }}</button>
+</form>
+{% endif %}
+</main>
+</body>
+</html>

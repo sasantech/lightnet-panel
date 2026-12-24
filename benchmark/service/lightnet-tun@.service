@@ -1,0 +1,31 @@
+[Unit]
+Description=Lightnet point-to-point IPv4 %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+TimeoutStartSec=10
+DynamicUser=yes
+ExecStart=/usr/local/libexec/lightnet-link
+LoadCredential=config.json:/etc/lightnet-links/%i/config.json
+LoadCredential=ca.crt:/etc/lightnet-links/%i/ca.crt
+LoadCredential=host.crt:/etc/lightnet-links/%i/host.crt
+LoadCredential=host.key:/etc/lightnet-links/%i/host.key
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=no
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+MemoryMax=256M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

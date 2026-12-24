@@ -1,0 +1,126 @@
+"""Fixed Lightnet release installer. Run via verified SSH, never from a web payload."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+
+FILES = {
+    'control.py': ('usr/local/libexec/lightnet-control',0o700),
+    'native.py': ('usr/local/libexec/lightnet-native',0o700),
+    'lightnet-link': ('usr/local/libexec/lightnet-link',0o755),
+    'backpack': ('opt/lightnet/bin/backpack',0o755),
+}
+for family in ('link','native','tun','backpack'):
+    unit='lightnet-'+family+'@.service'
+    FILES[unit]=('etc/systemd/system/'+unit,0o644)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def needed(root,manifest):
+    result=[]
+    for name,(size,checksum) in manifest.items():
+        relative,mode=FILES[name]
+        path=root/relative
+        if not 0<size<=32000000:
+            raise ValueError()
+        for parent in path.parents:
+            if parent==root:
+                break
+            if parent.is_symlink() or (parent.exists() and
+                    (not parent.is_dir() or parent.stat().st_uid!=os.geteuid() or parent.stat().st_mode&0o022)):
+                raise ValueError()
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError()
+        if (not path.exists() or path.stat().st_size!=size or path.stat().st_uid!=os.geteuid()
+                or path.stat().st_mode&0o7777!=mode or digest(path.read_bytes())!=checksum):
+            result.append(name)
+    return result
+
+
+def apply(root,manifest,names,stream,reload_units):
+    # Stage and verify the whole change before replacing any installed file.
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        changes=[]
+        for name in names:
+            relative,mode=FILES[name]
+            path=root/relative
+            path.parent.mkdir(parents=True,exist_ok=True,mode=0o755)
+            tmp=Path(stack.enter_context(tempfile.TemporaryDirectory(dir=path.parent)))
+            new=tmp/'release'
+            size,checksum=manifest[name]
+            data=stream.read(size)
+            if len(data)!=size or digest(data)!=checksum:
+                raise ValueError()
+            new.write_bytes(data)
+            new.chmod(mode)
+            old=None
+            if path.exists():
+                old=tmp/'previous'
+                os.link(path,old)
+            changes.append((path,new,old))
+        done=[]
+        try:
+            for path,new,old in changes:
+                os.replace(new,path)
+                done.append((path,old))
+            if needed(root,manifest):
+                raise ValueError()
+            reload_units()
+        except Exception:
+            for path,old in reversed(done):
+                if old:
+                    os.replace(old,path)
+                else:
+                    path.unlink()
+            reload_units()
+            raise
+
+
+def reload_units():
+    subprocess.run(['/usr/bin/systemctl','daemon-reload'],check=True,capture_output=True,timeout=12)
+
+
+def main():
+    if os.geteuid()!=0 or platform.machine() not in ('x86_64','amd64') or not Path('/run/systemd/system').is_dir():
+        return 'installHost'
+    os.umask(0o022)
+    stream=sys.stdin.buffer
+    op,manifest=json.loads(stream.readline(8192))
+    if 'native.py' in manifest or 'lightnet-tun@.service' in manifest:
+        if not shutil.which('ip') or ('lightnet-tun@.service' in manifest and not Path('/dev/net/tun').exists()):
+            return 'installTun'
+    root=Path('/')
+    if op=='check':
+        needed(root,manifest)
+        return 'checked'
+    if op!='install':
+        raise ValueError()
+    with open('/run/lightnet-install.lock','a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        names=needed(root,manifest)
+        folder=Path('/etc/lightnet-links')
+        if folder.is_symlink() or (folder.exists() and (folder.stat().st_uid or folder.stat().st_mode&0o022)):
+            raise ValueError()
+        folder.mkdir(mode=0o700,exist_ok=True)
+        if not names:
+            return 'current'
+        print(json.dumps(names),flush=True)
+        apply(root,manifest,names,stream,reload_units)
+        return 'installed'
+
+
+if __name__=='__main__':
+    try:
+        print(main(),flush=True)
+    except Exception:
+        print('installFailed',flush=True)

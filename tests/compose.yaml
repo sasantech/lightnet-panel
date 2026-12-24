@@ -1,0 +1,15 @@
+services:
+  recovery:
+    build:
+      context: ..
+      target: panel
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:uid=10001,mode=0700
+      - /data:uid=10001,mode=0700
+    volumes:
+      - ./recovery.py:/app/recovery.py:ro
+    command: ["python", "-u", "recovery.py"]

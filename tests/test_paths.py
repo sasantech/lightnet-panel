@@ -1,0 +1,170 @@
+import json
+import socket
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+import path_test as probe
+
+
+class Paths(unittest.TestCase):
+    def test_loopback(self):
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1',0))
+            port=str(sock.getsockname()[1])
+        args=[port,'a'*48]
+        with subprocess.Popen([sys.executable,'-c',probe.RECEIVER,*args],stdout=subprocess.PIPE) as receiver:
+            self.assertEqual(receiver.stdout.readline(),b'ready\n')
+            raw=subprocess.check_output([sys.executable,'-c',probe.CLIENT,*args],timeout=10)
+            ms,speed=json.loads(raw)
+            self.assertGreaterEqual(ms,0)
+            self.assertGreater(speed,0)
+            self.assertEqual(receiver.wait(timeout=3),0)
+
+    def test_validation(self):
+        pair=dict(source='a',destination='b')
+        state=dict(servers={k:dict(address=k,sshChecked=123) for k in 'ab'},
+                   tunnels={'t':dict(**pair,kind='Backpack',forward=8080)})
+        with patch.object(probe.ssh,'open_session') as connect:
+            with self.assertRaises(probe.Failure):
+                probe.measure('',state,{},dict(source='b',destination='a',id='t'))
+            state['servers']['a']['sshChecked']=None
+            with self.assertRaises(probe.Failure):
+                probe.measure('',state,{},pair)
+            connect.assert_not_called()
+
+    def test_guard(self):
+        pair=dict(source='a',destination='b',trial='backpack:tcp')
+        state=dict(servers={k:dict(address=k,sshChecked=123) for k in 'ab'},tunnels={})
+        with patch.object(probe.ssh,'open_session') as connect:
+            with patch.dict(probe.os.environ,LIGHTNET_TEMP_TESTS='0'):
+                with self.assertRaisesRegex(probe.Failure,'testsOff'):
+                    probe.measure('',state,{},pair)
+            with patch.dict(probe.os.environ,LIGHTNET_TEMP_TESTS='1'):
+                with self.assertRaisesRegex(probe.Failure,'invalid'):
+                    probe.measure('',state,{},dict(pair,trial='backpack:unknown'))
+            connect.assert_not_called()
+
+    def test_ports(self):
+        for value in (None,'',46123):
+            self.assertEqual(probe.selected_port(dict(testPort=value)),46123)
+        self.assertEqual(probe.selected_port({}),46123)
+        self.assertEqual(probe.selected_port(dict(testPort=47659)),47659)
+        for value in (True,1023,65536,'46123',2.4):
+            with self.assertRaises(probe.Failure):
+                probe.selected_port(dict(testPort=value))
+
+    def test_engine_configs(self):
+        import tomllib,inventory,links
+        for kind,family in inventory.TUNNEL_CATALOG.items():
+            name=family['engine']
+            self.assertEqual(set(probe.MODES[name]),set(family['modes'])-{'tun'})
+            for mode in probe.MODES[name]:
+                data=dict(kind=kind,transport=mode,port=46123,forward=22001,target=45001)
+                server,client=links.credentials(data,['192.0.2.1','192.0.2.2'])
+                if kind=='Lightnet':
+                    a,b=[json.loads(c['config.json']) for c in (server,client)]
+                    self.assertTrue(a['Source'])
+                    self.assertFalse(b['Source'])
+                    self.assertEqual((a['Port'],b['Port']),(22001,45001))
+                    self.assertEqual(a['Mode'],mode)
+                    continue
+                a,b=[tomllib.loads(c['backpack.toml']) for c in (server,client)]
+                self.assertEqual(a['server']['transport'],mode)
+                self.assertEqual(a['server']['ports'],['127.0.0.1:22001=45001'])
+                self.assertEqual(b['client']['remote_addr'],'192.0.2.1:46123')
+                self.assertEqual(a['server']['token'],b['client']['token'])
+
+    def test_unified_tun_choices(self):
+        import inventory,bench_worker
+        self.assertEqual(set(probe.MODES),{'backpack','lightnet-link'})
+        self.assertEqual(set(bench_worker.ENGINES),set(probe.MODES))
+        servers={'a':dict(address='192.0.2.1'),'b':dict(address='192.0.2.2')}
+        data=dict(kind='Lightnet',source='a',destination='b',port=46123,transport='tun',
+                  tunLocal='10.77.1.1',tunRemote='10.77.1.2',mtu=1370)
+        for option in inventory.IPX_PROFILES:
+            cfg=inventory.profile(dict(data,ipxProfile=option),servers)
+            self.assertEqual(cfg['ipxProfile'],option)
+            self.assertEqual(cfg['kind'],'Lightnet' if option in ('udp','gre','ipip','tcp') else 'Backhaul')
+            self.assertEqual(inventory.profile(cfg,servers)['mtu'],1370)
+        for bad in (dict(tunLocal='10.77.1.2'),dict(tunRemote='127.0.0.1'),dict(mtu=99999),dict(ipxProfile='other')):
+            with self.assertRaises(probe.Failure):
+                inventory.profile(dict(data,**bad),servers)
+
+    def test_independent_tun(self):
+        import inventory,links
+        servers={'a':dict(address='192.0.2.1'),'b':dict(address='192.0.2.2')}
+        data=dict(kind='Lightnet',source='a',destination='b',port=46123,transport='tun',
+                  tunLocal='10.77.1.1',tunRemote='10.77.1.2',mtu=1390)
+        cfg=inventory.profile(data,servers)
+        self.assertNotIn('forward',cfg)
+        src,dst=[json.loads(x['config.json']) for x in links.credentials(cfg,['192.0.2.1','192.0.2.2'])]
+        self.assertEqual(src['Inner'],dst['Other'])
+        self.assertEqual(src['Other'],dst['Inner'])
+        self.assertEqual(src['MTU'],1390)
+        self.assertEqual(dst['Mode'],'tun')
+
+    def test_tun_probe(self):
+        from unittest.mock import MagicMock
+        key='a'*24
+        pair=dict(source='a',destination='b',id=key)
+        profile=dict(**pair,kind='Lightnet',status='stopped',transport='tun',ipxProfile='gre',port=46123)
+        state=dict(servers={k:dict(address=k,sshChecked=123) for k in 'ab'},tunnels={key:profile})
+        def visit(directory,sid,server,tokens,*args,monitor):
+            return monitor(sid,None)
+        with patch.object(probe.ssh,'open_session',side_effect=visit) as connect:
+            with self.assertRaises(probe.Failure):
+                probe.measure('',state,{},pair)
+            connect.assert_not_called()
+            profile['status']='running'
+            for mode in ('tcp','udp','gre','ipip'):
+                profile['ipxProfile']=mode
+                dev='ln46123' if mode in ('tcp','udp') else 'ln'+key[:12]
+                with patch.object(probe,'start',return_value=MagicMock()) as start, patch.object(
+                        probe,'line',side_effect=[b'31337',b'[3,12,2.1]']):
+                    self.assertEqual(probe.measure('',state,{},pair),dict(ms=3,mbps=12,ping=2.1))
+                    dst,src=start.call_args_list
+                    self.assertEqual(dst.args[2],0)
+                    self.assertEqual(src.args[2],31337)
+                    self.assertEqual(dst.args[4:],('10.77.1.2','10.77.1.1',dev))
+                    self.assertEqual(src.args[4:],('10.77.1.1','10.77.1.2',dev))
+            for mode in ('icmp','bip'):
+                profile['ipxProfile']=mode
+                with self.assertRaises(probe.Failure):
+                    probe.measure('',state,{},pair)
+
+    def test_reverse(self):
+        import inventory,links
+        servers={'a':dict(address='192.0.2.1'),'b':dict(address='192.0.2.2')}
+        data=dict(kind='Lightnet',source='a',destination='b',port=46123,forward=8000,target=9090,transport='tcp')
+        self.assertEqual(inventory.profile(data,servers)['direction'],'direct')
+        for mode in inventory.LIGHTNET_MODES:
+            cfg=inventory.profile(dict(data,direction='reverse',transport=mode),servers)
+            a,b=[json.loads(c['config.json']) for c in links.credentials(cfg,['192.0.2.1','192.0.2.2'])]
+            self.assertEqual((a['Source'],b['Source']),(False,True))
+            self.assertEqual((a['Port'],b['Port']),(8000,9090))
+            self.assertTrue(a['Reverse'] and b['Reverse'])
+            self.assertEqual(a['Address'],b['Address'])
+            self.assertEqual(b['Address'],'192.0.2.1:46123')
+        for bad in (dict(direction='auto'),dict(kind='Backpack',direction='direct'),dict(direction='reverse',forward=46123)):
+            with self.assertRaises(probe.Failure):
+                inventory.profile(dict(data,**bad),servers)
+        with patch.object(probe,'stage',return_value=(None,None)) as stage, patch.object(probe,'engine'):
+            for direct in (True,False):
+                with probe.ExitStack() as stack:
+                    probe.temporary(stack,'src','dst','192.0.2.1',20000,'lightnet-link','quic',45000,
+                                    '192.0.2.2',direction='direct' if direct else 'reverse')
+                first,second=stage.call_args_list[-2:]
+                self.assertEqual(first.args[1],'dst' if direct else 'src')
+                self.assertEqual(first.args[-1],['192.0.2.2','192.0.2.1',46123,'udp'] if direct else
+                                 ['192.0.2.1','192.0.2.2',46123,'udp'])
+                self.assertIsNone(second.args[-1])
+
+    def test_multi_forward(self):
+        import inventory
+        parse=lambda s: inventory.forward_pairs(dict(portForward=s))
+        self.assertEqual(parse('8080, 8081، 8082 = 9090,9100-9101,9200-9201=9300-9301'),
+            [(8080,8080),(8081,8081),(8082,9090),(9100,9100),(9101,9101),(9200,9300),(9201,9301)])
+        for bad in ('','0','65536','8080,','8080=','8081-8080','8000-8003=9000','8080,8079-8081','2000-4000','8080=9090=9999'):
+            with self.assertRaises(probe.Failure):
+                parse(bad)

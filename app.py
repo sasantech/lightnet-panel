@@ -1,0 +1,775 @@
+import base64
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import sqlite3
+import time
+from pathlib import Path
+
+import click
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from flask import Flask, g, request, session, render_template, jsonify
+from werkzeug.security import generate_password_hash, check_password_hash
+
+import cloud_ops
+import vm_cloud
+import cdn_ops
+import provision
+import adapters as api
+import inventory
+import monitoring
+import topology
+import tunnel_logs
+import path_test
+import links
+import server_access as ssh
+from flask import send_from_directory
+from adapters import check, Failure
+
+app = Flask(__name__)
+app.config.update(SSH_ENABLED=os.getenv("LIGHTNET_SSH")=="1", DATA=os.getenv("DATA", "/data"), SESSION_COOKIE_SAMESITE="Strict",
+                  SESSION_COOKIE_SECURE=os.getenv("HTTPS") == "1", PERMANENT_SESSION_LIFETIME=28800,
+                  MAX_CONTENT_LENGTH=8*1024*1024)
+tables = ("users", "servers", "accounts", "nodes", "tunnels", "settings", "notes")
+
+
+def connect():
+    return sqlite3.connect(Path(app.config["DATA"]) / "light.db", timeout=100)
+
+
+def init():
+    with connect() as db:
+        db.executescript("""
+        create table if not exists config(k text primary key,v text);
+        create table if not exists audit(ts integer,actor text,action text,target text,result text);
+        """)
+        for k, v in dict(secret=secrets.token_hex(32), state=json.dumps({k:{} for k in tables}),
+                         tokens="{}", failures="[]").items():
+            db.execute("insert or ignore into config values(?,?)", (k, v))
+        app.secret_key = db.execute("select v from config where k='secret'").fetchone()[0]
+
+
+init()
+
+
+@app.cli.command()
+@click.password_option()
+def setup(password):
+    if len(password) < 14:
+        raise click.ClickException("Minimum 14 characters / حداقل ۱۴ نویسه")
+    with connect() as db:
+        if not db.execute("insert or ignore into config values('admin',?)", (generate_password_hash(password),)).rowcount:
+            raise click.ClickException("Already configured / قبلا تنظیم شده")
+        db.execute("insert into audit values(unixepoch(),'local','setup','','ok')")
+
+
+@app.after_request
+def secure(response):
+    response.headers.update({"Cache-Control":"no-store", "X-Content-Type-Options":"nosniff",
+        "Content-Security-Policy":"default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
+    return response
+
+
+@app.before_request
+def check_admin_version():
+    if session.get("admin"):
+        with connect() as db:
+            row=db.execute("select v from config where k='auth_version'").fetchone()
+        if session.get("auth_version","") != (row[0] if row else ""):
+            session.clear()
+
+
+@app.get("/")
+def index():
+    return render_template("index.html", csrf=session.setdefault("csrf", secrets.token_hex()), admin=session.get("admin"))
+
+
+@app.get("/vendor/<asset>")
+def vendor(asset):
+    if not session.get("admin") or asset not in ("xterm.css","xterm.js","addon-fit.js"):
+        return "", 404
+    return send_from_directory("/opt/vendor",asset)
+
+
+@app.get("/health")
+def health():
+    with connect() as db:
+        db.execute("select k from config limit 1")
+    return "ok"
+
+
+def validate_note(note, state):
+    check(isinstance(note["text"], str) and 0 < len(note["text"].strip()) and len(note["text"]) <= 50000)
+    for group in ("users", "servers"):
+        links = note[group]
+        check(isinstance(links, list) and all(isinstance(k, str) and k in state[group] for k in links))
+
+
+def pack(data, password, restore=False):
+    version = b"LN01"
+    check(len(password) >= 16)
+    if restore:
+        raw = base64.b64decode(data, validate=True)
+        check(raw[:4] == version)
+        salt, nonce = raw[4:20], raw[20:32]
+    else:
+        salt, nonce = os.urandom(16), os.urandom(12)
+    cipher = AESGCM(hashlib.scrypt(password.encode(), salt=salt, n=65536, r=8, p=1, dklen=32, maxmem=128<<20))
+    if restore:
+        state = json.loads(cipher.decrypt(nonce, raw[32:], version))
+        state.setdefault("notes", {})  # Older LN01 archives predate notes.
+        check(set(state) == set(tables) and all(isinstance(v, dict) for v in state.values()))
+        for note in state["notes"].values():
+            validate_note(note, state)
+        for t in state["tunnels"].values():
+            t.update(status="stopped", checked=None, error="")
+        for s in state["servers"].values():
+            s["status"] = "stale"
+            s.pop("sshChecked",None)
+            s.pop("pendingSince",None)
+            s.pop("deletingSince",None)
+        return state
+    return base64.b64encode(version + salt + nonce + cipher.encrypt(nonce, json.dumps(data).encode(), version)).decode()
+
+
+def dispatch(op, d, state, tokens, db):
+    _, servers, accounts, _, tunnels, settings, notes = (state[k] for k in tables)
+    key = d.get("id") or secrets.token_hex(12)
+    now = int(time.time())
+    def confirm(change):
+        signature = hmac.new(app.secret_key.encode(), json.dumps([session["csrf"],op,change], sort_keys=True).encode(),
+                             "sha256").hexdigest()
+        if not d.get("confirm"):
+            g.signature = signature
+            return False
+        check(hmac.compare_digest(signature, d["confirm"]))
+        return True
+
+    def active(sid):
+        return any(inventory.managed(v) and v.get('status')!='stopped'
+                   and (sid in (v['source'],v['destination']) or sid in v.get('installedHosts',{})) for v in tunnels.values())
+
+    if op=="cloud":
+        import provider_bridge
+        account=accounts[key]
+        provider=account['provider']
+        check(provider in api.providers and not account.get('fixture'))
+        bridge=app.config.get('PROVIDER_SOCKET')
+        if app.config.get('LOCAL_DNS') and not bridge:
+            raise Failure('offline')
+        token=inventory.decrypt(app.config['DATA'],tokens.get(key))
+        if not token:
+            raise Failure('missing')
+        spec=d['operation']
+        check(isinstance(spec,dict) and len(json.dumps(spec))<12000)
+        cmd=spec['cmd']
+        check(cmd in cloud_ops.READ|cloud_ops.WRITES)
+        if provider in vm_cloud.SUPPORTED and cmd not in vm_cloud.SUPPORTED[provider]:
+            raise Failure('provider')
+        def execute(payload):
+            if bridge:
+                return provider_bridge.fetch(bridge,provider,token,payload)
+            return cloud_ops.request(provider,token,payload)
+        if cmd in cloud_ops.READ:
+            db.commit()
+            return execute(spec)
+        if not account.get('manage'):
+            raise Failure('cloudDisabled')
+        target=spec.get('name','')
+        ticket='cloud:'+key
+        if d.get('confirm'):
+            row=db.execute("select v from config where k=?",(ticket,)).fetchone()
+            if not row or json.loads(row[0])[0]<=now:
+                raise Failure('expiredCloud')
+            expiry,nonce,summary=json.loads(row[0])
+            confirm([key,provider,tokens[key],spec,summary,nonce])
+            if cmd in ('delete','deleteKey','disableBackup','rebuild'):
+                check(d.get('typed')==summary['target'])
+            db.execute("delete from config where k=?",(ticket,))
+            db.commit()
+        else:
+            db.commit()
+            summary=dict(target=target)
+        if cmd not in ('addKey','deleteKey','create'):
+            rid=cloud_ops.server_id(provider,spec['rid'])
+            machine=execute({'cmd':'machines'}).get(rid)
+            if not machine or machine['name']!=spec['serverName'] or machine['address']!=spec['address']:
+                raise Failure('cloudChanged')
+            summary['target']=machine['name']
+            if provider==vm_cloud.MANAGE:
+                summary['project']=machine.get('project')
+            if provider in vm_cloud.SUPPORTED and cmd in ('delete','shutdown','resize','rebuild','reboot'):
+                if not machine['address'] or not machine['name']:
+                    raise Failure('cloudChanged')
+            if cmd in ('delete','shutdown','resize','reboot','rebuild'):
+                address=machine['address']
+                if address and address==os.getenv('LIGHTNET_PANEL_IP'):
+                    raise Failure('cloudProtected')
+                with connect() as reader:
+                    latest=json.loads(reader.execute("select v from config where k='state'").fetchone()[0])
+                for sid,server in latest['servers'].items():
+                    same=(server.get('provider')==provider and (server.get('providerId')==rid or
+                          sid==key+'-'+rid)) or (address and address==server.get('address'))
+                    if same and any(sid in (t['source'],t['destination']) or sid in t.get('installedHosts',{})
+                                    for t in latest['tunnels'].values()):
+                        raise Failure('cloudProtected')
+            if cmd=='delete':
+                linked=provision.linked_id(latest,key,provider,rid)
+                if d.get('confirm'):
+                    if summary.get('inventoryId')!=linked:
+                        raise Failure('cloudChanged')
+                else:
+                    summary['inventoryId']=linked
+            if cmd=='rebuild':
+                region=machine.get('cloudRegion') or machine['region']
+                if not machine['name'] or not machine['address']:
+                    raise Failure('cloudChanged')
+                if d.get('confirm'):
+                    check(summary['region']==region and summary['arch']==machine.get('arch'))
+                else:
+                    images=execute({'cmd':'catalog'})['images']
+                    image=next((i for i in images if i['id']==spec['image']
+                                and (not i.get('arch') or i['arch']==machine.get('arch'))
+                                and (i.get('regions') is None or region in i['regions'])),None)
+                    check(image)
+                    summary.update(image=image['name'],region=region,arch=machine.get('arch'))
+            if cmd=='resize':
+                check(spec['region']==machine.get('cloudRegion',machine['region']))
+        if not d.get('confirm'):
+            if cmd in ('create','resize'):
+                catalog=execute({'cmd':'catalog'})
+                plan=next((p for p in catalog['plans'] if p['id']==spec['plan'] and p['region']==spec['region']),None)
+                check(plan)
+                summary['plan']=plan
+                if provider in vm_cloud.SUPPORTED:
+                    summary['location']=catalog['regions'][spec['region']]
+                summary['country']=catalog.get('countries',{}).get(spec['region'],'')
+                if cmd=='create':
+                    cloud_ops.label(spec['name'])
+                    if provider==vm_cloud.MANAGE:
+                        check(len(spec['name'])>=6 and spec['project'] in catalog['projects'])
+                        summary['project']=catalog['projects'][spec['project']]
+                    if spec.get('key'):
+                        cloud_ops.identifier(spec['key'])
+                    check(any(i['id']==spec['image'] and (not i.get('arch') or i['arch']==plan.get('arch'))
+                              for i in catalog['images']))
+            nonce=secrets.token_hex(16)
+            db.execute("insert or replace into config values(?,?)",(ticket,json.dumps([int(time.time())+180,nonce,summary])))
+            confirm([key,provider,tokens[key],spec,summary,nonce])
+            return summary
+        if cmd=='create':
+            return provision.create(execute,connect,app.config,key,provider,tokens[key],spec,summary)
+        result=execute(spec)
+        if cmd=='delete' and result.get('accepted') and summary.get('inventoryId'):
+            result['tracking']=provision.track_delete(connect,app.config,key,provider,tokens[key],
+                                                        rid,summary['inventoryId'])
+        return result
+    if op == "link":
+        check(app.config["SSH_ENABLED"])
+        tunnel=tunnels[key]
+        action=d["action"]
+        if tunnel.get("status")=="changing" and now-tunnel.get("checked",0)<180:
+            raise Failure("busy")
+        def reserve():
+            if action in ('start','restart') or 'installedHosts' not in tunnel:
+                links.remember_hosts(tunnel,servers)
+            tunnel.update(status="changing",checked=now)
+            db.execute("update config set v=? where k='state'",(json.dumps(state),))
+            db.commit()
+        result=links.operate(app.config["DATA"],servers,tokens,tunnel,key,action,confirm,reserve)
+        if "status" in result:
+            db.execute("begin immediate")
+            fresh=dict(db.execute("select k,v from config where k in ('state','tokens')"))
+            state.update(json.loads(fresh["state"]))
+            tokens.clear()
+            tokens.update(json.loads(fresh["tokens"]))
+            current=state["tunnels"][key]
+            check(current.get("status")=="changing" and current.get("checked")==now)
+            current.update(tunnel)
+        return result
+
+    if op in ("ssh","terminal","removeServer","reboot"):
+        server = servers[key]
+        if op == "removeServer":
+            if any(key in (t["source"],t["destination"]) or key in t.get("installedHosts",{}) for t in tunnels.values()):
+                raise Failure("linked")
+            linked = [n for n in notes.values() if key in n["servers"]]
+            preview = dict(name=server.get("label") or server.get("name"),address=server["address"],notes=len(linked))
+            if not confirm([key,server,preview]):
+                return preview
+            check(provision.remove_local(state,tokens,key))
+            return {}
+        if not app.config["SSH_ENABLED"] or server.get("sample") or (key in ("1","2") and "lab" in accounts):
+            raise Failure("sshOffline")
+        if op == "reboot":
+            if not server.get("sshChecked") or "ssh:"+key not in tokens:
+                raise Failure("unverified")
+            ticket = "reboot:"+key
+            if not d.get("confirm"):
+                db.execute("insert or replace into config values(?,?)",
+                           (ticket,json.dumps([now+60,secrets.token_hex(16)])))
+            row = db.execute("select v from config where k=?", (ticket,)).fetchone()
+            if not row or json.loads(row[0])[0] <= now:
+                raise Failure("expiredReboot")
+            if not confirm([key,server,row[0]]):
+                return dict(name=server.get("label") or server.get("name"),address=server["address"])
+            db.execute("delete from config where k=?", (ticket,))
+            db.commit()
+            return ssh.open_session(app.config["DATA"],key,server,tokens,None,False,None,monitor=ssh.reboot)
+        return ssh.open_session(app.config["DATA"],key,server,tokens,session["csrf"],op=="terminal",confirm)
+    if op == "export":
+        return dict(file=pack(state, d["password"]))
+    if op == "restore":
+        restored = pack(d["file"], d["password"], True)
+        check(all(t["status"] == "stopped" for t in tunnels.values()))
+        if confirm([d["file"], state]):
+            ssh.disconnect()
+            state.update(restored)
+            tokens.clear()
+            return {}
+        return {k:len(v) for k,v in restored.items()}
+    if op == "note":
+        check(not d.get("id") or key in notes)
+        old = notes.get(key, {})
+        note = {"text": d["text"]}
+        note["users"] = old.get("users", [])
+        note["servers"] = d.get("servers", old.get("servers", []))
+        validate_note(note, state)
+        notes[key] = note
+        return {"id": key}
+    if op == "settings":
+        check(d["language"] in ("fa","en"))
+        settings.update(language=d["language"], title=d["title"][:60])
+    elif op == "removeCDN":
+        account=accounts[key]
+        check(account["provider"] in api.cdn_providers and account.get("cdnLive"))
+        if not confirm([key,account,tokens.get(key)]):
+            return dict(provider=account["provider"],label=account["label"])
+        tokens.pop(key,None)
+        db.execute("delete from config where k=?",("cdn:"+key,))
+        del accounts[key]
+        return {}
+    elif op == "removeProvider":
+        account=accounts[key]
+        check(account["provider"] in api.providers)
+        attached={sid:v for sid,v in servers.items() if v.get("account")==key}
+        if not confirm([key,account,sorted(attached)]):
+            return dict(provider=account["provider"],label=account["label"],serversKept=len(attached))
+        for sid,v in attached.items():
+            tokens.pop("pendingSSH:"+sid,None)
+            v.pop("pendingSince",None)
+            v.pop("deletingSince",None)
+            v.pop("account")
+            v["providerId"]=sid.removeprefix(key+"-")
+            v["manual"]=True
+        tokens.pop(key,None)
+        del accounts[key]
+        return {}
+    elif op in ("account","server"):
+        group = accounts if op == "account" else servers
+        old = group.get(key, {})
+        check(old or not d.get("id"))
+        if op == "server":
+            check(not old.get("pendingSince"))
+            item = inventory.server(old, d)
+            if d.get("sshPassword") and (item.get("sample") or (key in ("1","2") and "lab" in accounts)):
+                raise Failure("sshOffline")
+            if active(key) and (d.get("forget") or ssh.identity(old)!=ssh.identity(item)):
+                raise Failure("busy")
+            ssh.save_access(app.config["DATA"],key,old,item,d,tokens)
+        else:
+            provider = d["provider"]
+            if provider not in [*api.providers,*api.cdn_providers]:
+                raise Failure("provider")
+            check(old.get("provider",provider) == provider)
+            label = d["label"].strip()
+            if not 0 < len(label) <= 80:
+                raise Failure("label")
+            fixture = old.get("fixture", d.get("fixture") is True)
+            check(not fixture or provider in api.providers)
+            item = dict(old, label=label, provider=provider, fixture=fixture)
+            if provider in vm_cloud.SUPPORTED and d.get('token'):
+                token=d['token'].strip()
+                if provider==vm_cloud.MANAGE:
+                    token=api.re.sub(r'^Bearer\s+','',token,flags=api.re.I)
+                check(token)
+                d['token']=token
+            if provider in api.cdn_providers:
+                live=old.get('cdnLive') if old else d.get('cdnLive') is True
+                if live:
+                    if not app.config.get('CDN_ENABLED') or not app.config.get('PROVIDER_SOCKET'):
+                        raise Failure('offline')
+                    if not (d.get('token') or key in tokens):
+                        raise Failure('missing')
+                    item['cdnLive']=True
+                    db.execute('delete from config where k=?',('cdn:'+key,))
+                elif app.config.get('LOCAL_DNS'):
+                    check(not d.get('token') and not d.get('cdnLive'))
+                if d.get('token'):
+                    d['token']=cdn_ops.token_value(provider,d['token'])
+                    check(d['token'])
+            if provider in api.providers:
+                item['manage']=not fixture and d.get('manage',old.get('manage')) is True
+                db.execute("delete from config where k=?",("cloud:"+key,))
+            if provider in api.providers and not fixture and not (d.get("token") or key in tokens):
+                raise Failure("missing")
+        if d.get("token"):
+            check(not item.get("fixture") and (op == "account" or item.get("agent")))
+            if op=="account":
+                item.update(checked=None,error="")
+                for server in servers.values():
+                    if server.get('account')==key:
+                        server.pop('deletingSince',None)
+            tokens[key] = inventory.encrypt(app.config["DATA"], d["token"])
+        group[key] = item
+        return {"id":key}
+    elif op in ("test","import","refresh","providerServers"):
+        acc = accounts[key]
+        bridge=app.config.get("PROVIDER_SOCKET")
+        check(acc["provider"] in api.providers)
+        if app.config.get("LOCAL_DNS") and not bridge and not acc.get("fixture"):
+            raise Failure("offline")
+        # No SQLite write lock while waiting for a provider.
+        db.commit()
+        error=""
+        try:
+            token=inventory.decrypt(app.config["DATA"],tokens.get(key))
+            auto=bool(op=='import' and d.get('confirm') and d.get('autoSSH') is True and
+                      acc['provider']==vm_cloud.MANAGE and not acc.get('fixture') and app.config['SSH_ENABLED'])
+            logins={}
+            if auto:
+                check(isinstance(d.get('selected'),list))
+                rows,logins=provision.manage_import(bridge,token,d['selected'])
+            else:
+                rows=inventory.discover(acc,token,bridge)
+        except Exception as exc:
+            error=str(exc) if isinstance(exc,Failure) else "remote"
+        db.execute("begin immediate")
+        fresh=dict(db.execute("select k,v from config where k in ('state','tokens')"))
+        current=json.loads(fresh["state"])
+        credentials=json.loads(fresh["tokens"])
+        if current["accounts"].get(key)!=acc or credentials.get(key)!=tokens.get(key):
+            raise Failure("busy")
+        state.update(current)
+        tokens.clear()
+        tokens.update(credentials)
+        accounts,servers,tunnels=(state[k] for k in ("accounts","servers","tunnels"))
+        acc=accounts[key]
+        if op=="providerServers":
+            if error:
+                raise Failure(error)
+            return [dict(id=rid, **{k:v.get(k) for k in ("name","address","region","country","status","arch","cloudRegion","project","vcpus","ramGB","diskGB")})
+                    for rid,v in rows.items()]
+        acc.update(checked=int(time.time()),error=error)
+        if error:
+            for server in servers.values():
+                if server.get("account")==key:
+                    server["status"]="stale"
+            raise Failure(error)
+        acc["count"]=len(rows)
+        if op == "test":
+            return {"count":len(rows),"fixture":bool(acc.get("fixture"))}
+        linked={s.get("providerId",k.removeprefix(key+"-")):k for k,s in servers.items() if s.get("account")==key}
+        existing=set(linked)
+        if op == "import":
+            if not confirm([key,rows]):
+                return rows
+            selected = d.get("selected")
+            if not isinstance(selected,list) or not selected or not set(selected).issubset(rows):
+                raise Failure("selection")
+            chosen = set(selected)
+        else:
+            chosen = existing.intersection(rows)
+        for rid in existing.difference(rows):
+            missing=servers[linked[rid]]
+            missing["status"]="stale"
+            if op=="refresh" and missing.get('deletingSince'):
+                missing['deletingSince']=int(time.time())
+        saved,missing=[],[]
+        for rid in chosen:
+            sid=linked.get(rid,key+"-"+rid)
+            if not acc.get("fixture") and rid not in linked:
+                for other,entry in servers.items():
+                    if entry.get("sample") or entry.get("provider")!=acc["provider"]:
+                        continue
+                    if entry.get("providerId")==rid or (entry.get("account") and other==entry["account"]+"-"+rid):
+                        if entry.get("account") and entry["account"]!=key:
+                            raise Failure("duplicateProvider")
+                        sid=other
+                        break
+            item=servers.setdefault(sid,{})
+            if item.get('deletingSince'):
+                if op=='refresh':
+                    item['deletingSince']=int(time.time())
+                continue
+            if item.get('pendingSince'):
+                provision.finish_binding(app.config,sid,item,rows[rid],tokens,logins.get(rid))
+                continue
+            if item.get("address") != rows[rid]["address"]:
+                if auto and 'ssh:'+sid in tokens:
+                    raise Failure("cloudChanged")
+                if any(sid in (t["source"],t["destination"]) or sid in t.get("installedHosts",{}) for t in tunnels.values()):
+                    raise Failure("providerLinked")
+                ssh.disconnect(sid=sid)
+                tokens.pop("ssh:"+sid,None)
+                item.pop("sshCountry",None)
+                item.pop("sshChecked",None)
+            item.update(rows[rid],account=key,providerId=rid,manual=False)
+            if auto and 'ssh:'+sid not in tokens and not provision.protected(state,sid):
+                if provision.store_login(app.config,sid,item,tokens,logins.get(rid)):
+                    saved.append(sid)
+                else:
+                    missing.append(sid)
+        if auto:
+            return dict(updated=len(chosen),sshSaved=saved,sshMissing=missing)
+        if op=='refresh':
+            provision.resume(connect,app.config,state,tokens)
+        return {"updated":len(chosen)}
+    elif op in ("zones","records","dns"):
+        provider = accounts[key]["provider"]
+        check(provider in api.cdn_providers)
+        if accounts[key].get('cdnLive'):
+            if not app.config.get('CDN_ENABLED'):
+                raise Failure('offline')
+            token=inventory.decrypt(app.config['DATA'],tokens.get(key))
+            return cdn_ops.dispatch(db,app.config.get('PROVIDER_SOCKET'),provider,token,key,op,d,
+                                    lambda change:confirm([tokens.get(key),change]))
+        factory = app.config.get("LOCAL_DNS")
+        cf = factory(accounts[key]) if factory else api.cdn_providers[provider](inventory.decrypt(app.config["DATA"],tokens.get(key)))
+        if not factory and provider=="ArvanCloud":
+            if op=="zones":
+                return cf.zones()
+            if op=="records":
+                return cf.records(d["zone"])
+            return cf.change(d["zone"],d["rid"],d["record"],lambda preview: confirm([key,preview]))
+        if op == "zones":
+            return cf.pages("zones")
+        check(api.re.fullmatch("[a-f0-9]{32}",d["zone"]))
+        if op == "records":
+            return cf.pages("zones/"+d["zone"]+"/dns_records")
+        return cf.change(d["zone"], d["rid"], d["record"], lambda preview: confirm([key,preview]))
+    elif op == "removeTunnel":
+        tunnel = tunnels[key]
+        if tunnel.get("status") != "stopped":
+            raise Failure("stopFirst")
+        # Older deployments predate host tracking. Check both endpoints if previously used.
+        if inventory.managed(tunnel) and "installedHosts" not in tunnel and (
+                "checked" in tunnel or all(servers[tunnel[k]].get("sshChecked") for k in ("source","destination"))):
+            links.remember_hosts(tunnel,servers)
+        hosts=tunnel.get("installedHosts",{})
+        if not confirm([key,tunnel,hosts]):
+            return dict(source=servers[tunnel["source"]]["address"],
+                        destination=servers[tunnel["destination"]]["address"],
+                        kind=tunnel["kind"],transport=tunnel.get("transport"),port=tunnel.get("port"),
+                        cleanupHosts=[host["address"] for host in hosts.values()])
+        if not hosts:
+            del tunnels[key]
+            return {}
+        if not app.config["SSH_ENABLED"] or ("lab" in accounts and set(hosts).intersection(("1","2"))):
+            raise Failure("cleanupAccess")
+        # Reserve only this profile while SSH runs, then merge into fresh state.
+        reservation=secrets.token_hex(16)
+        tunnel.update(status="changing",checked=now,cleanupReservation=reservation)
+        db.execute("update config set v=? where k='state'",(json.dumps(state),))
+        db.commit()
+        error=""
+        try:
+            links.remove_instances(app.config["DATA"],servers,tokens,key,hosts)
+        except Exception as exc:
+            error=str(exc) if isinstance(exc,Failure) else "cleanupIncomplete"
+        db.execute("begin immediate")
+        fresh=dict(db.execute("select k,v from config where k in ('state','tokens')"))
+        state.update(json.loads(fresh["state"]))
+        tokens.clear()
+        tokens.update(json.loads(fresh["tokens"]))
+        current=state["tunnels"][key]
+        check(current.get("cleanupReservation")==reservation and current.get("status")=="changing")
+        if error:
+            current.pop("cleanupReservation")
+            current.update(status="stopped",error=error)
+            return {"error":error}
+        del state["tunnels"][key]
+        return {}
+    elif op == "tunnel":
+        cfg = inventory.profile(d,servers)
+        old = tunnels.get(key,{})
+        check(not d.get("id") or old)
+        if old.get("status","stopped") != "stopped":
+            raise Failure("busy")
+        preview = dict(cfg, source=servers[cfg["source"]]["address"],
+                       destination=servers[cfg["destination"]]["address"])
+        if inventory.managed(cfg):
+            family=inventory.TUNNEL_CATALOG[cfg['kind']]
+            if 'portForward' in preview:
+                preview.pop('forward')
+                preview.pop('target')
+            preview.update(kind=family['title'],transport=family['modes'][cfg['transport']])
+        if d.get("save") is not True and not confirm([key if old else None,old,cfg,preview]):
+            return preview
+        if old and inventory.managed(old) and "installedHosts" not in old and (
+                "checked" in old or all(servers[old[k]].get("sshChecked") for k in ("source","destination"))):
+            links.remember_hosts(old,servers)
+        old.setdefault("installedHosts",{})
+        retained = {k:v for k,v in old.items() if k not in ("portForward","direction","transport","ipxProfile","tunLocal","tunRemote","mtu","forward","target","checked","error","sourceNet","destinationNet")}
+        tunnels[key] = dict(retained, **cfg, id=key, status="stopped")
+        return {"id":key}
+    else:
+        raise Failure("invalid")
+    return {}
+
+
+def workspace_state(d):
+    # Read a consistent snapshot without taking a write lock or adding audit events.
+    with connect() as db:
+        db.execute("begin")
+        cfg=dict(db.execute("select k,v from config where k in ('state','tokens','admin_name')"))
+        revision=hmac.new(app.secret_key.encode(),(cfg['state']+'\0'+cfg['tokens']+'\0'+cfg.get('admin_name','admin')).encode(),'sha256').hexdigest()
+        audit_revision=db.execute("select coalesce(max(rowid),0) from audit").fetchone()[0]
+        same=d.get('revision')==revision
+        if same and d.get('auditRevision')==audit_revision:
+            return dict(unchanged=True)
+        audit=db.execute("select * from audit order by rowid desc limit 100").fetchall()
+        if same:
+            return dict(unchanged=True,auditRevision=audit_revision,audit=audit)
+        state,tokens=json.loads(cfg['state']),json.loads(cfg['tokens'])
+        state.setdefault("notes",{})
+        servers,accounts,notes,tunnels=(state[k] for k in ('servers','accounts','notes','tunnels'))
+        provision.resume(connect,app.config,state,tokens)
+        view = {k:v for k,v in state.items() if k not in ("users","nodes")}
+        view["notes"] = {k:dict(text=n["text"],servers=n["servers"]) for k,n in notes.items()}
+        view["servers"] = {}
+        for sid, server in servers.items():
+            sample = server.get("sample", False) or (sid in ("1","2") and "lab" in accounts and not server.get("account"))
+            view["servers"][sid] = dict(server, sshSaved="ssh:"+sid in tokens, sample=sample, manual=not server.get("account"))
+        view['tunnels']={k:dict(v,managed=inventory.managed(v)) for k,v in tunnels.items()}
+        return dict(**view,adminName=cfg.get('admin_name','admin'),revision=revision,auditRevision=audit_revision, tunnelCatalog=[dict(v,kind=k,modes=list(v['modes'].items()),ipx=list(v.get('ipx',{}).items())) for k,v in inventory.TUNNEL_CATALOG.items()], trialsEnabled=os.getenv("LIGHTNET_TEMP_TESTS")=="1",
+                    cdnEnabled=bool(app.config.get("CDN_ENABLED")),
+                    providersEnabled=bool(app.config.get("PROVIDER_SOCKET")) or not app.config.get("LOCAL_DNS"),
+                    sshEnabled=app.config["SSH_ENABLED"], backhaul=inventory.BACKHAUL, providers=list(api.providers), offline=bool(app.config.get("LOCAL_DNS")),
+                    connected=[k for k in accounts if k in tokens], audit=audit)
+
+
+@app.post("/api/<op>")
+def handle(op):
+    if op not in {"providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
+                  "zones","records","dns","note","export","restore","tunnel"}:
+        return {"error":"unknown"},404
+    if not session.get("csrf") or request.headers.get("X-CSRF") != session["csrf"]:
+        return {"error":"login"},403
+    d = request.get_json()
+    if not isinstance(d,dict):
+        return {"error":"invalid"},400
+    if op == "logout":
+        ssh.disconnect(owner=session["csrf"])
+        session.clear()
+        return {}
+    if op != "login" and not session.get("admin"):
+        return {"error":"login"},401
+    if op=="state":
+        return jsonify(data=workspace_state(d))
+    if op=="provisionStatus":
+        with connect() as db:
+            state,tokens=provision.load(db)
+        provision.resume(connect,app.config,state,tokens)
+        return jsonify(data=list(provision.pending(state,tokens)))
+    if op == "pathTest":
+        if not app.config["SSH_ENABLED"]:
+            return {"error":"sshOffline"},403
+        with connect() as db:
+            cfg = dict(db.execute("select k,v from config where k in ('state','tokens')"))
+        try:
+            return jsonify(data=path_test.measure(app.config["DATA"],json.loads(cfg["state"]),json.loads(cfg["tokens"]),d))
+        except Failure as exc:
+            return {"error":str(exc)},400
+        except Exception:
+            return {"error":"probeFailed"},400
+    if op == "tunnelLogs":
+        if not app.config["SSH_ENABLED"]:
+            return {"error":"sshOffline"},403
+        with connect() as db:
+            cfg=dict(db.execute("select k,v from config where k in ('state','tokens')"))
+        try:
+            return jsonify(data=tunnel_logs.snapshot(app.config["DATA"],json.loads(cfg["state"]),
+                                                     json.loads(cfg["tokens"]),d["id"]))
+        except (Failure,KeyError,TypeError):
+            return {"error":"invalid"},400
+    if op in ("metrics","topology"):
+        reader=topology if op=="topology" else monitoring
+        with connect() as db:
+            cfg = dict(db.execute("select k,v from config where k in ('state','tokens')"))
+        return jsonify(data=reader.snapshot(app.config["DATA"],json.loads(cfg["state"]),
+                                              json.loads(cfg["tokens"]),app.config["SSH_ENABLED"],d.get("after")))
+    if op == "terminalIO":
+        try:
+            return jsonify(data=ssh.exchange(session["csrf"],d))
+        except Exception:
+            return {"error":"closed"},400
+    with connect() as db:
+        db.execute("begin immediate")
+        cfg = dict(db.execute("select * from config"))
+        state, tokens = json.loads(cfg["state"]),json.loads(cfg["tokens"])
+        state.setdefault("notes", {})
+        def save(k,v):
+            db.execute("update config set v=? where k=?", (json.dumps(v),k))
+        result, error = {}, ""
+        try:
+            saved_ssh = op=="server" and "ssh:"+str(d.get("id")) in tokens
+            forgetting = saved_ssh and d.get("forget")
+            if saved_ssh and d.get("sshPassword") and not forgetting:
+                check(d.get("confirmPasswordChange") is True)
+            if op in ("login","security") or forgetting:
+                failures = [x for x in json.loads(cfg["failures"]) if x > time.time()-300]
+                if len(failures)>=8:
+                    raise Failure("rate")
+                password=d.get("adminPassword" if forgetting else "password")
+                if (not isinstance(password,str) or not password or len(password)>4096 or
+                        "admin" not in cfg or not check_password_hash(cfg["admin"],password) or
+                        (op=="login" and d.get("username")!=cfg.get("admin_name","admin"))):
+                    save("failures",failures+[time.time()])
+                    raise Failure("denied")
+                save("failures",[])
+                if op=="security":
+                    name=d.get("username","")
+                    new=d.get("newPassword","")
+                    if not isinstance(name,str) or not api.re.fullmatch("[a-zA-Z0-9_.-]{3,48}",name):
+                        raise Failure("invalid")
+                    if not isinstance(new,str) or (new and not 14<=len(new)<=256):
+                        raise Failure("invalid")
+                    if new:
+                        db.execute("update config set v=? where k='admin'",(generate_password_hash(new),))
+                    cfg["auth_version"]=secrets.token_hex(24)
+                    db.executemany("insert or replace into config values(?,?)",
+                                   [("admin_name",name),("auth_version",cfg["auth_version"])])
+            if op=="revealSSH":
+                sid=d.get("id")
+                server=state["servers"].get(sid)
+                check(server and not server.get("sample") and "ssh:"+sid in tokens)
+                result={"password":ssh.read_access(app.config["DATA"],sid,server,tokens)["password"]}
+            elif op in ("login","security"):
+                remember = session.permanent if op=="security" else d.get("remember") is True
+                session.clear()
+                session["auth_version"]=cfg.get("auth_version","")
+                session.permanent = remember
+                session["admin"] = True
+            else:
+                result = dispatch(op,d,state,tokens,db)
+                if op not in ("providerServers","reboot","cloud") and not (op in ("zones","records","dns") and state["accounts"].get(d.get("id"),{}).get("cdnLive")):
+                    save("state",state)
+                    save("tokens",tokens)
+                if op in ("link","removeTunnel"):
+                    error=result.get("error","")
+        except Exception as exc:
+            error = str(exc) if isinstance(exc,Failure) else "invalid"
+            if op in ("import","refresh","test") and error in ("remote","rate","credentials","missing"):
+                save("state",state)
+        if op not in ("state","providerServers"):
+            if op=="cloud" and isinstance(d.get("operation"),dict) and isinstance(d["operation"].get("cmd"),str) and d["operation"].get("cmd") in cloud_ops.WRITES|cloud_ops.READ:
+                op="cloud."+d["operation"]["cmd"]
+            target = str(d.get("rid") or d.get("id") or d.get("zone") or "")
+            db.execute("insert into audit values(unixepoch(),?,?,?,?)",
+                       ("admin" if session.get("admin") else "guest",op[:32],
+                        target if api.re.fullmatch("[a-f0-9-]{1,64}",target) else "",
+                        error or ("preview" if hasattr(g,"signature") else "ok")))
+        return jsonify(data=result,error=error,confirm=g.get("signature")),400 if error else 200

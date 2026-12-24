@@ -1,0 +1,2964 @@
+const pages={
+ dashboard:t('Dashboard','داشبورد'),
+ servers:t('Servers','سرورها'), tunnels:t('Tunnels','تونل‌ها'),topology:t('Topology','توپولوژی'),accounts:t('Providers','ارائه‌دهندگان'),dns:'CDN',
+ notes:t('Notes','یادداشت‌ها'),backup:t('Backup & Restore','پشتیبان و بازیابی'),
+ security:t('Security','امنیت'),audit:t('Activity log','گزارش فعالیت'),settings:t('Settings','تنظیمات')
+}
+const entries=Object.entries, keys=Object.keys, count=o=>keys(o).length
+const box=(p,c)=>{const el=add(p,'div','');el.className=c;return el}
+const action=(p,label,fn)=>{const b=add(p,'button',label);b.type='button';b.onclick=fn;return b}
+const edit=t('Edit','ویرایش'),save=t('Save','ذخیره'),empty=t('Nothing to display','موردی برای نمایش وجود ندارد')
+const fmt=n=>n.toLocaleString(fa?'fa-IR':'en')
+const date=ts=>ts?new Date(ts*1000).toLocaleString(fa?'fa-IR':'en-GB',{dateStyle:'short',timeStyle:'short'}):'—'
+const labels={...messages,ok:t('Success','موفق'),preview:t('Preview','پیش‌نمایش'),stopped:t('Stopped','متوقف'),
+ stale:t('Stale','نیاز به تازه‌سازی'),running:t('Running','در حال اجرا'),unknown:t('Unknown','نامشخص'),
+ setup:t('Admin setup','ساخت مدیر'),login:t('Sign in','ورود'),server:pages.servers,
+ note:pages.notes,tunnel:pages.tunnels,settings:pages.settings,account:pages.accounts,
+ export:t('Export','خروجی پشتیبان'),restore:t('Restore','بازیابی'),import:t('Import','درون‌ریزی')}
+Object.assign(messages,{
+ expiredReboot:t('Confirmation expired. Request reboot again.','مهلت تأیید تمام شد. دوباره درخواست ریبوت بدهید.'),
+ rebootDenied:t('Check systemd and root or passwordless sudo permissions.','systemd و مجوز root یا sudo بدون رمز را بررسی کنید.'),
+ rebootUnknown:t('No acknowledgement. Check uptime before retrying.','پاسخ قطعی نرسید. پیش از تلاش دوباره آپ‌تایم را بررسی کنید.'),
+ missing:t('Token required','توکن لازم است'),remote:t('Service unavailable or request rejected','سرویس در دسترس نیست یا درخواست رد شد'),invalid:t('Check input or recovery key','ورودی یا کلید بازیابی را بررسی کنید')})
+const main=$('main'),nav=add(document.body,'nav',''),sections={},anchors={}
+const modal=add(document.body,'dialog','')
+modal.id='modal'
+document.body.classList.add('workspace')
+nav.append($('header b'))
+const icons=[
+ 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+ 'M3 4h18v6H3z M3 14h18v6H3z M6 7h1 M6 17h1',
+ 'M3 7h17l-4-4 M21 17H4l4 4',
+ 'M9 3h6v5H9z M3 16h6v5H3z M15 16h6v5h-6z M12 8v4 M6 16v-4h12v4',
+ 'M6 19a5 5 0 0 1-1-10 7 7 0 0 1 14 2 4 4 0 0 1-1 8z',
+ 'M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0 M2 12h20 M12 2q-9 10 0 20 9-10 0-20',
+ 'M4 3h16v13l-5 5H4z M15 21v-5h5 M8 8h8 M8 12h5',
+ 'M4 10a8 8 0 1 1 1 7 M4 4v6h6 M12 8v5l3 2',
+ 'M2 12h5l3-8 4 16 3-8h5',
+ 'M12 2l9 4v6q0 6-9 10-9-4-9-10V6z M8 12l3 3 5-6',
+ 'M3 7h4m4 0h10 M3 17h10m4 0h4 M7 5h4v4H7z M13 15h4v4h-4z'
+]
+for(const [key,title] of entries(pages)){
+ const a=anchors[key]=add(nav,'a','')
+ a.href='#'+key
+ a.onclick=e=>{e.preventDefault();location.hash=key;route()}
+ const icon=document.createElementNS('http://www.w3.org/2000/svg','svg')
+ icon.setAttribute('viewBox','0 0 24 24')
+ icon.setAttribute('aria-hidden','true')
+ const path=document.createElementNS(icon.namespaceURI,'path')
+ path.setAttribute('d',icons.shift())
+ icon.append(path)
+ a.append(icon)
+ add(a,'span',title)
+ sections[key]=box(main,'page');sections[key].dataset.view=key
+}
+const mobileNav=matchMedia('(max-width:940px)')
+const drawer=add(document.body,'dialog','')
+drawer.className='drawer'
+drawer.setAttribute('aria-label',t('Navigation','منوی صفحات'))
+const toggle=action($('header'),'',()=>{
+ if(mobileNav.matches){
+  drawer.showModal()
+  toggle.setAttribute('aria-expanded','true')
+ }else{
+  localStorage.rail=localStorage.rail==='1'?'0':'1'
+  syncRail()
+ }
+})
+toggle.className='rail-toggle'
+toggle.setAttribute('aria-controls','side-menu')
+nav.id='side-menu'
+const closeMenu=action(nav,'×',()=>drawer.close())
+closeMenu.className='drawer-close'
+closeMenu.setAttribute('aria-label',t('Close menu','بستن منو'))
+drawer.onclick=e=>{if(e.target===drawer)drawer.close()}
+drawer.onclose=()=>{if(mobileNav.matches)toggle.setAttribute('aria-expanded','false')}
+nav.addEventListener('click',e=>{if(drawer.open&&e.target.closest('a'))drawer.close()})
+window.addEventListener('hashchange',()=>drawer.close())
+function syncRail(){
+ const mobile=mobileNav.matches
+ const narrow=!mobile&&localStorage.rail==='1'
+ document.body.classList.toggle('rail',narrow)
+ if(!mobile)drawer.close()
+ const parent=mobile?drawer:document.body
+ if(nav.parentElement!==parent)parent.append(nav)
+ toggle.setAttribute('aria-expanded',String(!mobile&&!narrow))
+ toggle.title=mobile?t('Menu','منو'):narrow?t('Expand sidebar','باز کردن نوار کناری'):t('Collapse sidebar','جمع کردن نوار کناری')
+ toggle.setAttribute('aria-label',toggle.title)
+}
+mobileNav.addEventListener('change',syncRail)
+syncRail()
+const pinned=new Set((localStorage.pinnedPages||'').split(',').filter(k=>Object.hasOwn(pages,k)))
+const pin=action($('header'),'',()=>{
+ const key=nav.querySelector('.current').hash.slice(1)
+ if(pinned.has(key))pinned.delete(key)
+ else pinned.add(key)
+ localStorage.pinnedPages=[...pinned].join(',')
+ organizeNav()
+ updatePin(key)
+})
+pin.className='pin-page'
+function updatePin(key){
+ pin.textContent=pinned.has(key)?'★':'☆'
+ pin.title=pinned.has(key)?t('Unpin page','برداشتن از برگزیده‌ها'):t('Pin page','افزودن به برگزیده‌ها')
+ pin.setAttribute('aria-label',pin.title)
+ pin.setAttribute('aria-pressed',String(pinned.has(key)))
+}
+function organizeNav(){
+ nav.querySelectorAll('.nav-group').forEach(el=>el.remove())
+ const groups=[
+  [t('Pinned','برگزیده‌ها'),[...pinned]],
+  [t('Infrastructure','زیرساخت'),['dashboard','servers','tunnels','topology']],
+  [t('Services','سرویس‌ها'),['accounts','dns']],
+  [t('Workspace','محیط کار'),['notes','backup','audit','security','settings']]
+ ]
+ groups.forEach(([name,items],i)=>{
+  const visible=items.filter(k=>!i||!pinned.has(k))
+  if(!visible.length)return
+  add(nav,'div',name).className='nav-group'
+  for(const key of visible){
+   const a=anchors[key]
+   a.title=pages[key]
+   a.setAttribute('aria-label',pages[key])
+   nav.append(a)
+  }
+ })
+}
+organizeNav()
+const theme=()=>document.body.classList.toggle('dark',localStorage.theme==='dark')
+theme()
+action($('header'),'◐',()=>{localStorage.theme=localStorage.theme==='dark'?'light':'dark';theme()})
+const jump=add(document.body,'dialog','')
+jump.className='quick-nav'
+const jumpTitle=t('Find a page','جستجوی صفحه')
+const input=add(jump,'input','')
+input.type='search'
+input.placeholder=jumpTitle
+input.setAttribute('aria-label',jumpTitle)
+const results=box(jump,'jump-results')
+for(const [key,title] of entries(pages)){
+ const link=add(results,'a',title)
+ link.href='#'+key
+ link.onclick=()=>jump.close()
+}
+input.oninput=()=>{
+ for(const a of results.children)a.hidden=!a.textContent.toLowerCase().includes(input.value.trim().toLowerCase())
+}
+input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();results.querySelector('a:not([hidden])')?.click()}}
+action(jump,t('Close','بستن'),()=>jump.close())
+function openJump(){
+ if(document.querySelector('dialog[open]'))return
+ input.value=''
+ input.oninput()
+ jump.showModal()
+ input.focus()
+}
+const finder=action($('header'),t('Find a page','جستجوی صفحه'),openJump)
+finder.className='finder'
+add(finder,'kbd','Ctrl K')
+finder.title=jumpTitle+' · Ctrl K'
+finder.setAttribute('aria-label',jumpTitle)
+finder.lastChild.dir='ltr'
+document.addEventListener('keydown',e=>{
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!document.querySelector('dialog[open]')){
+  e.preventDefault()
+  openJump()
+ }
+})
+const liveStatus=add(document.createDocumentFragment(),'small','')
+liveStatus.className='panel-live'
+$('header').prepend(liveStatus)
+const statusFilters={
+ servers:{online:t('Online','آنلاین'),offline:t('Offline','آفلاین')},
+ tunnels:{running:t('Running','فعال'),disconnected:t('Disconnected','قطع‌شده')}
+}
+const statusMembers={servers:new Map(),tunnels:new Map()}
+function statusSelection(key){
+ const [page,query]=location.hash.slice(1).split('?')
+ const value=new URLSearchParams(query).get('status')
+ return page===key&&Object.hasOwn(statusFilters[key],value)?value:''
+}
+function watchStatus(key,signal,render){
+ const root=sections[key]
+ const bar=box(root,'status-filter')
+ const label=add(bar,'span','')
+ const clear=add(bar,'a',t('Clear filter','حذف فیلتر'))
+ clear.href='#'+key
+ let previous
+ function refresh(event){
+  const selected=statusSelection(key)
+  if(event?.type==='hashchange'&&previous===selected)return
+  const entering=!!selected&&previous!==selected
+  previous=selected
+  bar.hidden=!selected
+  label.textContent=statusFilters[key][selected]||''
+  render(selected,entering)
+ }
+ root.addEventListener('membershipchange',refresh,{signal})
+ window.addEventListener('hashchange',refresh,{signal})
+ refresh()
+}
+function route(){
+ const page=location.hash.slice(1).split('?')[0]
+ const key=Object.hasOwn(pages,page)?page:'dashboard'
+ for(const k of keys(pages)){sections[k].hidden=k!==key;anchors[k].classList.toggle('current',key===k)}
+ updatePin(key)
+ for(const k of keys(pages))anchors[k].setAttribute('aria-current',key===k?'page':'false')
+ const notice=$('#service-notice')
+ if(notice)notice.hidden=key!=='dns'
+ $('h1').textContent=pages[key]
+ document.title=pages[key]+' · '+$('nav b').textContent
+ window.scrollTo(0,0)
+}
+window.onhashchange=route
+route()
+function table(root,headers,rows){
+ const wrap=box(root,'sheet')
+ if(!rows.length){wrap.textContent=empty;return wrap}
+ const sheet=add(wrap,'table','')
+ const head=sheet.createTHead().insertRow()
+ headers.forEach(k=>add(head,'th',k))
+ const body=sheet.createTBody()
+ for(const row of rows){
+  const tr=body.insertRow()
+  for(const [index,val] of row.entries()){
+   const cell=tr.insertCell();cell.dataset.label=headers[index]
+   if(typeof val==='function')val(cell)
+   else cell.textContent=val??'—'
+  }
+ }
+ return wrap
+}
+function activity(root,rows){
+ table(root,[t('Action','عملیات'),t('Actor','عامل'),t('Result','نتیجه'),t('Time','زمان')],
+ rows.map(([ts,actor,op,id,result])=>[cell=>{cell.textContent=labels[op]||op;cell.title=id},actor,
+ cell=>add(cell,'span',labels[result]||result).className=['ok','preview'].includes(result)?'good':'warn',date(ts)]))
+}
+function search(parent,hint){
+ const q=add(parent,'input','')
+ q.type='search';q.placeholder=hint
+ return q
+}
+function select(parent,items){
+ const el=add(parent,'select','')
+ for(const [v,label] of entries(items))el.add(new Option(label,v))
+ return el
+}
+function createDashboard(){
+ const root=sections.dashboard
+ const totals=box(root,'overview-totals')
+ const counters={}
+ for(const key of ['servers','tunnels','accounts','dns']){
+  const link=add(totals,'a','')
+  link.href='#'+key
+  add(link,'span',({accounts:t('Cloud accounts','حساب‌های ابری'),dns:t('CDN accounts','حساب‌های CDN')})[key]||pages[key])
+  counters[key]=add(link,'strong','—')
+ }
+ const grid=box(root,'overview-grid')
+ function panel(title,key){
+  const card=box(grid,'overview-panel')
+  const heading=add(card,'h2',title)
+  const link=add(heading,'a',pages[key])
+  link.href='#'+key
+  return card
+ }
+ function breakdown(title,key,groups){
+  const card=panel(title,key==='tunnels'?'topology':key)
+  const bar=box(card,'overview-bar')
+  bar.setAttribute('aria-hidden','true')
+  const list=box(card,'overview-list')
+  const stats=groups.map(([label,color,status])=>{
+   const segment=box(bar,color)
+   const row=add(list,status?'a':'div','')
+   row.className='overview-row'
+   if(status)row.href='#'+key+'?status='+status
+   add(row,'i','').className=color
+   add(row,'span',label)
+   const number=add(row,'bdi','')
+   return {segment,number}
+  })
+  return (items,classify)=>{
+   const counts=groups.map(()=>0)
+   const members=new Map()
+   items.forEach(([id,v])=>{
+    const index=classify(id,v)
+    counts[index]++
+    const status=groups[index][2]
+    if(status)members.set(id,status)
+   })
+   const previous=statusMembers[key]
+   statusMembers[key]=members
+   if(statusSelection(key)&&(members.size!==previous.size||Array.from(members).some(([id,status])=>previous.get(id)!==status))){
+    sections[key].dispatchEvent(new Event('membershipchange'))
+   }
+   stats.forEach(({segment,number},i)=>{
+    number.textContent=fmt(counts[i])
+    segment.style.flexGrow=counts[i]
+   })
+  }
+ }
+ const connecting=t('Connecting','در حال اتصال'),unknown=t('Unknown','نامشخص')
+ const health=breakdown(t('Server status · SSH','وضعیت سرورها · SSH'),'servers',[
+  [statusFilters.servers.online,'up','online'],[statusFilters.servers.offline,'down','offline'],[connecting,'waiting'],
+  [t('Not monitored','بدون پایش'),'idle'],[t('Check failed','خطا در بررسی'),'issue']
+ ])
+ const links=breakdown(t('Tunnel status','وضعیت تونل‌ها'),'tunnels',[
+  [statusFilters.tunnels.running,'up','running'],[statusFilters.tunnels.disconnected,'down','disconnected'],[connecting,'waiting'],
+  [t('Stopped','متوقف'),'idle'],[unknown,'issue']
+ ])
+ const countries=box(panel(t('Servers by country','سرورها به تفکیک کشور'),'servers'),'overview-list')
+ const recent=box(panel(t('Recent activity','آخرین فعالیت‌ها'),'audit'),'overview-list')
+ let servers=[],tunnels=[]
+ function metrics(frame){
+  health(servers,(id,v)=>{
+   if(!v.sshChecked||!v.sshSaved)return 3
+   const status=frame?.[id]?.status
+   return ({online:0,offline:1,pending:2,disabled:3,unverified:3})[status]??4
+  })
+ }
+ function topology(frame){
+  links(tunnels,(id,v)=>{
+   if(v.status==='stopped')return 3
+   if(!v.managed)return 4
+   const status=frame?.links?.[id]?.status
+   return ({running:0,partial:1,failed:1,disconnected:1,changing:2,connecting:2,stopped:3})[status]??4
+  })
+ }
+ function audit(rows){
+  recent.replaceChildren()
+  const actions={ssh:'SSH',terminal:t('Terminal','ترمینال'),removeServer:t('Remove server','حذف سرور'),
+   refresh:t('Refresh inventory','به‌روزرسانی سرورها'),removeTunnel:t('Remove tunnel','حذف تونل'),link:pages.tunnels,
+   reboot:t('Reboot','راه‌اندازی مجدد'),test:t('Connection test','آزمون اتصال'),dns:'DNS',logout:t('Sign out','خروج')}
+  for(const [ts,,op,,result] of rows.filter(r=>!['zones','records'].includes(r[2])).slice(0,6)){
+   const row=box(recent,'overview-row')
+   add(row,'span',actions[op]||labels[op]||op)
+   const outcome=add(row,'small',labels[result]||t('Error','خطا'))
+   if(result!=='ok'&&result!=='preview')outcome.className='error'
+   add(row,'time',date(ts))
+  }
+  if(!recent.children.length)add(recent,'small',empty)
+ }
+ function update(s,resetServers,resetTunnels){
+  servers=entries(s.servers).filter(([,v])=>!v.sample)
+  tunnels=entries(s.tunnels).filter(([,v])=>v.kind!=='WireGuard'&&!s.servers[v.source]?.sample&&!s.servers[v.destination]?.sample)
+  const accounts=entries(s.accounts).filter(([,a])=>!a.fixture)
+  counters.servers.textContent=fmt(servers.length)
+  counters.tunnels.textContent=fmt(tunnels.length)
+  counters.accounts.textContent=fmt(accounts.filter(([,a])=>s.providers.includes(a.provider)).length)
+  counters.dns.textContent=fmt(accounts.filter(([,a])=>a.cdnLive).length)
+  const counts=new Map()
+  for(const [,v] of servers){
+   const code=v.sshCountry||v.country||''
+   counts.set(code,(counts.get(code)||0)+1)
+  }
+  countries.replaceChildren()
+  for(const [code,n] of [...counts].sort((a,b)=>b[1]-a[1])){
+   const known=/^[A-Z]{2}$/.test(code)
+   const row=add(countries,known?'a':'div','')
+   row.className='overview-row'
+   if(known)row.href='#servers?country='+code
+   const label=add(row,'span','')
+   flag(label,code)
+   if(known)label.firstChild.alt=''
+   label.append(known?countryNames.of(code):unknown)
+   const meter=add(row,'progress','')
+   meter.setAttribute('aria-label',label.textContent)
+   meter.max=servers.length
+   meter.value=n
+   add(row,'bdi',fmt(n))
+  }
+  if(!counts.size)add(countries,'small',t('No servers yet','هنوز سروری ثبت نشده است'))
+  if(resetServers)health(servers,(_,v)=>s.sshEnabled&&v.sshChecked&&v.sshSaved?2:3)
+  if(resetTunnels)links(tunnels,(_,v)=>v.status==='stopped'?3:s.sshEnabled&&v.managed?2:4)
+ }
+ return {update,metrics,topology,audit}
+}
+
+function workspace(s){
+ for(const id of ['notes','note','backup']){
+  const el=$('#'+id)
+  sections[id==='note'?'notes':id].append(el)
+  el.hidden=false
+ }
+ const dashboard=createDashboard()
+ const monitor=monitorInventory(sections.servers,sync,dashboard.metrics)
+ const controllers={}
+ let checkingSSH=false
+ async function checkImported(){
+  if(checkingSSH||!s.sshEnabled||!sessionStorage.pendingSSH||paused())return
+  const queue=JSON.parse(sessionStorage.pendingSSH).filter(id=>{
+   const server=s.servers[id]
+   return server&&!server.sample&&!server.deletingSince&&!server.sshChecked
+  })
+  const id=queue.find(id=>!s.servers[id].pendingSince)
+  delete sessionStorage.pendingSSH
+  queueSSH(queue.filter(other=>other!==id))
+  if(!id)return
+  checkingSSH=true
+  try{
+   if(s.servers[id].sshSaved)await monitor.reconnect(id)
+   else notify(t('Add SSH credentials in Servers → Edit to start monitoring.','برای شروع پایش، دسترسی SSH را از ویرایش سرور وارد کنید.'),'info')
+  }finally{
+   checkingSSH=false
+   setTimeout(checkImported,500)
+  }
+ }
+ let pendingImport=null
+ function imported(result){
+  pendingImport=result
+  modal.close()
+  location.hash='servers'
+  sync()
+ }
+ function replace(key,draw){
+  controllers[key]?.abort()
+  const controller=controllers[key]=new AbortController()
+  sections[key].replaceChildren()
+  draw(controller.signal)
+ }
+ function update(next,old){
+  const changed=key=>!old||JSON.stringify(next[key])!==JSON.stringify(old[key])
+  const servers=changed('servers')||!!pendingImport
+  if(pendingImport){
+   queueSSH(pendingImport.sshSaved)
+   serverFilters.country=serverFilters.query=serverFilters.provider=serverFilters.region=''
+   notify(t('Servers imported','سرورهای واردشده')+' · '+fmt(pendingImport.updated))
+   if(!pendingImport.sshSaved?.length&&!pendingImport.sshMissing?.length)
+    notify(t('Servers without SSH access need credentials in Edit for monitoring.','برای پایش سرورهای بدون دسترسی SSH، اطلاعات ورود را در ویرایش وارد کنید.'),'info')
+   pendingImport=null
+  }
+  const providers=changed('accounts')||changed('connected')
+  const scroll=window.scrollY
+  if(changed('audit')){
+   replace('audit',()=>activity(sections.audit,next.audit))
+   dashboard.audit(next.audit)
+  }
+  if(servers||providers||changed('tunnels'))dashboard.update(next,servers,servers||changed('tunnels'))
+  if(servers){
+   const search=sections.servers.querySelector('input[type=search]')
+   const selection=search===document.activeElement?[search.selectionStart,search.selectionEnd]:null
+   replace('servers',signal=>serverPage(next,monitor,signal,serverFilters))
+   if(selection){
+    const input=sections.servers.querySelector('input[type=search]')
+    input.focus({preventScroll:true})
+    input.setSelectionRange(...selection)
+   }
+  }
+  if(servers||providers)replace('accounts',signal=>providersPage(next,imported,signal))
+  if(servers||changed('tunnels')){
+   const map=sections.topology
+   const focused=map.querySelector('select')?.value
+   const running=map.querySelector('input')?.checked
+   map.replaceChildren()
+   replace('tunnels',signal=>tunnelsPage(next,signal,focused,running,dashboard.topology))
+  }
+  if(providers){
+   const account=sections.dns.querySelector('.cdn-content')?.dataset.account
+   replace('dns',signal=>cdn(sections.dns,next,signal,account))
+  }
+  if(changed('adminName'))replace('security',()=>securityPage(sections.security,next))
+  if(changed('settings')){
+   $('nav b').textContent=next.settings.title||'Lightnet'
+   document.title=$('h1').textContent+' · '+$('nav b').textContent
+   replace('settings',()=>panelSettings(next))
+  }
+  if(servers||changed('notes'))renderNotes(next)
+  if(old)window.scrollTo(0,scroll)
+ }
+ const serverFilters={}
+ update(s)
+ setTimeout(checkImported,0)
+ let timer,busy=false,queued=false,delay=1500
+ function status(ok){
+  liveStatus.classList.toggle('retrying',!ok)
+  liveStatus.textContent=ok?t('Live','زنده'):t('Retrying…','تلاش مجدد…')
+  liveStatus.title=ok?t('Panel synced · ','همگام‌سازی پنل · ')+new Date().toLocaleTimeString(fa?'fa-IR':'en-GB'):t('Sync interrupted','ارتباط پنل قطع شده است')
+ }
+ function paused(){
+  return document.hidden||document.querySelector('dialog[open],.tunnel-feedback:not([hidden]),.server-menu:not([popover]):not([hidden])')||
+   (CSS.supports('selector(:popover-open)')&&document.querySelector('.server-menu:popover-open'))
+ }
+ async function sync(){
+  clearTimeout(timer)
+  if(document.hidden)return
+  if(busy){queued=true;return}
+  if(paused()){
+   liveStatus.classList.add('retrying')
+   liveStatus.textContent=t('Paused','مکث')
+   liveStatus.title=t('Sync resumes when you close the dialog or menu.','پس از بستن پنجره یا منو، همگام‌سازی ادامه می‌یابد.')
+   timer=setTimeout(sync,delay)
+   return
+  }
+  busy=true
+  const request=new AbortController()
+  const timeout=setTimeout(()=>request.abort(),8000)
+  try{
+   const next=await api('state',pendingImport?{}:{revision:s.revision,auditRevision:s.auditRevision},false,true,request.signal)
+   if(!next)throw new Error()
+   if(paused())return
+   if(next.unchanged){
+    if(next.audit){
+     replace('audit',()=>activity(sections.audit,next.audit))
+     dashboard.audit(next.audit)
+     s.audit=next.audit
+     s.auditRevision=next.auditRevision
+    }
+   }else{
+    update(next,s)
+    s=next
+   }
+   checkImported()
+   status(true)
+   delay=1500
+  }catch{
+   status(false)
+   delay=Math.min(15000,delay*2)
+  }finally{
+   clearTimeout(timeout)
+   busy=false
+   if(!document.hidden)timer=setTimeout(sync,queued?0:delay)
+   queued=false
+  }
+ }
+ status(true)
+ document.addEventListener('visibilitychange',sync)
+ window.addEventListener('online',sync)
+ // Server saves and confirmed deletions close their dialog after the database commit.
+ document.addEventListener('close',sync,true)
+ timer=setTimeout(sync,delay)
+}
+const nameLabel=t('Label','نام نمایشی'),tokenLabel=t('Scoped token · leave blank to keep','توکن محدود · برای حفظ توکن خالی بگذارید')
+function serverConfirmation(kind,info,accept){
+ const deleting=kind==='removeServer',saved=kind==='saved'
+ modal.replaceChildren()
+ const card=box(modal,'server-confirm')
+ const title=deleting?t('Remove from Servers?','از فهرست سرورها حذف شود؟'):saved?t('Server saved','سرور ذخیره شد'):t('Verify SSH connection','تأیید اتصال SSH')
+ add(card,'h2',title)
+ const hint=deleting?t('Only the entry and its saved access will be removed. The server will keep running.','فقط اطلاعات سرور و دسترسی ذخیره‌شده از پنل حذف می‌شود. خود سرور به کارش ادامه می‌دهد.'):
+  saved?t('Connect now to detect the server’s country?','برای تشخیص کشور سرور، اکنون متصل شوید؟'):
+  t('Compare the fingerprint below with the one in your provider console. Connect only if they match.','اثر انگشت زیر را با اثر انگشت سرور در کنسول ارائه‌دهنده مقایسه کنید. فقط اگر یکسان هستند متصل شوید.')
+ add(card,'p',hint)
+ const details=add(card,'dl','')
+ function field(label,value){
+  if(!value)return
+  add(details,'dt',label)
+  add(add(details,'dd',''),'bdi',value)
+ }
+ field(t('Server','سرور'),info.name)
+ field(t('Address','نشانی'),info.address||info.host)
+ if(deleting){
+  if(info.notes)add(card,'p',t('Linked notes will be kept and unlinked','یادداشت‌ها حفظ می‌شوند و فقط پیوندشان حذف می‌شود')+' ('+fmt(info.notes)+')')
+ }else if(!saved){
+  if(info.ip!==info.host)field('IP',info.ip)
+  field(t('SSH port','پورت SSH'),info.port)
+  field(t('Username','نام کاربری'),info.username)
+  const pin=box(card,'host-pin')
+  add(pin,'strong',t('Host fingerprint','اثر انگشت سرور'))
+  add(pin,'code',info.fingerprint).dir='ltr'
+ }
+ box(card,'error').hidden=true
+ const footer=box(card,'confirm-actions')
+ const cancel=action(footer,saved?t('Later','بعداً'):t('Cancel','انصراف'),()=>modal.close())
+ const apply=action(footer,deleting?t('Remove from list','حذف از فهرست'):saved?t('Connect now','اتصال اکنون'):t('Trust and connect','تأیید و اتصال'),async()=>{
+  apply.disabled=true
+  cancel.disabled=true
+  try{await accept()}finally{apply.disabled=cancel.disabled=false}
+ })
+ apply.className=deleting?'remove-entry':'primary'
+ if(!modal.open)modal.showModal()
+ cancel.focus()
+}
+async function commit(op,data,done=()=>location.reload()){
+ const result=await api(op,data,true)
+ if(!result)return
+ if(result.confirm){
+  if(['ssh','terminal','removeServer'].includes(op)){
+   return serverConfirmation(op,result.data,async()=>{
+    const response=await api(op,{...data,confirm:result.confirm})
+    if(response){modal.close();done(response)}
+   })
+  }
+  const info=result.data
+  const remove=op==='removeProvider'||op==='removeCDN'
+  if(remove||op==='reboot'){
+   const reboot=op==='reboot',cdn=op==='removeCDN'
+   const title=reboot?t('Reboot server?','سرور ریبوت شود؟'):cdn?t('Disconnect CDN account?','حساب CDN قطع شود؟'):t('Remove provider account?','حساب ارائه‌دهنده حذف شود؟')
+   const hint=reboot?t('Connections will be interrupted. Confirm within 60 seconds.','اتصال‌ها موقتاً قطع می‌شوند. تا ۶۰ ثانیه فرصت تأیید دارید.'):
+    cdn?t('The saved credential will be removed. DNS records will stay unchanged.','دسترسی ذخیره‌شده حذف می‌شود. رکوردهای DNS تغییری نمی‌کنند.'):
+    t('The saved token will be removed. Imported servers will remain as manual entries.','توکن ذخیره‌شده حذف می‌شود. سرورهای واردشده به‌صورت دستی در فهرست باقی می‌مانند.')
+   const fields=reboot?[[t('Server','سرور'),info.name],[t('Address','نشانی'),info.address]]:
+    [[t('Account','حساب'),info.label],[t('Provider','ارائه‌دهنده'),info.provider],[t('Servers kept','سرورهای باقی‌مانده'),info.serversKept]]
+   const label=reboot?t('Confirm reboot','تأیید ریبوت'):cdn?t('Disconnect','قطع اتصال'):t('Remove account','حذف حساب')
+   if(!await askPanel(title,hint,label,fields,true))return
+   const response=await api(op,{...data,confirm:result.confirm})
+   if(response)done(response)
+   return
+  }
+  if(op!=='dns')return askPanel(t('Review unavailable','بررسی امکان‌پذیر نیست'),t('No changes were made.','تغییری انجام نشد.'))
+  modal.replaceChildren()
+  const card=box(modal,'server-confirm')
+  add(card,'h2',info.live?t('Confirm live DNS change','تأیید تغییر DNS واقعی'):t('Confirm DNS change','تأیید تغییر DNS'))
+  add(card,'p',[info.provider,info.domain].filter(Boolean).join(' · '))
+  if(!info.new)add(card,'p',t('Delete this record?','این رکورد حذف شود؟'))
+  for(const [label,r] of [[t('Current','فعلی'),info.old],[t('New','جدید'),info.new]]){
+   if(!r)continue
+   add(card,'strong',label)
+   const list=add(card,'dl','')
+   const value=r.content??r.value
+   const content=typeof value==='object'&&value?Object.values(value).filter(v=>typeof v==='string').join(' · '):value
+   for(const [key,val] of [[t('Name','نام'),r.name],[t('Type','نوع'),r.type],[t('Value','مقدار'),content],['TTL',r.ttl],[t('Proxy','پروکسی'),(r.proxied??r.cloud)?t('On','روشن'):t('Off','خاموش')]]){
+    add(list,'dt',key)
+    add(add(list,'dd',''),'bdi',val??'—')
+   }
+  }
+  box(card,'error').hidden=true
+  const footer=box(card,'confirm-actions')
+  const cancel=action(footer,t('Cancel','انصراف'),()=>modal.close())
+  const apply=action(footer,data.record?t('Confirm changes','تأیید تغییرات'):t('Confirm deletion','تأیید حذف'),async()=>{
+   apply.disabled=cancel.disabled=true
+   const response=await api(op,{...data,confirm:result.confirm})
+   if(response){modal.close();done(response)}
+   apply.disabled=cancel.disabled=false
+  })
+  apply.className=data.record?'primary':'remove-entry'
+  if(!modal.open)modal.showModal()
+  cancel.focus()
+ }else{modal.close();done(result.data)}
+}
+function form(op,title,fields,base={},prepare=d=>d,done){
+ modal.replaceChildren()
+ action(modal,'×',()=>modal.close())
+ const f=add(modal,'form','')
+ add(f,'h2',title);box(f,'error').hidden=true
+ for(const [key,[title,value='',type='text',optional=false]] of entries(fields)){
+  const label=add(f,'label',title)
+  const el=typeof type==='object'?select(label,type):add(label,type==='textarea'?'textarea':'input','')
+  el.name=key
+  if(typeof type==='string' && type!=='textarea')el.type=type
+  if(type==='checkbox')el.checked=!!value
+  else{
+   el.required=!optional
+   if(value!=='')el.value=value
+  }
+  if(type==='password')el.autocomplete='new-password'
+ }
+ add(f,'button',op==='dns'?labels.preview:save)
+ f.onsubmit=e=>{
+  e.preventDefault()
+  const data={...base}
+  for(const el of f.elements)if(el.name&&(el.type!=='radio'||el.checked))data[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value
+  const submit=f.querySelector('button:not([type=button])');submit.disabled=true
+  commit(op,prepare(data),done).finally(()=>submit.disabled=false)
+ }
+ modal.showModal()
+ return f
+}
+function securityPage(root,s){
+ const card=box(root,'sheet')
+ add(card,'h2',t('Administrator account','حساب مدیر'))
+ add(card,'bdi',s.adminName||'admin')
+ add(card,'p',t('Changing your credentials signs out other sessions. Leave the new password blank to keep your password.','با تغییر اطلاعات ورود، نشست‌های دیگر بسته می‌شوند. برای حفظ رمز فعلی، رمز جدید را خالی بگذارید.'))
+ action(card,t('Edit sign-in details','ویرایش اطلاعات ورود'),()=>{
+  const f=form('security',pages.security,{
+   username:[t('Username · 3–48 letters (A–Z), digits, dot, dash or underscore','نام کاربری · ۳ تا ۴۸ حرف انگلیسی، عدد، نقطه، خط تیره یا زیرخط'),s.adminName||'admin'],
+   password:[t('Current password','رمز فعلی'),'','password'],
+   newPassword:[t('New password · 14–256 characters','رمز جدید · ۱۴ تا ۲۵۶ نویسه'),'','password',true],
+   repeat:[t('Repeat new password','تکرار رمز جدید'),'','password',true]
+  },{},({repeat,...data})=>data,()=>location.reload())
+  const {username,password,newPassword,repeat}=f.elements
+  username.pattern='[a-zA-Z0-9_.\\-]{3,48}'
+  username.autocomplete='username'
+  password.autocomplete='current-password'
+  newPassword.minLength=14
+  newPassword.maxLength=256
+  newPassword.oninput=repeat.oninput=()=>repeat.setCustomValidity(newPassword.value===repeat.value?'':t('Passwords do not match','رمزها یکسان نیستند'))
+ }).className='primary'
+}
+function panelSettings(s){
+ const {settings}=sections
+ action(settings,t('Edit panel title & language','ویرایش عنوان و زبان پنل'),()=>form('settings',pages.settings,{
+  title:[nameLabel,s.settings.title||'Lightnet'],language:[t('Language','زبان'),fa?'fa':'en',{fa:'فارسی',en:'English'}]
+ },{},d=>d,()=>{document.cookie='lang='+$('#modal select').value+'; Path=/; Max-Age=31536000; SameSite=Strict';location.reload()}))
+}
+const networks={Cloudflare:'Cloudflare',ArvanCloud:t('ArvanCloud','ابر آروان')}
+function cdn(root,s,signal,previousAccount){
+ const top=box(root,'cdn-top')
+ const home=action(top,'CDN',()=>show(''))
+ home.className='provider-home'
+ const tabs=box(top,'cdn-switch')
+ tabs.setAttribute('role','group')
+ tabs.setAttribute('aria-label',t('CDN provider','ارائه‌دهنده CDN'))
+ const content=box(root,'cdn-content')
+ const initial=root.dataset.network
+ const buttons=new Map()
+ const counts=new Map()
+ const linked=entries(s.accounts).filter(([,a])=>Object.hasOwn(networks,a.provider)&&(!s.offline||a.cdnLive))
+ function updateCount(id,rows){
+  if(id)counts.set(id,rows)
+  for(const [key,button] of buttons){
+   const sources=linked.filter(([,a])=>a.provider===key)
+   const ready=sources.every(([id])=>Array.isArray(counts.get(id)))
+   const names=new Set(sources.flatMap(([id])=>counts.get(id)||[]).map(z=>z.name.toLowerCase().replace(/\.$/,'')))
+   button.lastChild.textContent=ready?fmt(names.size):'—'
+   button.title=ready?networks[key]+' · '+fmt(names.size)+' '+t('domains','دامنه'):t('Domain count unavailable','تعداد دامنه‌ها در دسترس نیست')
+  }
+ }
+ let controller
+ function show(network){
+  controller?.abort()
+  controller=new AbortController()
+  root.dataset.network=network
+  for(const [key,button] of buttons)button.setAttribute('aria-pressed',String(key===network))
+  content.replaceChildren()
+  home.setAttribute('aria-pressed',String(!network))
+  delete content.dataset.account
+  const current=controller.signal
+  if(network)cdnProvider(content,s,current,previousAccount,network,updateCount)
+  else cdnAccounts(content,s,current,updateCount)
+  let busy=false
+  async function otherCounts(){
+   if(busy||root.hidden||document.hidden||modal.open)return
+   busy=true
+   try{
+    for(const [id] of linked){
+     if(current.aborted||root.hidden||document.hidden)return
+     if(s.accounts[id].provider===network||!s.connected.includes(id))continue
+     const rows=await api('zones',{id},false,true,current)
+     if(!current.aborted&&id!==content.dataset.account)updateCount(id,rows)
+    }
+   }finally{busy=false}
+  }
+  const timer=setInterval(otherCounts,30000)
+  current.addEventListener('abort',()=>clearInterval(timer),{once:true})
+  window.addEventListener('hashchange',otherCounts,{signal:current})
+  document.addEventListener('visibilitychange',otherCounts,{signal:current})
+  otherCounts()
+ }
+ for(const [key,title] of entries(networks)){
+  const button=action(tabs,title,()=>{if(root.dataset.network!==key)show(key)})
+  button.setAttribute('aria-label',title)
+  const logo=add(button,'img','')
+  logo.src=key==='Cloudflare'?'/static/cloudflare.png':'/static/arvan.png'
+  logo.alt=''
+  button.prepend(logo)
+  add(button,'bdi','').setAttribute('aria-hidden','true')
+  buttons.set(key,button)
+ }
+ signal.addEventListener('abort',()=>controller?.abort(),{once:true})
+ updateCount()
+ show(buttons.has(initial)?initial:'')
+}
+function cdnAccounts(root,s,signal,updateCount){
+ const accounts=entries(s.accounts).filter(([,a])=>Object.hasOwn(networks,a.provider))
+ function cloudAccount(id='',a={}){
+  const live=id?!!a.cdnLive:s.cdnEnabled
+  const fields={provider:[provider,a.provider||'Cloudflare',id?{[a.provider]:networks[a.provider]}:networks],label:[nameLabel,a.label]}
+  if(live||!s.offline)fields.token=[tokenLabel,'','password',!!id&&s.connected.includes(id)]
+  const f=form('account','CDN',fields,{id,cdnLive:live})
+  if(f.elements.token){
+   const hint=add(f.elements.token.parentElement,'small','')
+   const update=()=>hint.textContent=(f.elements.provider.value==='Cloudflare'
+    ?t('Cloudflare API token · Zone Read and DNS Edit for selected zones.','توکن Cloudflare با دسترسی Zone Read و DNS Edit برای دامنه‌های انتخابی.')
+    :t('ArvanCloud API key · allow domain listing and DNS record access.','کلید API ابر آروان با دسترسی فهرست دامنه‌ها و رکوردهای DNS.'))+
+    (id&&s.connected.includes(id)?t(' Leave blank to keep the current credential.',' برای حفظ کلید قبلی خالی بگذارید.'):'')
+   f.elements.provider.onchange=update
+   update()
+  }
+ }
+ action(root,s.offline&&!s.cdnEnabled?t('Add local account','افزودن حساب محلی'):t('Add account','افزودن حساب'),()=>cloudAccount()).className='primary'
+ add(root,'aside',t('Manage connections here. Select a provider above to view domains and records.','اتصال‌ها را اینجا مدیریت کنید. برای مشاهدهٔ دامنه‌ها و رکوردها، ارائه‌دهنده را از بالا انتخاب کنید.'))
+ table(root,[nameLabel,provider,statusLabel,''],accounts.map(([id,a])=>{
+  const local=s.offline&&!a.cdnLive
+  let status
+  return [a.label,networks[a.provider],cell=>{
+   status=add(cell,'span',local?t('Local','محلی'):s.connected.includes(id)?t('Not checked','بررسی نشده'):messages.missing)
+   status.setAttribute('role','status')
+  },cell=>{
+   const tools=box(cell,'server-actions')
+   action(tools,edit,()=>cloudAccount(id,a))
+   if(a.cdnLive)action(tools,t('Disconnect','قطع اتصال'),()=>commit('removeCDN',{id})).className='danger'
+   if(!local){
+    const test=action(tools,t('Test connection','آزمون اتصال'),async()=>{
+     test.disabled=true
+     status.textContent=t('Checking…','در حال بررسی…')
+     const rows=await api('zones',{id},false,false,signal)
+     if(signal.aborted)return
+     if(rows)notify(t('CDN connected','اتصال CDN برقرار شد'))
+     updateCount(id,rows)
+     status.textContent=rows?t('Connected','متصل')+' · '+fmt(rows.length)+' '+t('domains','دامنه'):t('Connection failed','اتصال ناموفق')
+     test.disabled=false
+    })
+   }
+  }]
+ }))
+}
+function cdnProvider(root,s,signal,saved,network,updateCount){
+ const accounts=entries(s.accounts).filter(([,v])=>v.provider===network)
+ const local=a=>s.offline&&!a.cdnLive
+ if(!accounts.length){
+  add(root,'aside',t('Add an account under CDN.','در بخش CDN حساب اضافه کنید.'))
+  return
+ }
+ const domains=box(root,'cdn-domains')
+ const zones=select(domains,{})
+ zones.setAttribute('aria-label',t('Domain','دامنه'))
+ const refresh=action(domains,t('Refresh','به‌روزرسانی'),()=>sync(true,true))
+ const addRecord=action(domains,t('＋ Add record','＋ رکورد جدید'),()=>{})
+ addRecord.className='primary'
+ const filters=box(domains,'cdn-filters')
+ const query=search(filters,t('Search by name or IP','جستجو با نام یا IP'))
+ query.dir='auto'
+ query.setAttribute('aria-label',query.placeholder)
+ const kind=select(filters,{'':t('All types','همه انواع')})
+ kind.setAttribute('aria-label',t('Record type','نوع رکورد'))
+ addRecord.disabled=true
+ const status=add(root,'small','')
+ status.setAttribute('role','status')
+ const list=box(root,'list')
+ let version=0,timer,zoneData='',recordData='',lastSuccess='',failures=0,partial=false
+ const active=()=>!signal.aborted&&!sections.dns.hidden&&!document.hidden&&!modal.open
+ function clearRecords(){
+  addRecord.disabled=true
+  query.oninput=kind.onchange=null
+  query.value=''
+  kind.length=1
+  recordData=lastSuccess=''
+  list.replaceChildren()
+ }
+ function schedule(){
+  clearTimeout(timer)
+  if(active()&&accounts.some(([,a])=>!local(a)))timer=setTimeout(()=>sync(),Math.min(120000,15000*2**failures))
+ }
+ function resume(){
+  clearTimeout(timer)
+  if(active())sync()
+ }
+ zones.onchange=()=>{clearRecords();sync(false,true)}
+ window.addEventListener('hashchange',resume,{signal})
+ document.addEventListener('visibilitychange',resume,{signal})
+ modal.addEventListener('close',schedule,{signal})
+ signal.addEventListener('abort',()=>{version++;clearTimeout(timer)})
+ resume()
+ function load(){return sync(false,true)}
+ async function sync(includeZones=true,manual=false){
+  clearTimeout(timer)
+  if(!active())return
+  const current=++version
+  const valid=()=>current===version&&active()
+  const failed=()=>{
+   failures++
+   status.textContent=t('Refresh failed. Retrying…','به‌روزرسانی ناموفق بود. تلاش مجدد…')+(lastSuccess?' · '+t('Last updated ','آخرین دریافت ')+lastSuccess:'')
+  }
+  if(manual||!lastSuccess)status.textContent=t('Checking…','در حال بررسی…')
+  refresh.disabled=true
+  try{
+   if(includeZones){
+    const groups=[]
+    for(const [id,a] of accounts){
+     const rows=local(a)||s.connected.includes(id)?await api('zones',{id},false,!manual,signal):null
+     if(!valid())return
+     if(!local(a))updateCount(id,rows)
+     if(rows)groups.push([id,a,rows])
+    }
+    partial=groups.length!==accounts.length
+    if(!groups.length){failed();return}
+    const snapshot=JSON.stringify(groups)
+    if(zoneData!==snapshot){
+     const owner=zones.selectedOptions[0]?.dataset.account||saved
+     const previous=zones.value
+     zones.replaceChildren()
+     for(const [id,a,rows] of groups){
+      const group=accounts.length>1?add(zones,'optgroup',''):zones
+      if(group!==zones)group.label=a.label
+      for(const z of rows){
+       const option=new Option(z.name,z.id)
+       option.dataset.account=id
+       group.append(option)
+       if(owner===id&&previous===String(z.id))option.selected=true
+      }
+     }
+     if(previous!==zones.value||owner!==zones.selectedOptions[0]?.dataset.account)clearRecords()
+     zoneData=snapshot
+    }
+   }
+   const zone=zones.value
+   const id=zones.selectedOptions[0]?.dataset.account
+   if(!zone||!id){
+    if(partial){failed();return}
+    failures=0
+    status.textContent=t('No accessible domains','دامنه‌ای در دسترس نیست')
+    return
+   }
+   root.dataset.account=id
+   const rows=await api('records',{id,zone},false,!manual&&!!lastSuccess,signal)
+   if(!valid())return
+   if(!rows){failed();return}
+   if(manual&&includeZones)notify(t('DNS records refreshed','رکوردهای DNS به‌روز شدند'))
+   failures=0
+   lastSuccess=new Date().toLocaleTimeString(fa?'fa-IR':'en-GB')
+   status.textContent=(local(s.accounts[id])?t('Local · ','محلی · '):t('Connected · ','متصل · '))+fmt(zones.length)+t(zones.length===1?' domain':' domains',' دامنه')+' · '+fmt(rows.length)+t(rows.length===1?' record':' records',' رکورد')+' · '+lastSuccess
+   if(accounts.length>1)status.textContent+=' · '+s.accounts[id].label
+   if(partial)status.textContent+=t(' · Some accounts unavailable',' · بعضی حساب‌ها در دسترس نیستند')
+   const snapshot=JSON.stringify(rows)
+   if(recordData!==snapshot){
+    list.replaceChildren()
+    renderRecords(id,zone,rows)
+    recordData=snapshot
+   }
+  }finally{
+   if(current===version){
+    refresh.disabled=false
+    schedule()
+   }
+  }
+ }
+ function renderRecords(id,zone,rows){
+  const arvan=!local(s.accounts[id])&&s.accounts[id].provider==='ArvanCloud'
+  const types={A:'A',AAAA:'AAAA',CNAME:'CNAME',TXT:'TXT'}
+  if(arvan)types.ANAME='ANAME'
+  function record(r={}){
+   const domain=zones.selectedOptions[0].text
+   const f=form('dns','DNS · '+domain,{type:[t('Type','نوع'),r.type,arvan&&r.id?{[r.type]:r.type}:types],name:[t('Name or @','نام یا @'),r.name],
+    content:[t('Value','مقدار'),r.content],ttl:[arvan?'TTL (60–86400)':'TTL (1 = Auto)',r.ttl||(arvan?120:1),'number'],proxied:[t('Proxy','پروکسی'),r.proxied,'checkbox']},
+    {},record=>{
+     const n=record.name.trim().replace(/\.$/,'').toLowerCase()
+     record.name=n==='@'?domain:n===domain||n.endsWith('.'+domain)?n:n+'.'+domain
+     return {id,zone,rid:r.id||'',record}
+    },load)
+   const {type,proxied,ttl}=f.elements
+   type.onchange=proxied.onchange=()=>{
+    proxied.disabled=type.value==='TXT'
+    if(proxied.disabled)proxied.checked=false
+    ttl.readOnly=proxied.checked&&!arvan
+    if(ttl.readOnly)ttl.value=1
+   }
+   type.onchange()
+  }
+  addRecord.onclick=()=>record()
+  addRecord.disabled=false
+  const selected=kind.value
+  kind.length=1
+  for(const type of [...new Set(rows.map(r=>r.type))].sort())kind.add(new Option(type,type))
+  if(selected&&![...kind.options].some(o=>o.value===selected))kind.add(new Option(selected,selected))
+  kind.value=selected
+  query.oninput=kind.onchange=draw
+  draw()
+  function draw(){
+   const term=query.value.trim().toLowerCase()
+   const visible=rows.filter(r=>(!kind.value||r.type===kind.value)&&
+    (!term||[r.name,r.content].some(value=>String(value??'').toLowerCase().includes(term))))
+   list.replaceChildren()
+   if(rows.length&&!visible.length){
+    add(list,'p',t('No matching records','رکوردی با این مشخصات پیدا نشد'))
+    return
+   }
+   table(list,['DNS',nameLabel,t('Value','مقدار'),'TTL','Proxy',''],visible.map(r=>[r.type,r.name,r.content,r.ttl,cell=>{
+    if(r.readonly||!s.accounts[id].cdnLive||!Object.hasOwn(types,r.type)||r.type==='TXT'){
+     cell.textContent=r.proxied?'✓':'—'
+     return
+    }
+    const toggle=action(cell,'',()=>{
+     const updated={type:r.type,name:r.name,content:r.content,ttl:!arvan&&!r.proxied?1:r.ttl,proxied:!r.proxied}
+     return commit('dns',{id,zone,rid:r.id,record:updated},load)
+    })
+    toggle.className='proxy-switch'
+    toggle.setAttribute('role','switch')
+    toggle.setAttribute('aria-checked',String(!!r.proxied))
+    toggle.setAttribute('aria-label',t('Proxy','پروکسی')+' · '+r.name)
+    toggle.title=r.proxied?t('Disable proxy','خاموش کردن پروکسی'):t('Enable proxy','روشن کردن پروکسی')
+   },cell=>{
+    if(r.readonly){badge(cell,t('Read only','فقط خواندنی'));return}
+    cell=box(cell,'server-actions')
+    if(Object.hasOwn(types,r.type))action(cell,edit,()=>record(r))
+    action(cell,t('Delete','حذف'),()=>commit('dns',{id,zone,rid:r.id,record:null},load)).className='danger'
+   }]))
+  }
+ }
+}
+
+const manual=t('Manual','دستی'), sample=t('Sample','نمونه'), provider=t('Provider','ارائه‌دهنده')
+const country=t('Country','کشور'),region=t('Region','منطقه'),statusLabel=t('Status','وضعیت')
+const address=t('IP or hostname','IP یا نام میزبان'),addServer=t('Add server','افزودن سرور')
+const options=values=>Object.fromEntries(values.map(v=>[v,v]))
+const countryNames=new Intl.DisplayNames([fa?'fa':'en'],{type:'region'})
+function countryName(code){
+ if(!/^[A-Z]{2}$/.test(code))return '—'
+ return String.fromCodePoint(...Array.from(code,c=>127397+c.charCodeAt(0)))+' '+countryNames.of(code)
+}
+function flag(parent,code){
+ if(!/^[A-Z]{2}$/.test(code))return
+ const image=add(parent,'img','')
+ image.className='country-flag'
+ image.alt=image.title=countryNames.of(code)
+ image.onerror=()=>image.replaceWith(document.createTextNode(code+' '))
+ image.src='/static/flags/'+code.toLowerCase()+'.svg'
+}
+function regionLabel(parent,id,code,title=id){
+ const line=add(parent,'span','')
+ line.className='region-label'
+ if(/^[A-Z]{2}$/.test(code)){
+  flag(line,code)
+  line.firstChild.alt=''
+  add(line,'span',countryNames.of(code))
+ }
+ if(title&&title!==id)add(line,'bdi',title)
+ if(id)add(line,'bdi',id)
+ return line
+}
+function serverName(v){
+ return v ? (v.sample?sample+' · ':'')+(v.label||v.name) : '—'
+}
+function badge(parent,text){
+ add(parent,'span',text).className='badge'
+}
+const copyIcon='<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></svg>'
+function addressWithCopy(cell,value){
+ if(!value||value==='—'){add(cell,'bdi','—');return}
+ const line=add(cell,'span','')
+ line.className='copy-address'
+ line.dir='ltr'
+ const text=add(line,'bdi',value)
+ const label=t('Copy IP','کپی IP')
+ let timer
+ const button=action(line,'',async()=>{
+  clearTimeout(timer)
+  try{
+   await navigator.clipboard.writeText(value)
+   button.textContent='✓'
+   button.title=t('Copied','کپی شد')
+  }catch{
+   const range=document.createRange()
+   range.selectNodeContents(text)
+   const selection=window.getSelection()
+   selection.removeAllRanges()
+   selection.addRange(range)
+   button.textContent='!'
+   button.title=t('Copy the selected address manually','نشانی انتخاب‌شده را دستی کپی کنید')
+  }
+  button.setAttribute('aria-label',button.title)
+  timer=setTimeout(reset,1800)
+ })
+ function reset(){
+  button.innerHTML=copyIcon
+  button.title=label
+  button.setAttribute('aria-label',label)
+ }
+ reset()
+}
+function serverForm(monitor,id='',s={}){
+ const fields={label:[t('Server name','نام سرور'),s.label||s.name]}
+ if(!s.account)Object.assign(fields,{
+  address:[address,s.address],country:[t('Country code (DE, NL, …)','کد دوحرفی کشور (DE، NL و …)'),s.country,'text',true],
+  region:[region,s.region,'text',true],provider:[t('Hosting provider (optional)','ارائه‌دهنده میزبانی (اختیاری)'),s.provider==='Manual'?'':s.provider,'text',true]
+ })
+ if(!s.sample){
+  fields.sshPort=[t('SSH port','پورت SSH'),s.sshPort||22,'number']
+  fields.sshUser=[t('SSH username','نام کاربری SSH'),s.sshUser,'text',true]
+  fields.sshPassword=[s.sshSaved?t('Password · blank keeps existing','رمز · خالی بگذارید تا رمز قبلی حفظ شود'):t('SSH password (optional)','رمز SSH (اختیاری)'),'','password',true]
+  fields.savePassword=[t('Save SSH password encrypted','ذخیرهٔ رمز SSH به‌صورت رمزنگاری‌شده'),true,'checkbox']
+  if(s.sshSaved)fields.forget=[t('Forget SSH credentials and host key','پاک کردن اطلاعات دسترسی و کلید میزبان'),false,'checkbox']
+ }
+ fields.notes=[pages.notes,s.notes,'textarea',true]
+ let showingSaved=false
+ const f=form('server',id?edit+' · '+serverName(s):addServer,fields,{id},d=>{
+  if(showingSaved)delete d.sshPassword
+  if(d.savePassword===false){
+   delete d.sshPassword
+   delete d.sshUser
+  }
+  if(s.sshSaved&&d.sshPassword&&!d.forget)d.confirmPasswordChange=true
+  delete d.savePassword
+  return d
+ },r=>{
+  if(f.elements.savePassword?.checked&&!showingSaved&&f.elements.sshPassword?.value&&!f.elements.forget?.checked){
+   f.elements.sshPassword.value=''
+   if(!s.sshSaved){
+    notify(id?t('SSH access saved','دسترسی SSH ذخیره شد'):t('Server added','سرور اضافه شد'))
+    return monitor.reconnect(r.id)
+   }
+   return serverConfirmation('saved',{name:f.elements.label.value,address:f.elements.address?.value||s.address},()=>{
+    modal.close()
+    return monitor.reconnect(r.id)
+   })
+  }
+  if(!id)return notify(t('Server added. Enter SSH credentials in Edit to start monitoring.','سرور اضافه شد. برای شروع پایش، دسترسی SSH را در ویرایش وارد کنید.'),'info')
+  notify(t('Server updated','سرور به‌روز شد'))
+ })
+ if(f.elements.address)f.elements.address.dir='ltr'
+ const {sshPassword:pass,sshUser,savePassword,forget}=f.elements
+ if(!pass)return
+ let approved=false
+ f.addEventListener('submit',async e=>{
+  if(approved||!s.sshSaved||!pass.value||showingSaved||pass.disabled||forget?.checked)return
+  e.preventDefault()
+  e.stopImmediatePropagation()
+  const pending=pass.value
+  visible(false)
+  const ok=await askPanel(t('Replace saved password?','رمز ذخیره‌شده تغییر کند؟'),
+   t('Only the password saved in Lightnet will change. The server password stays the same.','فقط رمز ذخیره‌شده در پنل تغییر می‌کند. رمز روی سرور تغییری نمی‌کند.'),
+   t('Save password','ذخیره رمز'),[[t('Server','سرور'),f.elements.label.value],[address,f.elements.address?.value||s.address]])
+  if(!ok||!modal.open||!f.isConnected||pending!==pass.value)return
+  approved=true
+  try{f.requestSubmit()}finally{approved=false}
+ },true)
+ const label=pass.parentElement
+ pass.id='server-password'
+ pass.dir='ltr'
+ label.htmlFor=pass.id
+ const wrap=box(f,'password-input')
+ label.after(wrap)
+ wrap.append(pass)
+ const approval=add(f,'label',t('Confirm administrator password to remove saved access','برای حذف دسترسی ذخیره‌شده، رمز مدیر را وارد کنید'))
+ wrap.after(approval)
+ const admin=add(approval,'input','')
+ admin.name='adminPassword'
+ admin.type='password'
+ admin.autocomplete='off'
+ admin.dir='ltr'
+ const feedback=add(f,'small','')
+ wrap.after(feedback)
+ feedback.setAttribute('role','status')
+ let expiry,revision=0
+ const eye=action(wrap,'',async()=>{
+  if(pass.type==='text')return visible(false)
+  if(pass.value||!s.sshSaved)return visible(true)
+  const current=++revision
+  const result=await api('revealSSH',{id})
+  if(!result||current!==revision||!modal.open||!wrap.isConnected)return
+  showingSaved=true
+  pass.value=result.password
+  visible(true)
+ })
+ eye.className='ssh-eye'
+ eye.append($('#eye-icon').content.cloneNode(true))
+ const copy=action(wrap,'',async()=>{
+  if(copy.hidden||!pass.value)return
+  const current=revision
+  try{
+   await navigator.clipboard.writeText(pass.value)
+   if(current===revision)feedback.textContent=t('Copied','کپی شد')
+  }catch{
+   if(current!==revision)return
+   pass.select()
+   feedback.textContent=t('Copy the selected password manually','رمز انتخاب‌شده را دستی کپی کنید')
+  }
+ })
+ copy.className='ssh-copy'
+ copy.title=t('Copy password','کپی رمز')
+ copy.setAttribute('aria-label',copy.title)
+ copy.innerHTML=copyIcon
+ function visible(on){
+  revision++
+  clearTimeout(expiry)
+  feedback.textContent=''
+  if(!on&&showingSaved){pass.value='';showingSaved=false}
+  pass.type=on?'text':'password'
+  copy.hidden=!on||!pass.value
+  wrap.classList.toggle('can-copy',!copy.hidden)
+  eye.title=on?t('Hide password','پنهان کردن رمز'):s.sshSaved&&!pass.value?t('Show saved password','نمایش رمز ذخیره‌شده'):t('Show password','نمایش رمز')
+  eye.setAttribute('aria-label',eye.title)
+  const changing=!!forget?.checked
+  approval.hidden=admin.disabled=!changing
+  admin.required=changing
+  if(!changing)admin.value=''
+  if(on)expiry=setTimeout(()=>visible(false),30000)
+ }
+ pass.onfocus=()=>{if(showingSaved)pass.select()}
+ pass.oninput=()=>{
+  const keepVisible=!showingSaved&&!!pass.value&&pass.type==='text'
+  showingSaved=false
+  visible(keepVisible)
+ }
+ function update(){
+  savePassword.disabled=!!forget?.checked
+  pass.disabled=sshUser.disabled=eye.disabled=!savePassword.checked||savePassword.disabled
+  if(pass.disabled)pass.value=''
+  visible(false)
+ }
+ savePassword.onchange=update
+ if(forget)forget.onchange=update
+ update()
+ modal.addEventListener('close',()=>{pass.value=admin.value='';visible(false)},{once:true})
+}
+function moreMenu(cell){
+ const more=action(cell,'•••',()=>{})
+ more.className='server-more'
+ more.title=t('More','بیشتر')
+ more.setAttribute('aria-label',more.title)
+ const menu=box(cell,'server-menu')
+ if('popover' in menu){
+  menu.popover='auto'
+  more.popoverTargetElement=menu
+  menu.addEventListener('beforetoggle',e=>{
+   if(e.newState!=='open')return
+   const rect=more.getBoundingClientRect()
+   menu.style.left=Math.max(8,Math.min(innerWidth-168,fa?rect.left:rect.right-160))+'px'
+   const below=innerHeight-rect.bottom
+   const above=below<Math.min(innerHeight*.45,menu.childElementCount*44+10)&&rect.top>below
+   menu.style.maxHeight=Math.min(innerHeight*.45,Math.max(48,(above?rect.top:below)-12))+'px'
+   menu.style.top=above?'auto':rect.bottom+4+'px'
+   menu.style.bottom=above?innerHeight-rect.top+4+'px':'auto'
+  })
+  menu.onclick=()=>{if(menu.matches(':popover-open'))menu.hidePopover()}
+ }else{
+  menu.hidden=true
+  more.onclick=()=>{menu.hidden=!menu.hidden}
+  menu.onclick=()=>{menu.hidden=true}
+ }
+ return menu
+}
+function serverPage(s,monitor,signal,filtersState){
+ const root=sections.servers
+ const tools=box(root,'tools')
+ action(tools,addServer,()=>serverForm(monitor)).className='primary'
+ action(tools,t('Import servers','ورود از سرویس ابری'),()=>location.hash='accounts')
+ const rows=entries(s.servers).map(([id,v])=>[id,{...v,country:v.sshCountry||v.country}])
+ const waiting=rows.filter(([,v])=>(v.pendingSince||v.deletingSince)&&Date.now()/1000-(v.deletingSince||v.pendingSince)<900).map(([id])=>id)
+ let selectedCountry=''
+ const counts=new Map()
+ for(const [,v] of rows){
+  if(/^[A-Z]{2}$/.test(v.country))counts.set(v.country,(counts.get(v.country)||0)+1)
+ }
+ const countries=[...counts.keys()]
+ countries.sort((a,b)=>countryNames.of(a).localeCompare(countryNames.of(b),fa?'fa':'en'))
+ if(rows.length){
+  const flags=box(tools,'country-filters')
+  flags.setAttribute('role','group')
+  flags.setAttribute('aria-label',t('Filter by country','فیلتر بر اساس کشور'))
+  for(const code of ['',...countries]){
+   const label=code?countryNames.of(code):t('All','همه')
+   const button=action(flags,code?'':label,()=>{
+    if(!code){
+     if(statusSelection('servers'))location.hash='servers'
+     query.value=''
+     selects[0].value=''
+    }
+    if(linkedCountry){
+     history.replaceState(history.state,'','#servers')
+     linkedCountry=''
+    }
+    selectCountry(selectedCountry===code?'':code)
+    renderRows()
+   })
+   button.dataset.country=code
+   button.setAttribute('aria-pressed',String(!code))
+   const count=fmt(code?counts.get(code):rows.length)
+   button.title=label+' · '+count
+   button.setAttribute('aria-label',button.title)
+   if(code){
+    flag(button,code)
+    button.firstChild.alt=button.firstChild.title=''
+   }else button.className='country-all'
+   add(button,'span',count).className='country-count'
+  }
+ }
+ const total=add(tools,'small','')
+ add(root,'small',t('Live · SSH status and server uptime','زنده · وضعیت SSH و آپ‌تایم سرورها'))
+ const filters=box(root,'tools')
+ const query=search(filters,t('Search name, address or notes','جستجوی نام، آدرس یا یادداشت'))
+ const selects=['provider','region'].map((key,i)=>{
+  const values=Array.from(new Set(rows.map(([,v])=>v[key]).filter(Boolean))).sort()
+  const labels=values.map(v=>{
+   if(key==='provider')return [v,v==='Manual'?manual:v]
+   const codes=new Set(rows.filter(([,s])=>s.region===v).map(([,s])=>s.country))
+   const code=codes.values().next().value
+   return [v,codes.size===1&&code?countryName(code)+' · '+v:v]
+  })
+  const el=select(filters,{})
+  el.add(new Option([provider,region][i],''))
+  for(const [value,label] of labels)el.add(new Option(label,value))
+  el.setAttribute('aria-label',[provider,region][i])
+  return el
+ })
+ const groupBy=select(filters,{country:t('Group by country','گروه‌بندی بر اساس کشور'),provider:t('Group by provider','گروه‌بندی بر اساس ارائه‌دهنده')})
+ groupBy.setAttribute('aria-label',t('Group by','گروه‌بندی'))
+ groupBy.onchange=renderRows
+ function countryFromRoute(){
+  const [page,query]=location.hash.slice(1).split('?')
+  const code=new URLSearchParams(query).get('country')
+  return page==='servers'&&!statusSelection('servers')&&/^[A-Z]{2}$/.test(code)?code:''
+ }
+ let linkedCountry=countryFromRoute()
+ function selectCountry(code){
+  selectedCountry=code
+  for(const item of tools.querySelectorAll('[data-country]'))item.setAttribute('aria-pressed',String(item.dataset.country===code))
+  const regions=selects[1]
+  regions.value=''
+  const available=new Set(rows.filter(([,v])=>v.country===selectedCountry).map(([,v])=>v.region))
+  for(const option of regions.options){
+   option.hidden=option.disabled=!!(selectedCountry&&option.value&&!available.has(option.value))
+  }
+ }
+ window.addEventListener('hashchange',()=>{
+  const code=countryFromRoute()
+  if(!code&&!linkedCountry)return
+  linkedCountry=code
+  query.value=''
+  selects[0].value=''
+  selectCountry(code)
+  renderRows()
+ },{signal})
+ let currentStatus=''
+ let list
+ watchStatus('servers',signal,(selected,entering)=>{
+  currentStatus=selected
+  if(!list)return
+  if(entering){
+   query.value=''
+   selects[0].value=''
+   selectCountry('')
+  }
+  renderRows()
+ })
+ list=box(root,'list')
+ const credit=add(root,'a',t('Approximate IP country · DB-IP','کشور تقریبی بر اساس IP · DB-IP'))
+ credit.href='https://db-ip.com/';credit.className='credit';credit.rel='noreferrer'
+ function renderRows(){
+  Object.assign(filtersState,{country:selectedCountry,query:query.value,provider:selects[0].value,region:selects[1].value,group:groupBy.value})
+  monitor.reset()
+  const groups=new Map()
+  let shown=0
+  for(const [id,v] of rows){
+   if(currentStatus&&statusMembers.servers.get(id)!==currentStatus)continue
+   if(linkedCountry&&v.sample)continue
+   if(selectedCountry&&v.country!==selectedCountry)continue
+   if(![v.provider,v.region].every((x,i)=>!selects[i].value||selects[i].value===x))continue
+   if(![v.name,v.label,v.address,v.notes,v.region,v.provider,v.country,countryName(v.country)].join(' ').toLowerCase().includes(query.value.toLowerCase().trim()))continue
+   const key=v[groupBy.value]||''
+   if(!groups.has(key))groups.set(key,[])
+   const signal=document.createElement('span')
+   const cells=[cell=>{
+    cell.append(signal)
+    flag(cell,v.country)
+    add(cell,'strong',v.label||v.name)
+    if(v.manual)badge(cell,manual)
+    if(v.sample)badge(cell,sample)
+   },cell=>{
+    addressWithCopy(cell,v.address)
+    if(v.deletingSince)add(cell,'small',waiting.includes(id)?t('Confirming provider deletion…','در انتظار تأیید حذف از ارائه‌دهنده…'):t('Deletion unconfirmed. Refresh imported servers in Providers.','حذف تأیید نشد. در ارائه‌دهندگان، سرورهای واردشده را به‌روز کنید.'))
+    else if(v.pendingSince)add(cell,'small',waiting.includes(id)?t('Waiting for public IP…','در انتظار IP عمومی…'):t('IP unavailable. Refresh imported servers in Providers.','IP دریافت نشد. در ارائه‌دهندگان، سرورهای واردشده را به‌روز کنید.'))
+   },cell=>{
+    monitor.attach(id,signal,cell)
+   },cell=>{
+    add(cell,'div',groupBy.value==='country'?(v.provider==='Manual'?manual:v.provider):countryName(v.country))
+    add(cell,'small',v.region)
+    if(hardware(v))add(cell,'small',hardware(v))
+   },cell=>{
+     cell=box(cell,'server-actions')
+     action(cell,t('Terminal','ترمینال'),()=>access(id,true)).disabled=v.sample||!!v.pendingSince
+     action(cell,t('Reconnect','اتصال مجدد'),()=>monitor.reconnect(id)).disabled=v.sample||!!v.pendingSince
+     const menu=moreMenu(cell)
+     action(menu,t('Details','جزئیات'),()=>monitor.details(id,v)).className='details-button'
+     action(menu,edit,()=>serverForm(monitor,id,v)).disabled=!!v.pendingSince
+     const reboot=action(menu,t('Reboot','ریبوت'),()=>commit('reboot',{id},()=>notify(t('Reboot requested. Check live status and uptime to verify recovery.','درخواست ریبوت پذیرفته شد. وضعیت و آپ‌تایم را برای بررسی بازگشت سرور ببینید.'))))
+     reboot.disabled=!s.sshEnabled||v.sample||!v.sshSaved||!v.sshChecked
+     if(reboot.disabled)reboot.title=t('Requires verified SSH on a real server','نیازمند SSH تأییدشده روی سرور واقعی')
+     action(menu,t('Delete','حذف'),()=>commit('removeServer',{id},()=>notify(t('Removed from inventory','از فهرست سرورها حذف شد')))).className='danger'
+    }]
+   groups.get(key).push(cells)
+   shown++
+  }
+  list.replaceChildren()
+  total.textContent=fmt(shown)+' / '+fmt(rows.length)
+  const byCountry=groupBy.value==='country'
+  const title=k=>byCountry?(/^[A-Z]{2}$/.test(k)?countryNames.of(k):t('Unknown country','کشور نامشخص')):(k==='Manual'?manual:k)
+  for(const [name,group] of [...groups].sort(([a],[b])=>Number(!a)-Number(!b)||title(a).localeCompare(title(b),fa?'fa':'en'))){
+   const heading=add(list,'h3','')
+   if(byCountry)flag(heading,name)
+   add(heading,'span',title(name)+' · '+fmt(group.length))
+   table(list,[t('Name','نام'),address,t('Uptime','آپ‌تایم'),byCountry?provider:country,t('Actions','عملیات')],group)
+  }
+  if(!shown)add(list,'aside',rows.length?empty:t('Add a server or import inventory from a provider.','سرور اضافه کنید یا فهرست سرورها را از ارائه‌دهنده دریافت کنید.'))
+ }
+ query.oninput=renderRows
+ selects.forEach(el=>el.onchange=renderRows)
+ const saved={...filtersState}
+ selectCountry(linkedCountry||(counts.has(saved.country)?saved.country:''))
+ query.value=saved.query||''
+ for(const [el,val] of [[selects[0],saved.provider],[selects[1],saved.region],[groupBy,saved.group]]){
+  if(val&&Array.from(el.options).some(o=>!o.disabled&&o.value===val))el.value=val
+ }
+ renderRows()
+ monitor.refresh()
+}
+
+function hardware(v){
+ return [v.vcpus?fmt(v.vcpus)+' vCPU':'',v.ramGB?fmt(v.ramGB)+' GB RAM':'',v.diskGB?fmt(v.diskGB)+' GB '+t('disk','دیسک'):''].filter(Boolean).join(' · ')
+}
+function providersPage(s,onImported,signal){
+ const root=sections.accounts
+ function account(id='',a={}){
+  const fields={provider:[provider,a.provider||root.dataset.provider,options(a.provider?[a.provider]:s.providers)],label:[nameLabel,a.label]}
+  if(s.providersEnabled&&!a.fixture)fields.token=[t('API token','توکن API'),'','password',!!id]
+  if(s.providersEnabled&&!a.fixture)fields.manage=[t('Allow cloud management and billable operations','اجازهٔ مدیریت ابری و عملیات هزینه‌دار'),!!a.manage,'checkbox']
+  if(!id&&s.providersEnabled)fields.fixture=[t('Use offline sample inventory','استفاده از نمونه آفلاین'),false,'checkbox']
+  const f=form('account',pages.accounts,fields,{id,fixture:a.fixture??!s.providersEnabled},d=>d,r=>{
+   if(root.dataset.provider)sessionStorage.providerFocus=r.id
+   location.reload()
+  })
+  if(f.elements.token){
+   f.elements.token.autocomplete='new-password'
+   f.elements.token.required=!s.connected.includes(id)
+   const hint=add(f.elements.token.parentElement,'small','')
+   const hints={
+    ManageIt:t('ManageIt · Profile → Tokens · API token','ManageIt · توکن API از Profile → Tokens'),
+    Doprax:t('Doprax · Full access API key. Keep management off for inventory only.','Doprax · کلید API با دسترسی کامل. برای مشاهدهٔ موجودی، مدیریت را خاموش بگذارید.'),
+    Hetzner:'Hetzner Cloud · Read & Write',DigitalOcean:'Droplets, images, regions, sizes, SSH keys · read/write/delete',Linode:'Linodes · Read/Write, Account SSH keys'}
+   f.elements.manage.onchange=f.elements.provider.onchange=()=>hint.textContent=(f.elements.manage.checked||['ManageIt','Doprax'].includes(f.elements.provider.value))?hints[f.elements.provider.value]:t('Read access for inventory','دسترسی خواندن برای فهرست سرورها')
+   f.elements.provider.onchange()
+  }
+  if(f.elements.fixture){
+   f.elements.fixture.onchange=()=>{
+    const input=f.elements.token
+    f.elements.manage.parentElement.hidden=f.elements.fixture.checked
+    input.value=''
+    input.required=!f.elements.fixture.checked
+    input.parentElement.hidden=f.elements.fixture.checked
+   }
+  }
+ }
+ const toolbar=box(root,'cdn-top provider-top')
+ const home=action(toolbar,pages.accounts,()=>chooseProvider(''))
+ home.className='provider-home'
+ const switches=box(toolbar,'cdn-switch provider-switch')
+ const accounts=entries(s.accounts).filter(([,a])=>!Object.hasOwn(networks,a.provider))
+ const saved=sessionStorage.providerFocus
+ if(saved&&s.accounts[saved])root.dataset.provider=s.accounts[saved].provider
+ const catalog=new Map()
+ const importedByAccount=new Map()
+ const consoles=new Map()
+ const buttons=new Map()
+ function draw(){
+  const selected=root.dataset.provider
+  for(const [key,button] of buttons){
+   const group=accounts.filter(([,a])=>a.provider===key&&!a.fixture)
+   const ready=group.every(([id])=>catalog.has(id))
+   const total=group.reduce((n,[id])=>n+(catalog.get(id)?.length||0),0)
+   button.lastChild.textContent=ready?fmt(total):'—'
+   button.setAttribute('aria-pressed',String(selected===key))
+   button.title=ready?key+' · '+fmt(total)+' '+pages.servers:t('Inventory unavailable or loading','در حال دریافت یا خارج از دسترس')
+  }
+  const opened='popover' in listing&&listing.querySelector('.server-menu:popover-open')
+  if(opened){
+   opened.ontoggle=e=>{if(e.newState==='closed'&&!signal.aborted)draw()}
+   return
+  }
+  listing.replaceChildren()
+  if(!selected)return
+  const group=accounts.filter(([,a])=>a.provider===selected&&!a.fixture)
+  const tools=box(listing,'tools')
+  add(tools,'strong',selected+' · '+pages.servers)
+  if(!group.length){
+   add(listing,'aside',t('No connected accounts','حساب متصل وجود ندارد'))
+   return
+  }
+  refreshList.disabled=group.some(([id])=>pending.has(id))
+  const rows=[]
+  for(const [id,a] of group){
+   if(!catalog.has(id)){
+    add(listing,'aside',a.label+' · '+(pending.has(id)?t('Loading…','در حال دریافت…'):t('Check credentials and retry','اطلاعات اتصال را بررسی و دوباره تلاش کنید')))
+    continue
+   }
+   for(const v of catalog.get(id))rows.push([cell=>{
+    add(cell,'strong',v.name)
+    if(v.project)add(cell,'small',v.project)
+    if(hardware(v))add(cell,'small',hardware(v))
+   },cell=>addressWithCopy(cell,v.address),cell=>regionLabel(cell,v.region,v.country),v.status,a.label,cell=>{
+    const rid=String(v.id)
+    cell=box(cell,'server-actions provider-machine')
+    if(importedByAccount.get(id)?.has(rid))badge(cell,t('Imported','واردشده'))
+    else{
+     const button=action(cell,t('Import','وارد کردن'),async()=>{
+      button.disabled=true
+      try{
+       const data=await api('import',{id},true)
+       if(!data)return
+       const fresh=data.data[rid]
+       if(!fresh||fresh.name!==v.name||fresh.address!==v.address){
+        notify(messages.cloudChanged,'failure')
+        return
+       }
+       if(a.provider==='ManageIt'&&s.sshEnabled){
+        if(!root.hidden&&!modal.open)showSelection(id,a,data,s.sshEnabled,onImported,rid)
+        return
+       }
+       const result=await api('import',{id,selected:[rid],confirm:data.confirm})
+       if(result){
+        notify(t('Server imported. Add SSH credentials in Edit to start monitoring.','سرور وارد شد. برای شروع پایش، دسترسی SSH را در ویرایش وارد کنید.'),'info')
+        importedByAccount.get(id).add(rid)
+        if(!signal.aborted)draw()
+       }
+      }finally{button.disabled=false}
+     })
+    }
+    const controls=consoles.get(id)
+    if(controls)controls.machineMenu(moreMenu(cell),v)
+   }])
+  }
+  if(rows.length)table(listing,[nameLabel,address,region,statusLabel,t('Account','حساب'),''],rows)
+  else if(group.every(([id])=>catalog.has(id)))add(listing,'aside',empty)
+ }
+ const pending=new Set()
+ let last=0
+ async function refresh(key){
+  let refreshed=false,failed=false
+  if(signal.aborted||root.hidden||document.hidden||modal.open)return
+  for(const [id,a] of accounts){
+   if(signal.aborted||root.hidden||document.hidden)return
+   if(a.fixture||!buttons.has(a.provider)||!s.connected.includes(id)||key&&a.provider!==key||pending.has(id))continue
+   pending.add(id)
+   draw()
+   try{
+    const rows=await api('providerServers',{id},false,true,signal)
+    if(signal.aborted)return
+    if(Array.isArray(rows)){catalog.set(id,rows);refreshed=true}
+    else{catalog.delete(id);failed=true}
+   }finally{pending.delete(id);if(!signal.aborted)draw()}
+  }
+  if(!key)last=Date.now()
+  else if(failed)notify(t('Could not refresh all accounts','دریافت اطلاعات بعضی حساب‌ها ناموفق بود'),'failure')
+  else if(refreshed)notify(t('Server list refreshed','فهرست سرورها به‌روز شد'))
+ }
+ function chooseProvider(key){
+  root.dataset.provider=key
+  result.textContent=''
+  filterAccounts()
+  draw()
+  if(key&&accounts.some(([id,a])=>a.provider===key&&!catalog.has(id)&&!pending.has(id)))refresh(key)
+ }
+ for(const key of s.providers){
+  const button=action(switches,key,()=>chooseProvider(key))
+  button.setAttribute('aria-label',key)
+  const icon=add(button,'img','')
+  icon.alt=''
+  icon.src='/static/providers/'+key+'.ico'
+  button.prepend(icon)
+  add(button,'bdi','').setAttribute('aria-hidden','true')
+  buttons.set(key,button)
+ }
+ const connectionTools=box(root,'connection-tools')
+ action(connectionTools,!s.providersEnabled?t('Add sample account','افزودن حساب نمونه'):t('Add account','افزودن حساب'),()=>account()).className='primary'
+ const actionRows=box(root,'provider-rows')
+ const groups=[]
+ const refreshList=action(actionRows,t('Refresh','به‌روزرسانی'),()=>refresh(root.dataset.provider))
+ add(connectionTools,'aside',!s.providersEnabled?t('Offline samples only. No provider connection.','فقط داده نمونه آفلاین است. ارتباطی با ارائه‌دهنده برقرار نمی‌شود.'):
+ t('Enable management in Edit and provide a token with the required permissions. Leave blank to keep the saved token.','برای مدیریت سرورها در ویرایش حساب، مدیریت ابری را فعال و توکن دارای مجوز لازم را وارد کنید. فیلد خالی توکن قبلی را حفظ می‌کند.'))
+ const result=box(root,'result')
+ const accountTable=table(root,[nameLabel,provider,statusLabel,t('Last check','آخرین بررسی'),''],accounts.map(([id,a])=>{
+  let dot,caption,checked
+  const imported=new Set(entries(s.servers)
+   .filter(([,v])=>v.account===id)
+   .map(([sid,v])=>String(v.providerId??(sid.startsWith(id+'-')?sid.slice(id.length+1):sid))))
+  importedByAccount.set(id,imported)
+  function status(color,text,updated=true){
+   dot.className='signal '+color
+   caption.textContent=text
+   if(updated)checked.textContent=date(Math.floor(Date.now()/1000))
+  }
+  async function load(op){
+   status('pending',t('Checking…','در حال بررسی…'),false)
+   const r=await api(op,{id},op==='import')
+   if(!r){status('offline',t('Connection failed','اتصال ناموفق'));return}
+   const total=op==='import'?count(r.data):r.count
+   status('online',a.fixture?sample:t('Connected','متصل'))
+   result.textContent=a.label+' · '+caption.textContent+' · '+fmt(total)+' '+pages.servers
+   if(op==='import'&&!root.hidden)showSelection(id,a,r,s.sshEnabled,onImported)
+  }
+  return [cell=>{add(cell,'strong',a.label);add(cell,'small',t('Imported','واردشده')+' · '+fmt(imported.size))},a.provider,cell=>{
+   dot=add(cell,'span','');caption=add(cell,'span','')
+   const saved=s.connected.includes(id)
+   status(a.error?'offline':a.checked&&(saved||a.fixture)?'online':'',messages[a.error]||(a.fixture?sample:!saved?messages.missing:a.checked?t('Connected','متصل'):t('Not checked','بررسی نشده')),false)
+  },cell=>{checked=add(cell,'span',date(a.checked))},cell=>{
+   if(!s.providers.includes(a.provider)){badge(cell,t('Unsupported','پشتیبانی نمی‌شود'));return}
+   cell=box(cell,'server-actions')
+   const line=box(actionRows,'provider-line')
+   line.dataset.account=id
+   line.hidden=true
+   groups.push({a,line})
+   if(!a.fixture&&s.providersEnabled){
+    const controls=box(line,'provider-controls')
+    const consoleActions=cloudConsole(id,a,s.sshEnabled,onImported)
+    consoles.set(id,consoleActions)
+    action(controls,t('Create Server','ساخت سرور'),()=>consoleActions.plans()).className='primary'
+    if(!['ManageIt','Doprax'].includes(a.provider))action(controls,t('SSH keys','کلیدهای SSH'),consoleActions.keysPage)
+   }
+   action(cell,a.fixture?t('Test sample','تست نمونه'):t('Test connection','آزمون اتصال'),()=>load('test'))
+   if(a.fixture)action(cell,t('Sample inventory','سرورهای نمونه'),()=>load('import'))
+   action(cell,t('Refresh imported','به‌روزرسانی واردشده‌ها'),()=>commit('refresh',{id})).disabled=!imported.size
+   const menu=moreMenu(cell)
+   action(menu,edit,()=>account(id,a))
+   action(menu,t('Delete','حذف'),()=>commit('removeProvider',{id})).className='danger'
+  }]
+ }))
+ const listing=box(root,'provider-list')
+ function filterAccounts(){
+  const key=root.dataset.provider
+  home.setAttribute('aria-pressed',String(!key))
+  connectionTools.hidden=accountTable.hidden=!!key
+  actionRows.hidden=!key
+  const matching=groups.filter(({a})=>a.provider===key&&!a.fixture)
+  refreshList.hidden=!matching.length
+  if(matching.length)matching[0].line.append(refreshList)
+  for(const group of groups){
+   const {line,a}=group
+   line.hidden=!matching.includes(group)
+   if(!line.hidden&&matching.length>1&&!line.querySelector('strong')){
+    const name=add(line,'strong',a.label)
+    line.prepend(name)
+   }
+  }
+ }
+ filterAccounts()
+ draw()
+ const resume=()=>{if(Date.now()-last>60000)refresh()}
+ window.addEventListener('hashchange',resume,{signal})
+ document.addEventListener('visibilitychange',resume,{signal})
+ resume()
+ delete sessionStorage.providerFocus
+}
+function manageSSHChoice(parent){
+ const line=add(parent,'label','')
+ const input=add(line,'input','')
+ input.type='checkbox'
+ input.checked=true
+ add(line,'span',t('Save available ManageIt SSH credentials encrypted and check SSH in Servers','ذخیرهٔ رمزنگاری‌شدهٔ اطلاعات SSH منجیت و بررسی اتصال در سرورها'))
+ add(parent,'small',t('Existing credentials and tunnel endpoints are skipped. Verify the host fingerprint before first login.','دسترسی‌های موجود و سرورهای مرتبط با تونل تغییر نمی‌کنند. پیش از اولین ورود، اثر انگشت میزبان را تأیید کنید.'))
+ return input
+}
+function queueSSH(ids){
+ if(!ids?.length)return
+ const queue=JSON.parse(sessionStorage.pendingSSH||'[]')
+ sessionStorage.pendingSSH=JSON.stringify([...new Set([...queue,...ids])])
+}
+function showSelection(id,a,preview,sshEnabled,onImported,selectedId){
+ modal.replaceChildren()
+ add(modal,'h2',a.label+' · '+t('Import','وارد کردن'))
+ box(modal,'error').hidden=true
+ importSelection(modal,id,a,preview,sshEnabled,onImported,()=>modal.close(),selectedId)
+ modal.showModal()
+}
+function importSelection(parent,id,a,preview,sshEnabled,onImported,cancel,selectedId){
+ const rows=entries(preview.data)
+ table(parent,[t('Select','انتخاب'),nameLabel,address,region],rows.map(([rid,v])=>[cell=>{
+  const input=add(cell,'input','')
+  input.type='checkbox';input.value=rid;input.checked=rid===selectedId;input.setAttribute('aria-label',v.name)
+ },cell=>{add(cell,'strong',serverName(v));if(v.project)add(cell,'small',v.project);add(cell,'small',hardware(v))},cell=>addressWithCopy(cell,v.address),cell=>regionLabel(cell,v.region,v.country)]))
+ const auto=sshEnabled&&a.provider==='ManageIt'&&!a.fixture?manageSSHChoice(parent):null
+ const apply=action(parent,t('Import selected','ورود موارد انتخاب‌شده'),async()=>{
+  const selected=Array.from(parent.querySelectorAll('table input:checked'),el=>el.value)
+  apply.disabled=true
+  const inputs=parent.querySelectorAll('input')
+  for(const input of inputs)input.disabled=true
+  const result=await api('import',{id,selected,autoSSH:auto?.checked,confirm:preview.confirm})
+  if(!apply.isConnected||!modal.open)return
+  for(const input of inputs)input.disabled=false
+  if(result){
+   if(result.sshMissing?.length)notify(t('SSH unavailable. Enter credentials manually via More → Edit.','اطلاعات SSH دریافت نشد. از سه‌نقطه ← ویرایش، دسترسی را دستی وارد کنید.')+' ('+result.sshMissing.length+')','info')
+   onImported(result)
+  }
+  validate()
+ })
+ apply.className='primary'
+ const validate=()=>apply.disabled=!parent.querySelector('table input:checked')
+ for(const input of parent.querySelectorAll('table input'))input.onchange=validate
+ validate()
+ action(parent,t('Cancel','انصراف'),cancel)
+}
+
+function tunnelsPage(s,signal,focused,runningOnly,onTopology){
+ const root=sections.tunnels
+ const catalog=Object.fromEntries(s.tunnelCatalog.map(f=>[f.kind,{...f,modes:Object.fromEntries(f.modes),ipx:Object.fromEntries(f.ipx)}]))
+ const directionLabel=t('Connection direction','جهت اتصال')
+ const directionNames={direct:'Direct',reverse:'Reverse'}
+ function directionCards(parent,value,change){
+  const group=box(parent,'direction-cards')
+  group.setAttribute('role','radiogroup')
+  group.setAttribute('aria-label',directionLabel)
+  for(const [key,title] of entries(directionNames)){
+   const card=add(group,'label','')
+   const radio=add(card,'input','')
+   Object.assign(radio,{type:'radio',name:'direction',value:key,checked:key===value,onchange:()=>change(key)})
+   add(card,'strong',title)
+   add(card,'span',key==='direct'?t('Source to destination','مبدأ به مقصد'):t('Destination to source','مقصد به مبدأ'))
+  }
+  return group
+ }
+ const directionOf=v=>v.direction||catalog[v.kind]?.directions[0]
+ const directionText=(dir,a,b)=>{
+  const [initiator,listener]=dir==='reverse'?[b,a]:[a,b]
+  return t('Connects from ','اتصال از ')+serverName(s.servers[initiator])+t(' to ',' به ')+serverName(s.servers[listener])
+ }
+ const transport=t('Transport','نوع انتقال')
+ const families=Object.fromEntries(entries(catalog).map(([k,v])=>[k,v.title]))
+ const trials=new Map()
+ for(const [kind,family] of entries(catalog)){
+  for(const [key,label] of entries(family.modes)){
+   if(key!=='tun')trials.set(family.engine+':'+key,{kind,transport:key,name:family.title+' · '+label})
+  }
+ }
+ const mode=v=>{
+  const family=catalog[v.kind]
+  const label=family?.modes[v.transport]||s.backhaul[v.transport]||v.transport||''
+  return (family?.title||'backhaul')+(label?' · '+label:'')+(v.transport==='tun'?' / '+(v.ipxProfile||'tcp').toUpperCase():'')+(v.managed&&!['gre','ipip'].includes(v.ipxProfile)?' · '+directionNames[directionOf(v)]:'')
+ }
+ function endpointPicker(el,title){
+  const wrapper=document.createElement('div')
+  wrapper.className='endpoint-picker'
+  el.parentElement.replaceWith(wrapper)
+  add(wrapper,'span',title)
+  wrapper.append(el)
+  el.hidden=true
+  const picker=add(wrapper,'details',''),summary=add(picker,'summary','')
+  const menu=box(picker,'endpoint-menu')
+  const code=v=>v.sshCountry||v.country||''
+  const country=k=>/^[A-Z]{2}$/.test(k)?countryNames.of(k):t('Unknown country','کشور نامشخص')
+  const groups=new Map()
+  for(const [id,v] of entries(s.servers)){
+   const k=code(v)
+   if(!groups.has(k))groups.set(k,[])
+   groups.get(k).push(id)
+  }
+  function render(row,id){
+   const v=s.servers[id]
+   row.replaceChildren()
+   if(!v)return
+   flag(row,code(v))
+   add(row,'bdi',serverName(v))
+   add(row,'small',v.address).dir='ltr'
+  }
+  for(const [k,ids] of [...groups].sort(([a],[b])=>Number(!a)-Number(!b)||country(a).localeCompare(country(b),fa?'fa':'en'))){
+   add(menu,'strong',country(k))
+   for(const id of ids){
+    const button=action(menu,'',()=>{
+     el.value=id
+     el.dispatchEvent(new Event('change'))
+     picker.open=false
+     summary.focus()
+    })
+    render(button,id)
+   }
+  }
+  picker.onkeydown=e=>{
+   if(e.key==='Escape'&&picker.open){e.preventDefault();picker.open=false;summary.focus()}
+  }
+  el.addEventListener('change',()=>render(summary,el.value))
+  render(summary,el.value)
+ }
+ const endpoints=Object.fromEntries(entries(s.servers).map(([id,v])=>[id,serverName(v)+' · '+v.address]))
+ const source=t('Source','مبدأ'),destination=t('Destination','مقصد'),kind=t('Type','نوع')
+ const forwarding=v=>v.portForward||(v.forward&&v.target&&v.forward!==v.target?v.forward+'='+v.target:String(v.forward||8080))
+ const port=t('Tunnel port','پورت تونل'),forward=t('Port Forward','Port Forward · انتقال پورت'),lastError=t('Last error','آخرین خطا')
+ function profile(id='',v={}){
+  if(count(endpoints)<2){notify(messages.endpoints,'failure');return}
+  const family=v.kind==='Backpack'?'Backpack':'Lightnet'
+  const legacy=id&&!v.managed
+  const initial=legacy?'':(v.transport||'tcp')
+  const choices={...catalog[family].modes}
+  if(legacy)choices['']=t('Select a replacement','انتقال جدید انتخاب کنید')
+  const f=form('tunnel',id?t('Edit tunnel','ویرایش تونل'):pages.tunnels,{
+   source:[source,v.source,endpoints],destination:[destination,v.destination||keys(endpoints)[1],endpoints],
+   kind:[kind,family,families],
+   transport:[transport,initial,choices],
+   tunLocal:[t('Source TUN IPv4','آدرس داخلی TUN مبدأ'),v.tunLocal||'10.77.1.1'],
+   tunRemote:[t('Destination TUN IPv4','آدرس داخلی TUN مقصد'),v.tunRemote||'10.77.1.2'],
+   mtu:['MTU',v.mtu||1400,'number'],
+   ipxProfile:['IPX',v.managed?v.ipxProfile||'tcp':'tcp',catalog.Lightnet.ipx],
+   port:[port,v.port||51820,'number'],
+   portForward:[forward,forwarding(v)]
+  },{id,save:true})
+  endpointPicker(f.elements.source,source)
+  endpointPicker(f.elements.destination,destination)
+  const ports=f.elements.portForward
+  ports.dir='ltr'
+  ports.placeholder='8080,8081,9000=9010,9100-9110'
+  add(ports.parentElement,'small',t('Source = destination · Up to 256 local ports (1024–65535)','مبدأ = مقصد · حداکثر ۲۵۶ پورت محلی (۱۰۲۴ تا ۶۵۵۳۵)'))
+  add(ports.parentElement,'small',ports.placeholder).dir='ltr'
+  const protocol=f.elements.kind,method=f.elements.transport
+  const cards=directionCards(f,v.direction||catalog[family].directions[0],()=>method.onchange())
+  f.elements.destination.parentElement.after(cards)
+  const dir=f.elements.direction
+  const route=add(f,'small','')
+  cards.after(route)
+  if(legacy){
+   method.value=''
+   add(f,'small',mode(v)+' · '+t('Legacy record. Choose a supported mode and confirm to convert it.','رکورد قدیمی است. برای تبدیل، روش قابل اجرا را انتخاب و تأیید کنید.'))
+  }
+  const hint=add(f,'small','')
+  protocol.onchange=()=>{
+   if(!catalog[protocol.value].directions.includes(dir.value))dir.value=catalog[protocol.value].directions[0]
+   method.replaceChildren(...entries(catalog[protocol.value].modes).map(([key,label])=>new Option(label,key)))
+   method.onchange()
+  }
+  f.elements.source.onchange=f.elements.destination.onchange=method.onchange=f.elements.ipxProfile.onchange=()=>{
+   const backpack=protocol.value==='Backpack',tun=method.value==='tun'
+   const ipxMode=tun?f.elements.ipxProfile.value:''
+   const native=['gre','ipip'].includes(ipxMode)
+   cards.hidden=native
+   for(const radio of dir)radio.disabled=native||!catalog[protocol.value].directions.includes(radio.value)
+   route.textContent=native?'':directionText(dir.value,f.elements.source.value,f.elements.destination.value)
+   for(const [k,visible] of entries({port:!native,transport:true,portForward:!tun,tunLocal:tun,tunRemote:tun,mtu:tun,ipxProfile:tun})){
+    const el=f.elements[k]
+    el.parentElement.hidden=!visible
+    el.required=visible
+   }
+   const udp=method.value==='quic'||ipxMode==='udp'
+   f.elements.port.parentElement.firstChild.textContent=port+' · '+(dir.value==='reverse'?source:destination)+' · '+(udp?'UDP':'TCP')
+   hint.textContent=backpack?t('This Backpack build supports Reverse only. Start installs Backpack automatically. Restrict the source port to the destination IP. Encryption is not guaranteed.','این نسخه Backpack فقط Reverse را پشتیبانی می‌کند. Backpack هنگام شروع خودکار نصب می‌شود. پورت مبدأ را به IP مقصد محدود کنید. رمزنگاری تضمین نمی‌شود.'):
+    native?(ipxMode==='gre'?'GRE (47)':'IPIP (4)')+t(' · No encryption or authentication. Protected networks only. Requires kernel support, verified root SSH and an unused peer /32. MTU up to 1476. No firewall changes.',' · بدون رمزنگاری و احراز هویت، فقط شبکه محافظت‌شده. نیازمند پشتیبانی کرنل، دسترسی root در هر دو سمت و آدرس آزاد /32 است. حداکثر MTU برابر ۱۴۷۶ است. فایروال تغییر نمی‌کند.'):
+    tun?(ipxMode==='udp'?'QUIC / UDP · mTLS · ':'TCP · mTLS · ')+t('Point-to-point IPv4 only. Creates a TUN device and a route to the private peer /32. Use unused private addresses. No IP forwarding or default route change.','فقط ارتباط IPv4 نقطه‌به‌نقطه. رابط TUN و مسیر /32 به طرف مقابل ایجاد می‌شود. از آدرس خصوصی آزاد استفاده کنید. مسیر پیش‌فرض و IP forwarding تغییر نمی‌کند.'):
+    (udp?'QUIC · ':'TCP · ')+t('Mutual TLS. Requires verified root SSH and access to the indicated port from the peer. The local forward stays on the source. No firewall changes.','TLS دوطرفه. دسترسی root، SSH تأییدشده و دسترسی از سمت مقابل به پورت مشخص‌شده لازم است. پورت محلی روی مبدأ می‌ماند. فایروال تغییر نمی‌کند.')
+  }
+  method.onchange()
+ }
+ function compare(){
+  if(count(endpoints)<2){notify(messages.endpoints,'failure');return}
+  modal.replaceChildren()
+  add(modal,'h2',t('Test tunnels','تست تونل‌ها'))
+  const from=select(add(modal,'label',source),endpoints)
+  const to=select(add(modal,'label',destination),endpoints)
+  to.selectedIndex=1
+  endpointPicker(from,source)
+  endpointPicker(to,destination)
+  let directionChoice='direct'
+  const cards=directionCards(modal,directionChoice,key=>{
+   directionChoice=key
+   const selected=new Set([...choices.querySelectorAll('input[data-trial]:checked')].map(el=>el.value))
+   from.onchange()
+   for(const el of choices.querySelectorAll('input[data-trial]'))el.checked=!el.disabled&&selected.has(el.value)
+  })
+  const testPort=add(add(modal,'label',t('Connection port (optional)','پورت اتصال (اختیاری)')),'input','')
+  Object.assign(testPort,{name:'testPort',type:'number',min:1024,max:65535,step:1,placeholder:'46123',dir:'ltr'})
+  add(modal,'p',t('Direct listens on the destination. Reverse listens on the source. Only the peer IP is allowed during each test. Default port 46123, UDP for QUIC and TCP otherwise. Rules are removed afterwards. Requires verified SSH and iptables. Ranked by 1 MiB download and RTT.','در Direct پورت روی مقصد و در Reverse روی مبدأ باز می‌شود. فقط IP طرف مقابل حین تست مجاز است. پورت پیش‌فرض ۴۶۱۲۳ است. QUIC از UDP و بقیه از TCP استفاده می‌کنند. قوانین در پایان حذف می‌شوند. SSH تأییدشده و iptables لازم است. رتبه‌بندی براساس دانلود ۱ مگابایت و تأخیر است.'))
+  if(!s.trialsEnabled)add(modal,'aside',t('Temporary starts are disabled. Existing forwards can still be tested.','اجرای موقت غیرفعال است. تست مسیرهای موجود همچنان امکان‌پذیر است.'))
+  const choices=box(modal,'choices'),error=box(modal,'error'),results=box(modal,'results')
+  const run=action(modal,t('Run selected tests','اجرای تست‌های انتخابی'),async()=>{
+   const selected=[...choices.querySelectorAll('input:checked')]
+   if(!testPort.reportValidity())return
+   const pair={source:from.value,destination:to.value}
+   if(testPort.value)pair.testPort=testPort.valueAsNumber
+   error.hidden=true
+   results.replaceChildren()
+   const progress=add(results,'p',t('Measuring ping…','در حال اندازه‌گیری پینگ…'))
+   const controls=[from,to,testPort,run,...cards.querySelectorAll("input"),...choices.querySelectorAll("button"),...choices.querySelectorAll('input:not(:disabled)')]
+   const pickers=modal.querySelectorAll('.endpoint-picker details')
+   pickers.forEach(el=>{el.open=false;el.inert=true})
+   controls.forEach(el=>el.disabled=true)
+   try{
+    const direct=await api('pathTest',pair)
+    progress.textContent=t('Direct ping (ICMP)','پینگ مستقیم (ICMP)')+' · '+(direct?.ping!=null?direct.ping+' ms':t('Unavailable','در دسترس نیست'))
+    if(!direct)return
+    const ranked=[],failed=[]
+    const current=add(results,'p',''),board=box(results,'ranking')
+    for(const input of selected){
+     if(!modal.open||!progress.isConnected)break
+     const family=trials.get(input.value)?.kind
+     const direction=family?directionChoice:undefined
+     const name=input.parentElement.textContent+(direction?' · '+directionNames[direction]:'')
+     current.textContent=t('Testing','در حال تست')+' · '+name
+     error.hidden=true
+     const result=await api('pathTest',{...pair,direction,[input.dataset.trial?'trial':'id']:input.value})
+     if(result)ranked.push({...result,name,direction,trial:input.dataset.trial?input.value:''})
+     else{
+      const noResponse=error.textContent===messages.noPath&&input.dataset.trial
+      const hint=noResponse&&catalog[family].directions.length>1?t('No verified response. Try the other connection direction.','پاسخ معتبر دریافت نشد. جهت اتصال دیگر را امتحان کنید.'):error.textContent
+      failed.push(['—',name,hint||t('Failed','ناموفق'),'—',''])
+     }
+     ranked.sort((a,b)=>b.mbps-a.mbps||a.ms-b.ms)
+     board.replaceChildren()
+     table(board,['#',kind,t('Download','دانلود'),'RTT',''],[
+      ...ranked.map((r,i)=>[i+1,r.name,r.mbps+' Mbps',r.ms+' ms'+(r.ping!=null?' · ICMP '+r.ping+' ms':''),cell=>{
+       if(trials.has(r.trial))action(cell,t('Create tunnel','ساخت تونل'),()=>{
+        modal.close()
+        profile('',{...pair,...trials.get(r.trial),direction:r.direction,port:pair.testPort||46123})
+       })
+      }]),...failed])
+     const stop=!result&&error.textContent===messages.cleanup
+     error.hidden=true
+     if(stop)break
+    }
+    if(ranked.length)notify(t('Tunnel tests complete','آزمون تونل‌ها تمام شد'))
+    current.textContent=ranked.length?t('Best measured','بهترین نتیجه')+' · '+ranked[0].name:''
+   }finally{controls.forEach(el=>el.disabled=false);pickers.forEach(el=>el.inert=false)}
+  })
+  action(modal,t('Close','بستن'),()=>modal.close())
+  from.onchange=to.onchange=()=>{
+   error.hidden=true
+   results.replaceChildren()
+   choices.replaceChildren()
+   run.disabled=from.value===to.value
+   if(run.disabled){add(choices,'p',messages.endpoints);return}
+   add(choices,'strong',t('Automatic temporary tests','تست موقت خودکار'))
+   for(const [kind,family] of entries(catalog)){
+    const supported=family.directions.includes(directionChoice)
+    if(supported){
+     add(choices,'p',family.title+' · '+directionText(directionChoice,from.value,to.value))
+     add(choices,'small',t('Temporary port on ','پورت موقت روی ')+endpoints[directionChoice==='reverse'?from.value:to.value])
+    }else add(choices,'p',t('Backpack requires Reverse.','برای Backpack حالت Reverse را انتخاب کنید.'))
+    const group=box(choices,'trial-options')
+    for(const [value,item] of trials){
+     if(item.kind!==kind)continue
+     const label=add(group,'label',item.name)
+     const check=add(label,'input','')
+     check.type='checkbox';check.dataset.trial='1';check.value=value;check.disabled=!supported||!s.trialsEnabled
+    }
+   }
+   add(choices,'strong',t('TUN · test active links','TUN · تست تونل‌های فعال'))
+   add(choices,'p',t('Start a link first to test its private route. No temporary routes or firewall changes.','برای تست مسیر خصوصی، ابتدا تونل را فعال کنید. مسیر موقت یا تغییر فایروال ایجاد نمی‌شود.'))
+   for(const [ipx,label] of entries(catalog.Lightnet.ipx)){
+    action(choices,'TUN / '+label+' · '+t('Create','ساخت'),()=>profile('',{kind:'Lightnet',transport:'tun',ipxProfile:ipx,direction:directionChoice,managed:true,source:from.value,destination:to.value}))
+   }
+   for(const [id,v] of entries(s.tunnels)){
+    if(v.kind!=='Lightnet'||v.transport!=='tun'||v.status!=='running'||v.source!==from.value||v.destination!==to.value)continue
+    const label=add(choices,'label',mode(v)+' · '+v.tunLocal+' → '+v.tunRemote)
+    const check=add(label,'input','')
+    check.type='checkbox';check.value=id
+   }
+   add(choices,'strong',t('Existing localhost forwards','مسیرهای لوکال‌هاست موجود'))
+   const paths=entries(s.tunnels).filter(([,v])=>v.source===from.value&&v.destination===to.value&&!v.managed&&v.forward&&['Backhaul','Backpack'].includes(v.kind))
+   if(!paths.length)add(choices,'p',t('No existing profiles for this pair.','پروفایلی در این جهت نیست.'))
+   for(const [id,v] of paths){
+    const same=paths.filter(([,x])=>x.forward===v.forward).length>1
+    const label=add(choices,'label',mode(v)+' · '+(v.forward||t('No TCP forward','بدون پورت انتقال TCP'))+(same&&v.forward?t(' · Assign distinct ports',' · پورت مجزا انتخاب کنید'):''))
+    const check=add(label,'input','')
+    check.type='checkbox';check.value=id;check.disabled=!v.forward||same
+   }
+  }
+  from.onchange()
+  modal.showModal()
+ }
+ action(root,t('New profile','پروفایل جدید'),()=>profile()).className='primary'
+ action(root,t('Test tunnels','تست تونل‌ها'),compare)
+ add(root,'aside',t('Saving leaves the tunnel stopped. Start installs or updates the required engine on both servers.','تونل پس از ذخیره متوقف می‌ماند. هنگام شروع، موتور لازم روی هر دو سرور نصب یا به‌روز می‌شود.'))
+ const profiles=entries(s.tunnels).filter(([,v])=>v.kind!=='WireGuard')
+ const stateLabel=v=>!v.managed&&v.status==='stopped'?t('Legacy · edit to convert','قدیمی · ویرایش برای تبدیل'):v.managed&&v.status!=='stopped'?({
+   connecting:t('Connecting…','در حال اتصال…'),running:t('Services running','سرویس‌ها فعال'),unknown:t('Unknown','نامشخص'),partial:t('One side unavailable','یک سمت در دسترس نیست'),changing:t('Checking…','در حال بررسی…')
+  }[v.status]||v.status):v.status==='stopped'?t('Saved · stopped','ذخیره شده · متوقف'):t('Last known · ','آخرین وضعیت · ')+(labels[v.status]||v.status)
+ const map=sections.topology
+ const filters=box(map,'tools')
+ const focus=select(filters,{'':t('All servers','همهٔ سرورها'),...endpoints})
+ focus.setAttribute('aria-label',pages.servers)
+ const only=add(filters,'label','')
+ const running=add(only,'input','')
+ running.type='checkbox'
+ running.checked=!!runningOnly
+ focus.value=focused&&Object.hasOwn(endpoints,focused)?focused:''
+ add(only,'span',t('Running only','فقط فعال‌ها'))
+ action(filters,t('Refresh','به‌روزرسانی'),()=>location.reload())
+ const help=action(filters,'?',()=>askPanel(pages.topology,
+  t('Choose Edit and use the arrows to reorder servers on this device. Select a line for details. TUN uses ICMP, Direct uses TCP connect and Reverse uses socket RTT. A dash means no reading. QUIC shows service status only.',
+    'با ویرایش و فلش‌ها ترتیب سرورها را روی این دستگاه تغییر دهید. برای جزئیات روی خط بزنید. تأخیر TUN با ICMP، مستقیم با اتصال TCP و معکوس با RTT سوکت سنجیده می‌شود. خط تیره یعنی داده‌ای موجود نیست. برای QUIC فقط وضعیت سرویس نمایش داده می‌شود.')))
+ help.title=t('Map guide','راهنمای نقشه')
+ help.setAttribute('aria-label',help.title)
+ const graphProfiles=profiles.map(([id,v])=>[id,{...v}])
+ const paint=new Map(),lights=new Map()
+ const legend=box(map,'graph-key')
+ const counters=new Map()
+ let filter='',zoom=1
+ function updateCounts(){
+  const totals={up:0,down:0,connecting:0,uncertain:0}
+  for(const [,v] of graphProfiles){
+   if(!focus.value||[v.source,v.destination].includes(focus.value))totals[health(v)]++
+  }
+  for(const [color,button] of counters){
+   button.lastChild.textContent=fmt(totals[color])
+   button.setAttribute('aria-pressed',String((running.checked?'up':filter)===color))
+  }
+ }
+ for(const [color,label] of entries({up:t('Active','فعال'),down:t('Disconnected','قطع'),connecting:t('Connecting','در حال اتصال'),uncertain:t('Unknown','نامشخص')})){
+  const button=action(legend,'',()=>{
+   filter=button.getAttribute('aria-pressed')==='true'||color==='up'?'':color
+   running.checked=color==='up'&&!running.checked
+   drawRoutes()
+  })
+  add(button,'span',label).className=color
+  add(button,'bdi','')
+  counters.set(color,button)
+ }
+ const controls=box(map,'map-controls')
+ filters.after(controls)
+ const routes=box(map,'routes')
+ routes.tabIndex=0
+ function scale(value){
+  zoom=Math.min(3,Math.max(1,value))
+  routes.style.setProperty('--zoom',zoom)
+  fit.textContent=fmt(zoom*100)+'%'
+ }
+ action(controls,'−',()=>scale(zoom-.25)).setAttribute('aria-label',t('Zoom out','کوچک‌نمایی'))
+ const fit=action(controls,fmt(100)+'%',()=>{scale(1);routes.scrollTo(0,0)})
+ fit.title=t('Reset zoom','بازنشانی بزرگ‌نمایی')
+ action(controls,'+',()=>scale(zoom+.25)).setAttribute('aria-label',t('Zoom in','بزرگ‌نمایی'))
+ for(const button of controls.children)button.classList.add('map-zoom')
+ const mobileTools=matchMedia('(max-width:720px), (max-height:500px) and (pointer:coarse)')
+ mobileTools.addEventListener('change',()=>{if(mobileTools.matches)scale(1)},{signal})
+ action(controls,t('Reset filters','حذف فیلترها'),()=>{
+  focus.value=filter=''
+  running.checked=false
+  drawRoutes()
+ })
+ const expand=action(controls,'',()=>expandMap(!map.classList.contains('expanded')))
+ function expandMap(on){
+  map.classList.toggle('expanded',on)
+  expand.textContent=on?t('Exit','خروج'):t('Expand','تمام‌صفحه')
+ }
+ expandMap(false)
+ document.addEventListener('keydown',e=>{if(e.key==='Escape')expandMap(false)},{signal})
+ window.addEventListener('hashchange',()=>expandMap(false),{signal})
+ const info=box(map,'graph-info')
+ info.setAttribute('aria-live','polite')
+ const compact=matchMedia('(max-width:620px)')
+ const wideMap=matchMedia('(min-width:1120px)')
+ const orderKey='topology.order'
+ let editing=false,order=[]
+ try{
+  const saved=JSON.parse(localStorage.getItem(orderKey)||'[]')
+  if(Array.isArray(saved))order=saved
+ }catch{}
+ const editOrder=action(controls,t('Edit','ویرایش'),()=>{
+  editing=!editing
+  editOrder.textContent=editing?t('Done','پایان'):t('Edit','ویرایش')
+  editOrder.setAttribute('aria-pressed',String(editing))
+  resetOrder.hidden=!editing
+  drawRoutes()
+ })
+ editOrder.className='edit-order'
+ const resetOrder=action(controls,t('Auto layout','چیدمان خودکار'),()=>saveOrder([]))
+ resetOrder.hidden=true
+ function saveOrder(next){
+  order=next
+  drawRoutes()
+  try{localStorage.setItem(orderKey,JSON.stringify(order))}
+  catch{add(info,'span',t('Layout could not be saved','ذخیرهٔ چیدمان ممکن نشد'))}
+ }
+ function moveButtons(graph,id,x,y,column){
+  const slot=svg(graph,'foreignObject',{x:x-36,y:y+18,width:72,height:32})
+  const buttons=box(slot,'move-server')
+  const index=column.indexOf(id)
+  for(const step of [-1,1]){
+   const other=column[index+step]
+   const button=action(buttons,step<0?'↑':'↓',()=>{
+    const next=[...new Set([...order,...keys(s.servers),...column])]
+    const a=next.indexOf(id),b=next.indexOf(other)
+    next[a]=other
+    next[b]=id
+    saveOrder(next)
+   })
+   button.disabled=other===undefined
+   button.setAttribute('aria-label',(step<0?t('Move up','یک ردیف بالا'):t('Move down','یک ردیف پایین'))+' · '+serverName(s.servers[id]))
+  }
+ }
+ function health(v){
+  if(['changing','connecting','pending'].includes(v.status))return 'connecting'
+  if(['stopped','partial','failed','disconnected'].includes(v.status))return 'down'
+  return v.managed&&v.status==='running'&&!v.error?'up':'uncertain'
+ }
+ function svg(parent,tag,attrs){
+  const el=document.createElementNS('http://www.w3.org/2000/svg',tag)
+  for(const [k,value] of entries(attrs))el.setAttribute(k,value)
+  parent.append(el)
+  return el
+ }
+ function drawRoutes(){
+  updateCounts()
+  paint.clear()
+  routes.replaceChildren()
+  info.replaceChildren()
+  const ids=new Set(focus.value||running.checked||filter?[]:keys(s.servers))
+  const pairs=new Map()
+  for(const [,v] of graphProfiles){
+   if(focus.value&&![v.source,v.destination].includes(focus.value))continue
+   if(filter&&health(v)!==filter||running.checked&&health(v)!=='up')continue
+   ids.add(v.source);ids.add(v.destination)
+   const pair=JSON.stringify([v.source,v.destination].sort())
+   if(!pairs.has(pair))pairs.set(pair,[])
+   pairs.get(pair).push(v)
+  }
+  if(!ids.size){add(routes,'aside',empty);return}
+  const columns=[[],[]],unknown=[]
+  for(const id of ids){
+   const v=s.servers[id],code=(v?.sshCountry||v?.country||'').toUpperCase()
+   if(!/^[A-Z]{2}$/.test(code))unknown.push(id)
+   else columns[code==='IR'?0:1].push(id)
+  }
+  const linked=new Set(graphProfiles.flatMap(([,v])=>[v.source,v.destination]))
+  const ranks=new Map(order.map((id,i)=>[id,i]))
+  columns[1].push(...unknown)
+  const peers=new Map()
+  for(const column of columns){
+   column.sort((a,b)=>Number(linked.has(b))-Number(linked.has(a))||
+    (ranks.get(a)??Infinity)-(ranks.get(b)??Infinity))
+   if(editing)for(const connected of [true,false]){
+    const group=column.filter(id=>linked.has(id)===connected)
+    for(const id of group)peers.set(id,group)
+   }
+  }
+  const laneGap=compact.matches?36:40
+  const spread=Math.max(0,...Array.from(pairs.values(),p=>p.length-1))*laneGap/2
+  const iran=new Set(columns[0])
+  const sameSideCount=Math.max(0,...Array.from(pairs.values(),links=>{
+   const {source,destination}=links[0]
+   return iran.has(source)===iran.has(destination)?links.length:0
+  }))
+  const bendStep=compact.matches?19:26
+  const w=compact.matches?322+Math.max(0,sameSideCount-2)*bendStep:
+   Math.max(wideMap.matches?820:610,500+sameSideCount*bendStep)
+  const rowGap=editing?86:68
+  const half=compact.matches?58:66
+  const radius=compact.matches?11:13
+  // Flag center accounts for button margin (3px) and padding (2px).
+  const flagX=(id,center)=>center+(iran.has(id)?1:-1)*(half-5-radius)
+  const h=184+Math.max(0,Math.max(...columns.map(c=>c.length))-1)*rowGap+2*spread
+  const graph=svg(routes,'svg',{viewBox:'0 0 '+w+' '+h,role:'group','aria-label':pages.topology})
+  graph.style.width='calc('+w+'px * var(--zoom,1))'
+  const positions=new Map()
+  function heading(x,y,text){
+   svg(graph,'text',{x,y,'text-anchor':'middle',class:'graph-heading'}).textContent=text
+  }
+  columns.forEach((column,side)=>{
+   const margin=compact.matches?62:86
+   const x=side?w-margin:margin
+   const outside=unknown.length?t('Other servers','سایر سرورها'):t('Outside Iran','خارج از ایران')
+   heading(x,26,side?outside:t('Iran','ایران'))
+   column.forEach((id,index)=>{
+    const y=72+spread+index*rowGap
+    positions.set(id,[x,y])
+   })
+  })
+  function inspect(group,v,a,b,both){
+   graph.querySelector('.selected')?.classList.remove('selected')
+   group.classList.add('selected')
+   info.replaceChildren()
+   add(info,'strong',[v.name||v.label,mode(v)].filter(Boolean).join(' · '))
+   add(info,'bdi',serverName(s.servers[a])+(both?' ↔ ':' → ')+serverName(s.servers[b])).dir='ltr'
+   add(info,'span',stateLabel(v)+' · '+date(v.checked))
+   if(Number.isFinite(v.ping))add(info,'bdi',v.measurement+' · '+v.ping+' ms')
+   if(v.error)add(info,'span',messages[v.error]||v.error).className='error'
+  }
+  for(const links of pairs.values())links.forEach((v,index)=>{
+   const reverse=directionOf(v)==='reverse'
+   const [a,b]=reverse?[v.destination,v.source]:[v.source,v.destination]
+   const both=['gre','ipip'].includes(v.ipxProfile)||!directionOf(v)
+   const [left,y]=positions.get(a),[right,z]=positions.get(b)
+   const same=Math.abs(left-right)<(compact.matches?112:128)
+   const sign=same?((left+right)<w?1:-1):Math.sign(right-left)
+   const x=flagX(a,left),u=flagX(b,right)
+   const dx=u-x,dy=z-y,len=Math.hypot(dx,dy)
+   if(!len)return
+   // Keep parallel paths in a consistent order even for opposite directions.
+   const offset=(index-(links.length-1)/2)*laneGap
+   const bend=(compact.matches?25:44)+index*bendStep
+   const cx=same?x+sign*2*bend:(x+u)/2
+   const cy=(y+z)/2+(same?0:2*offset)
+   const group=svg(graph,'g',{class:'graph-edge '+health(v),tabindex:0,role:'button'})
+   const tooltip=svg(group,'title',{})
+   const parallel=links.length>1
+   const labelX=same?x+sign*(bend+(links.length-1-index)*bendStep+(compact.matches?35:85)):(x+u)/2
+   const labelY=(y+z)/2+offset+(same?6:-8)
+   const caption=svg(group,'text',{x:labelX,y:labelY,'text-anchor':'middle',class:'edge-label'})
+   if(same&&parallel)svg(group,'text',{x:x+sign*bend,y:(y+z)/2+4,'text-anchor':'middle',class:'lane-index'}).textContent=index+1
+   const kind=(v.kind==='Backpack'?'Backpack ':'')+(v.transport==='tun'?v.ipxProfile||'tun':v.transport||v.kind).toUpperCase()
+   const renderStatus=()=>{
+    group.setAttribute('class','graph-edge '+health(v)+(group.classList.contains('selected')?' selected':''))
+    tooltip.textContent=mode(v)+' · '+stateLabel(v)+' · '+serverName(s.servers[a])+(both?' ↔ ':' → ')+serverName(s.servers[b])
+    const delay=health(v)==='up'&&Number.isFinite(v.ping)?v.ping+' ms':'—'
+    const title=v.name||v.label||kind
+    caption.setAttribute('class','edge-label '+health(v))
+    const prefix=parallel?(index+1)+' · ':''
+    const limit=compact.matches?(same?7:13):24
+    const short=title.length>limit?title.slice(0,limit-1)+'…':title
+    caption.textContent=prefix+short
+    if(compact.matches||parallel){
+     svg(caption,'tspan',{x:labelX,dy:compact.matches?-11:-14}).textContent=delay
+    }else caption.textContent+=' · '+delay
+    tooltip.textContent=prefix+title+' · '+tooltip.textContent
+    tooltip.textContent+=' · '+(v.measurement||'')+' '+delay
+    group.setAttribute('aria-label',tooltip.textContent)
+    if(group.classList.contains('selected'))inspect(group,v,a,b,both)
+   }
+   paint.set(v,renderStatus)
+   renderStatus()
+   const d='M '+x+' '+y+' Q '+cx+' '+cy+' '+u+' '+z
+   svg(group,'path',{d,class:'hit'})
+   svg(group,'path',{d,class:'line'})
+   function arrow(t,flip){
+    const r=1-t,px=r*r*x+2*r*t*cx+t*t*u,py=r*r*y+2*r*t*cy+t*t*z
+    const angle=Math.atan2(r*(cy-y)+t*(z-cy),r*(cx-x)+t*(u-cx))*180/Math.PI
+    svg(group,'polygon',{points:'-8,-6 8,0 -8,6 -5,0',transform:'translate('+px+' '+py+') rotate('+(angle+flip)+')'})
+   }
+   arrow(same?.76:.68,0)
+   if(both)arrow(same?.24:.32,180)
+   group.onclick=()=>inspect(group,v,a,b,both)
+   group.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();group.onclick()}}
+  })
+  for(const label of graph.querySelectorAll('.edge-label,.lane-index'))graph.append(label)
+  for(const [id,[x,y]] of positions){
+   const v=s.servers[id]
+   const slot=svg(graph,'foreignObject',{x:x-half,y:y-27,width:half*2,height:54})
+   const node=action(slot,'',()=>{focus.value=focus.value===id?'':id;drawRoutes()})
+   node.ondragstart=()=>false
+   node.className='graph-node'
+   node.dir=iran.has(id)?'rtl':'ltr'
+   node.title=endpoints[id]||id
+   node.setAttribute('aria-pressed',String(focus.value===id))
+   const badge=add(node,'span','')
+   badge.className='node-glow'
+   if(v)flag(badge,v.sshCountry||v.country)
+   if(!badge.firstChild)badge.textContent='?'
+   const name=add(node,'strong',serverName(v))
+   const address=add(node,'bdi',v?.address||'—')
+   address.dir='ltr'
+   name.dir='auto'
+   if(editing)moveButtons(graph,id,x,y,peers.get(id))
+   name.style.textAlign=address.style.textAlign=iran.has(id)?'right':'left'
+  }
+  add(info,'small',pairs.size?t('Select a line for tunnel details or a server to filter.','برای جزئیات روی خط و برای فیلتر روی سرور بزنید.'):t('No matching tunnel profiles','پروفایل تونلی با این فیلتر پیدا نشد'))
+ }
+ const indicator=add(legend,'small',s.sshEnabled?t('Last saved status','آخرین وضعیت ذخیره‌شده'):t('Monitoring disabled','پایش غیرفعال'))
+ let after={},timer,request
+ function applyFrame(frame){
+  let redraw=false
+  for(const [id,v] of graphProfiles){
+   if(!v.managed)continue
+   const next=frame?.links?.[id]||{status:'unknown',checked:null,error:''}
+   const previous=health(v)
+   const changed=v.ping!==next.ping||v.measurement!==next.measurement||v.status!==next.status||v.error!==next.error||v.checked!==next.checked
+   Object.assign(v,{ping:null,measurement:null},next)
+   if((running.checked||filter)&&previous!==health(v))redraw=true
+   if(changed){
+    lights.get(id)?.(v)
+    paint.get(v)?.()
+   }
+  }
+  if(redraw)drawRoutes()
+  else updateCounts()
+  indicator.textContent=frame?t('Live · ','زنده · ')+new Date().toLocaleTimeString(fa?'fa-IR':'en-GB'):t('Monitoring unavailable · retrying','پایش در دسترس نیست · تلاش مجدد')
+ }
+ async function pollLinks(){
+  clearTimeout(timer)
+  if((map.hidden&&root.hidden&&sections.dashboard.hidden)||document.hidden||!s.sshEnabled||!graphProfiles.some(([,v])=>v.managed)){
+   request?.abort()
+   request=null
+   return
+  }
+  if(request)return
+  const current=request=new AbortController()
+  const timeout=setTimeout(()=>current.abort(),8000)
+  let frame
+  try{
+   const response=await fetch('/api/topology',{method:'POST',signal:current.signal,
+    headers:{'Content-Type':'application/json','X-CSRF':$('meta[name=csrf]').content},body:JSON.stringify({after})})
+   if(response.status===401||response.status===403){location.reload();return}
+   if(response.ok)frame=(await response.json()).data
+  }catch{}finally{clearTimeout(timeout)}
+  if(request!==current)return
+  request=null
+  after=frame?.after||{}
+  applyFrame(frame)
+  onTopology(frame)
+  timer=setTimeout(pollLinks,frame&&keys(after).length?450:2500)
+ }
+ document.addEventListener('visibilitychange',pollLinks,{signal})
+ window.addEventListener('hashchange',pollLinks,{signal})
+ timer=setTimeout(pollLinks,0)
+ signal.addEventListener('abort',()=>{clearTimeout(timer);request?.abort();request=null})
+ compact.addEventListener('change',drawRoutes,{signal})
+ wideMap.addEventListener('change',drawRoutes,{signal})
+ focus.onchange=drawRoutes
+ running.onchange=()=>{filter='';drawRoutes()}
+ drawRoutes()
+ const liveLogs=t('Live logs','لاگ زنده')
+ function openLogs(id,v){
+  modal.replaceChildren()
+  modal.classList.add('log-dialog')
+  add(modal,'h2',liveLogs+' · '+mode(v))
+  if(v.kind==='Backpack')add(modal,'aside',t('Backpack logs service events only.','برای Backpack فقط رویدادهای سرویس ثبت می‌شوند.'))
+  const status=box(modal,'log-status')
+  const output=add(modal,'pre','')
+  output.dir='ltr'
+  output.tabIndex=0
+  const tools=box(modal,'tools')
+  const tail=add(tools,'label','')
+  const scroll=add(tail,'input','')
+  scroll.type='checkbox'
+  scroll.checked=true
+  add(tail,'span',t('Auto-scroll','پیمایش خودکار'))
+  action(tools,t('Close','بستن'),()=>modal.close())
+  let timer,controller
+  const states={pending:t('Connecting…','در حال اتصال…'),live:t('Live','زنده'),unverified:t('SSH not verified','SSH تأیید نشده'),logUnavailable:t('Logs unavailable','لاگ در دسترس نیست')}
+  const sides=['source','destination']
+  const names=sides.map(side=>serverName(s.servers[v[side]]))
+  const headers=names.map((name,i)=>add(status,'small',[source,destination][i]+' · '+name))
+  async function poll(){
+   clearTimeout(timer)
+   if(!modal.open||document.hidden||controller)return
+   controller=new AbortController()
+   const timeout=setTimeout(()=>controller?.abort(),7000)
+   try{
+    const response=await fetch('/api/tunnelLogs',{method:'POST',signal:controller.signal,
+     headers:{'Content-Type':'application/json','X-CSRF':$('meta[name=csrf]').content},body:JSON.stringify({id})})
+    const result=await response.json()
+    if(result.error==='login')return location.reload()
+    if(!response.ok){
+     output.textContent=messages[result.error]||states.logUnavailable
+     return
+    }
+    const rows=[]
+    sides.forEach((side,i)=>{
+     const data=result.data[side]
+     headers[i].textContent=[source,destination][i]+' · '+names[i]+' · '+states[data.status]
+     for(const [ts,message] of data.rows)rows.push([ts,names[i],message])
+    })
+    const text=rows.sort((a,b)=>a[0]-b[0]).map(([ts,name,message])=>new Date(ts).toLocaleString(fa?'fa-IR':'en-GB')+'  ['+name+']  '+message).join('\n')||t('No entries yet','هنوز رویدادی ثبت نشده است')
+    if(output.textContent!==text){
+     const top=output.scrollTop
+     output.textContent=text
+     output.scrollTop=scroll.checked?output.scrollHeight:top
+    }
+   }catch{
+    headers.forEach((header,i)=>header.textContent=names[i]+' · '+states.logUnavailable)
+   }finally{
+    clearTimeout(timeout)
+    controller=null
+    if(modal.open&&output.isConnected&&!document.hidden)timer=setTimeout(poll,1500)
+   }
+  }
+  modal.addEventListener('close',()=>{
+   clearTimeout(timer)
+   controller?.abort()
+   document.removeEventListener('visibilitychange',poll)
+   modal.classList.remove('log-dialog')
+  },{once:true})
+  document.addEventListener('visibilitychange',poll)
+  modal.showModal()
+  poll()
+ }
+ const tunnelRows=new Map()
+ const profileTable=table(root,[kind,source,destination,statusLabel,''],profiles.map(([id,v])=>[
+  mode(v),endpoints[v.source],endpoints[v.destination],cell=>{
+   tunnelRows.set(id,cell.parentElement)
+   const light=add(cell,'span','')
+   const text=add(cell,'span','')
+   function show(current){
+    const color=health(current)
+    light.className='tunnel-light '+color
+    text.textContent=color==='connecting'?t('Connecting / checking…','در حال اتصال یا بررسی…'):stateLabel(current)
+    light.title=text.textContent
+   }
+   lights.set(id,show)
+   show(v)
+  },
+  cell=>{
+   cell=box(cell,'server-actions')
+   const menu=moreMenu(cell)
+   if(v.managed)action(menu,liveLogs,()=>openLogs(id,v))
+   action(menu,t('Inspect','جزئیات'),()=>{
+    modal.replaceChildren()
+    add(modal,'h2',mode(v))
+    const details=[['ID',id],[source,endpoints[v.source]],[destination,endpoints[v.destination]],...(['gre','ipip'].includes(v.ipxProfile)?[]:[[port,v.port]]),
+     ...(v.transport==='tun'?[[source+' TUN',v.tunLocal||'—'],[destination+' TUN',v.tunRemote||'—'],['MTU',v.mtu||'—']]:[[forward,forwarding(v)]]),
+     ...(v.ipxProfile?[['IPX',v.ipxProfile.toUpperCase()]]:[]),
+     [t('Last check','آخرین بررسی'),date(v.checked)],[lastError,v.error||'—']]
+    for(const [k,val] of details)add(modal,'p',k+' · '+val)
+    action(modal,t('Close','بستن'),()=>modal.close())
+    modal.showModal()
+   })
+   const feedback=box(cell,'tunnel-feedback')
+   feedback.hidden=true
+   feedback.setAttribute('role','status')
+   async function manage(cmd){
+    const deleting=cmd==='delete',editing=cmd==='edit'
+    const op=deleting?'removeTunnel':'link'
+    const data=deleting?{id}:{id,action:editing?'stop':cmd}
+    const buttons=[...cell.querySelectorAll('button:enabled')]
+    buttons.forEach(el=>el.disabled=true)
+    const reset=()=>{
+     feedback.replaceChildren()
+     feedback.hidden=true
+     buttons.forEach(el=>el.disabled=false)
+    }
+    const progress=()=>{
+     feedback.hidden=false
+     feedback.textContent=['start','restart'].includes(cmd)?t('Connecting…','در حال اتصال…'):t('Working…','در حال انجام…')
+    }
+    progress()
+    const result=await api(op,data,true)
+    if(!result)return reset()
+    const finish=response=>{
+     if(!response)return reset()
+     if(editing&&response.status==='stopped')sessionStorage.editTunnel=id
+     location.reload()
+    }
+    if(!result.confirm)return finish(result.data)
+    const execute=async()=>{
+     progress()
+     finish(await api(op,{...data,confirm:result.confirm}))
+    }
+    if(!editing&&!deleting)return execute()
+    feedback.replaceChildren()
+    const hosts=result.data.cleanupHosts||[]
+    const warning=editing?t('Editing stops this tunnel.','ویرایش، تونل را متوقف می‌کند.'):
+     hosts.length?t('Remove service and configuration from ','حذف سرویس و تنظیمات از ')+hosts.join(' · ')+t(' and delete profile?',' و حذف پروفایل؟'):
+     t('Delete saved profile?','پروفایل حذف شود؟')
+    feedback.hidden=true
+    const accepted=await askPanel(editing?t('Edit active tunnel?','تونل فعال ویرایش شود؟'):t('Delete tunnel?','تونل حذف شود؟'),warning,
+     editing?t('Stop and edit','توقف و ویرایش'):t('Confirm deletion','تأیید حذف'),
+     [[kind,mode(v)],[source,endpoints[v.source]],[destination,endpoints[v.destination]]],deleting)
+    if(!accepted)return reset()
+    return execute()
+   }
+   if(v.managed){
+    if(v.status==='stopped')action(cell,t('Start','شروع'),()=>manage('start'))
+    else{
+     action(cell,t('Stop','توقف'),()=>manage('stop'))
+     action(cell,t('Restart','راه‌اندازی مجدد'),()=>manage('restart'))
+    }
+    if(v.transport==='tun'&&v.status==='running')action(cell,t('Test TUN','تست TUN'),async()=>{
+     modal.replaceChildren()
+     add(modal,'h2',mode(v))
+     box(modal,'error').hidden=true
+     const out=add(modal,'p',t('Measuring 1 MiB download and RTT…','در حال اندازه‌گیری دانلود ۱ مگابایت و تأخیر رفت‌وبرگشت…'))
+     action(modal,t('Close','بستن'),()=>modal.close())
+     modal.showModal()
+     const r=await api('pathTest',{id,source:v.source,destination:v.destination})
+     out.textContent=r?r.mbps+' Mbps · RTT '+r.ms+' ms · ICMP '+(r.ping==null?t('Unavailable','در دسترس نیست'):r.ping+' ms'):''
+    })
+    action(menu,t('Check status','بررسی وضعیت'),()=>manage('status'))
+   }
+   if(v.managed||v.status==='stopped')action(menu,edit,()=>{
+    if(v.status==='stopped')return profile(id,v)
+    manage('edit')
+   })
+   const remove=action(menu,t('Delete','حذف'),()=>manage('delete'))
+   remove.className='danger'
+   if(v.status!=='stopped'){
+    remove.disabled=true
+    remove.title=messages.stopFirst
+    add(menu,'small',messages.stopFirst)
+   }
+   cell.append(cell.querySelector('.server-more'),menu,feedback)
+  }]))
+ const noMatches=add(root,'aside',empty)
+ watchStatus('tunnels',signal,selected=>{
+  let visible=0
+  for(const [id,row] of tunnelRows){
+   row.hidden=!!selected&&statusMembers.tunnels.get(id)!==selected
+   if(!row.hidden)visible++
+  }
+  profileTable.hidden=!!selected&&!visible
+  noMatches.hidden=!profileTable.hidden
+ })
+ const resume=sessionStorage.editTunnel
+ if(resume){
+  delete sessionStorage.editTunnel
+  if(!root.hidden&&s.tunnels[resume]?.status==='stopped')profile(resume,s.tunnels[resume])
+ }
+}
+
+Object.assign(messages,{
+ cleanupAccess:t('Verify SSH and the original server addresses before deleting.','دسترسی SSH و آدرس اصلی سرورها را برای حذف بررسی کنید.'),
+ cleanupUnsafe:t('Preflight failed. Check SSH, stopped services and file ownership. Nothing was removed.','بررسی اولیه ناموفق بود. دسترسی SSH، توقف سرویس‌ها و مالکیت فایل‌ها را بررسی کنید. چیزی حذف نشد.'),
+ cleanupIncomplete:t('Cleanup incomplete. Profile retained. Verify access and retry Delete.','پاک‌سازی کامل نشد. پروفایل حفظ شد. دسترسی را بررسی و دوباره حذف را بزنید.'),
+ duplicateProvider:t('Already linked to another account.','این سرور از قبل به حساب دیگری متصل است.'),
+ providerLinked:t('An address changed on a tunnel endpoint. Sync cancelled to preserve the tunnel.','آدرس یکی از سرورهای تونل تغییر کرده است. برای حفظ تونل همگام‌سازی لغو شد.'),
+ stopFirst:t('Stop the tunnel before deleting.','برای حذف، ابتدا تونل را متوقف کنید.'),
+ badForward:t('Use ports 1024–65535 and equal-length ranges. Example 8080,8081=9090,9100-9110','پورت‌های ۱۰۲۴ تا ۶۵۵۳۵ و بازه‌های هم‌اندازه وارد کنید. نمونه 8080,8081=9090,9100-9110'),
+ duplicateForward:t('Each source port can appear only once.','پورت مبدأ تکراری است.'),
+ forwardLimit:t('Maximum 256 source ports.','حداکثر ۲۵۶ پورت مبدأ مجاز است.'),
+ forwardConflict:t('Tunnel port conflicts with a forward on the listening server.','پورت تونل در سرور شنونده با یکی از پورت‌های انتقال تداخل دارد.'),
+ badDirection:t('Unsupported connection direction.','این جهت اتصال پشتیبانی نمی‌شود.'),
+ linkIP:t('Use verified public IPv4 addresses.','از آدرس IPv4 عمومی تأییدشده استفاده کنید.'),
+ backpackMissing:t('The verified Backpack executable is required on both hosts.','فایل اجرایی تأییدشده Backpack روی هر دو سرور لازم است.'),
+ installHost:t('Both hosts need root SSH, x86-64 Linux and systemd.','هر دو سرور باید SSH با دسترسی root و لینوکس x86-64 با systemd داشته باشند.'),
+ installTun:t('Check iproute2 and /dev/net/tun on both hosts.','iproute2 و دسترسی به /dev/net/tun را روی هر دو سرور بررسی کنید.'),
+ installFailed:t('Installation failed. Check Python 3, permissions, free space and systemd.','نصب ناموفق بود. پایتون ۳، دسترسی، فضای آزاد و systemd را بررسی کنید.'),
+ helperMissing:t('Install the Lightnet service helper on both servers.','سرویس مدیریتی Lightnet را روی هر دو سرور نصب کنید.'),
+ serviceFailed:t('Check the service, local ports and systemd permissions.','سرویس، پورت‌ها و دسترسی systemd را بررسی کنید.'),
+ stopFailed:t('Stop unconfirmed. Verify both servers.','توقف تأیید نشد. هر دو سرور را بررسی کنید.'),
+ testsOff:t('Temporary tests disabled','تست موقت غیرفعال است'),
+ missingEngine:t('Missing engine or timeout on a host','فایل اجرایی تونل یا timeout در یکی از سرورها موجود نیست'),
+ wrongEngine:t('Engine checksum mismatch','نسخه فایل اجرایی تأیید نشد'),
+ firewall:t('Cannot enforce peer-only access. Check iptables privileges.','محدودیت IP اعمال نشد. دسترسی iptables سرور شنونده را بررسی کنید.'),
+ portBusy:t('Listener IP or port unavailable. Choose another port.','آدرس یا پورت سرور شنونده در دسترس نیست. پورت دیگری وارد کنید.'),
+ nativeMTU:t('GRE and IPIP require MTU 576–1476.','برای GRE و IPIP مقدار MTU را از ۵۷۶ تا ۱۴۷۶ وارد کنید.'),
+ tunCheck:t('Check the private peer route, interface and Python 3 on the destination.','مسیر خصوصی، رابط تونل و پایتون ۳ را روی مقصد بررسی کنید.'),
+ tunAddress:t('Choose distinct private IPv4 addresses in one private range.','دو آدرس IPv4 خصوصی متفاوت از یک محدوده خصوصی وارد کنید.'),
+ tunMTU:t('MTU must be between 576 and 1500.','MTU باید از ۵۷۶ تا ۱۵۰۰ باشد.'),
+ unsupported:t('Unsupported by this engine version.','این نسخه از موتور پشتیبانی نمی‌کند.'),
+ engineExit:t('Startup failed. Check the selected port and dependencies.','اجرا ناموفق بود. پورت انتخابی و پیش‌نیازها را بررسی کنید.'),
+ cleanup:t('Cleanup unconfirmed. Tests paused.','پاک‌سازی تأیید نشد. تست‌ها متوقف شدند.'),
+ unverified:t('Verify SSH on both servers first.','ابتدا SSH هر دو سرور را تأیید کنید.'),
+ listener:t('Check Python 3 and free the destination port.','پایتون ۳ و آزاد بودن پورت مقصد را بررسی کنید.'),
+ noPath:t('No verified response. Check the forward and Python 3.','پاسخ معتبر دریافت نشد. مسیر انتقال و پایتون ۳ را بررسی کنید.'),
+ probeFailed:t('Test failed. Check SSH and Python 3.','تست ناموفق بود. SSH و پایتون ۳ را بررسی کنید.'),
+ sshAuth:t('SSH authentication failed. Check username, password and password login policy.','ورود SSH ناموفق بود. نام کاربری، رمز و امکان ورود با رمز را بررسی کنید.'),
+ publicOnly:t('Only public server IPs are supported.','فقط آدرس عمومی سرور پشتیبانی می‌شود.'),
+ keyChanged:t('Host key changed. Verify independently before forgetting the old key.','کلید میزبان تغییر کرده است. قبل از حذف کلید قبلی آن را جداگانه بررسی کنید.'),
+ sshFailed:t('SSH failed. Check hostname, port and network access.','اتصال SSH ناموفق بود. آدرس، پورت و دسترسی شبکه را بررسی کنید.'),
+ sshOffline:t('SSH is disabled in this deployment or for this sample.','SSH برای این نصب یا سرور نمونه غیرفعال است.'),
+ sshPort:t('Enter an SSH port between 1 and 65535.','پورت SSH باید بین ۱ تا ۶۵۵۳۵ باشد.'),
+ sshUser:t('Provide a valid SSH username.','نام کاربری SSH را وارد کنید.'),
+ reenter:t('Edit this server and enter the SSH username and password.','در ویرایش سرور نام کاربری SSH و رمز را وارد کنید.'),
+ linked:t('Change the tunnel endpoints before removing this server.','ابتدا این سرور را از پروفایل‌های تونل خارج کنید.'),
+ closed:t('Terminal closed. Reopen to reconnect.','ترمینال بسته شد. برای اتصال دوباره آن را باز کنید.'),
+ busySSH:t('Close an existing terminal first.','ابتدا یکی از ترمینال‌ها را ببندید.')
+})
+function access(id,terminal,onConnected){
+ return commit(terminal?'terminal':'ssh',{id},result=>{
+  if(terminal)return shell(result.ticket)
+  notify(t('SSH successful','اتصال SSH موفق بود')+' · '+(result.country?countryName(result.country):t('Country unknown','کشور نامشخص')))
+  onConnected()
+ })
+}
+function shell(ticket){
+ const dialog=add(document.body,'dialog','')
+ dialog.className='terminal'
+ const controls=box(dialog,'tools')
+ action(controls,t('Close terminal','بستن ترمینال'),()=>dialog.close())
+ box(dialog,'error').hidden=true
+ const screen=box(dialog,'screen')
+ screen.dir='ltr'
+ dialog.showModal()
+ const term=new Terminal({fontSize:14,scrollback:1500,cursorBlink:true,allowProposedApi:false})
+ const fit=new FitAddon.FitAddon()
+ term.loadAddon(fit)
+ term.open(screen)
+ let pending='',size={},timer,ended=false
+ for(const [key,value] of [['Ctrl+C','\x03'],['Tab','\t'],['Esc','\x1b'],['↑','\x1b[A'],['↓','\x1b[B']]){
+  action(controls,key,()=>{pending+=value;term.focus()})
+ }
+ term.onData(data=>{pending+=data})
+ term.onResize(({cols,rows})=>size={cols,rows})
+ const observer=new ResizeObserver(()=>fit.fit())
+ observer.observe(screen)
+ fit.fit()
+ term.focus()
+ dialog.onclose=()=>{
+  ended=true
+  clearTimeout(timer)
+  observer.disconnect()
+  term.dispose()
+  dialog.remove()
+  api('terminalIO',{ticket,close:true})
+ }
+ async function poll(){
+  const data={ticket,input:pending.slice(0,16000),...size}
+  size={}
+  pending=pending.slice(data.input.length)
+  const result=await api('terminalIO',data)
+  if(ended)return
+  if(result?.output)term.write(Uint8Array.from(atob(result.output),ch=>ch.charCodeAt(0)))
+  if(!result||result.closed){
+   term.options.disableStdin=true
+   term.writeln('\r\n'+messages.closed)
+   return
+  }
+  timer=setTimeout(poll,120)
+ }
+ poll()
+}
+
+function monitorInventory(root,sync,onMetrics){
+ const cells=new Map()
+ const states={
+  online:t('Online','آنلاین'),offline:t('SSH offline','SSH آفلاین'),pending:t('Connecting…','در حال اتصال…'),
+  unverified:t('Connect SSH first','ابتدا SSH را وصل کنید'),disabled:t('Monitoring off','پایش غیرفعال'),
+  sample,sshAuth:t('Login failed','خطای ورود'),keyChanged:t('Host key changed','کلید تغییر کرده'),
+  sshFailed:t('SSH unavailable','وضعیت SSH نامشخص'),unavailable:t('Unavailable','نامشخص'),
+  publicOnly:t('Unsupported address','آدرس پشتیبانی نمی‌شود')
+ }
+ const number=n=>n.toLocaleString(fa?'fa-IR':'en',{maximumFractionDigits:2})
+ function size(kib){
+  return kib>=1048576?number(kib/1048576)+' GiB':number(kib/1024)+' MiB'
+ }
+ function duration(seconds){
+  if(seconds==null)return '—'
+  const d=Math.floor(seconds/86400),h=Math.floor(seconds/3600)%24,m=Math.floor(seconds/60)%60
+  return (d?fmt(d)+t('d ',' روز '):'')+fmt(h)+t('h ',' ساعت ')+fmt(m)+t('m ',' دقیقه ')+fmt(seconds%60)+t('s',' ثانیه')
+ }
+ const connecting=new Set()
+ const dialog=add(document.body,'dialog','')
+ dialog.className='server-details'
+ dialog.setAttribute('aria-labelledby','details-title')
+ let selected,body
+ dialog.onclose=()=>{selected=null}
+ function showStatus(el,data){
+  const state=data.pending?'pending':data.status
+  el.className='signal '+state
+  el.title=states[state]||states.unavailable
+  el.setAttribute('role','img')
+  el.setAttribute('aria-label',el.title)
+ }
+ function update(id){
+  const data=latest?.[id]||{status:latest?'pending':'unavailable'}
+  const status=connecting.has(id)?{...data,pending:true}:data
+  if(cells.has(id)){
+   const {signal,uptime}=cells.get(id)
+   showStatus(signal,status)
+   uptime.textContent=duration(status.status==='online'?status.uptime:null)
+  }
+  if(dialog.open&&selected===id)draw(body,status)
+ }
+ function details(id,v){
+  selected=id
+  dialog.replaceChildren()
+  add(dialog,'h2',serverName(v)).id='details-title'
+  addressWithCopy(dialog,v.address)
+  body=box(dialog,'health')
+  if(v.status!=='unknown')add(dialog,'p',t('Inventory status','وضعیت ثبت‌شده')+' · '+(labels[v.status]||v.status))
+  if(v.notes)add(dialog,'p',v.notes).dir='auto'
+  action(dialog,t('Close','بستن'),()=>dialog.close())
+  dialog.showModal()
+  update(id)
+ }
+ function draw(el,data){
+  el.replaceChildren()
+  const header=box(el,'health-head')
+  const state=data.status||'pending'
+  const dot=add(header,'span','')
+  showStatus(dot,data)
+  add(header,'strong',dot.title)
+  if(data.checked)add(header,'small',new Date(data.checked*1000).toLocaleTimeString(fa?'fa-IR':'en-GB'))
+  if(state!=='online')return
+  const grid=box(el,'metrics')
+  for(const [key,name] of [['cpu','CPU'],['ram',t('RAM','رم')],['disk',t('Disk /','دیسک /')]]){
+   const value=data[key]
+   const percent=Array.isArray(value)?100*value[0]/value[1]:value
+   const part=box(grid,'metric')
+   add(part,'small',name)
+   add(part,'bdi',percent==null?'—':number(Math.round(percent*10)/10)+'%')
+   if(percent!=null){
+    const meter=add(part,'progress','')
+    meter.max=100;meter.value=percent;meter.setAttribute('aria-label',name)
+    if(Array.isArray(value))add(part,'bdi',size(value[0])+' / '+size(value[1])).className='capacity'
+   }
+  }
+  add(el,'small',t('TCP ping','پینگ TCP')+' '+(data.ping==null?'—':number(data.ping)+' ms')+' · '+t('Uptime','آپتایم')+' '+duration(data.uptime))
+ }
+ let latest={},timer,busy=false
+ async function poll(){
+  clearTimeout(timer)
+  if((root.hidden&&sections.dashboard.hidden&&sections.accounts.hidden)||document.hidden||busy)return
+  busy=true
+  try{
+   const after=Object.fromEntries(entries(latest||{}).map(([k,v])=>[k,v.revision]))
+   const previous=latest
+   latest=await api('metrics',{after},false,true)||null
+   if(!latest&&previous)notify(t('Monitoring interrupted. Retrying…','پایش قطع شد. تلاش مجدد…'),'failure')
+   onMetrics(latest)
+   for(const id of cells.keys())update(id)
+  }finally{
+   busy=false
+   if(!latest||Object.values(latest).some(v=>!['sample','disabled','unverified'].includes(v.status)))
+    timer=setTimeout(poll,latest?150:3000)
+  }
+ }
+ document.addEventListener('visibilitychange',poll)
+ window.addEventListener('hashchange',poll)
+ setTimeout(poll,0)
+ return {details,refresh:poll,reset:()=>cells.clear(),async reconnect(id){
+  if(connecting.has(id))return
+  connecting.add(id)
+  update(id)
+  try{await access(id,false,()=>{poll();sync()})}
+  finally{connecting.delete(id);update(id)}
+ },attach(id,signal,uptime){
+  uptime.className="server-uptime"
+  cells.set(id,{signal,uptime})
+  update(id)
+ }}
+}
+
+Object.assign(messages,{
+ createdConflict:t('Creation accepted but automatic linking failed. Check the provider before retrying.','ساخت پذیرفته شد اما ثبت خودکار انجام نشد. قبل از تلاش دوباره حساب ارائه‌دهنده را بررسی کنید.'),
+ cdnRejected:t('DNS request rejected. Check the record, TTL and proxy settings.','درخواست DNS رد شد. مقدار رکورد، TTL و پروکسی را بررسی کنید.'),
+ cdnChanged:t('The record changed or confirmation expired. Reload the zone and review again.','رکورد تغییر کرده یا مهلت تأیید تمام شده است. دامنه را دوباره بارگیری و بررسی کنید.'),
+ cloudDisabled:t('Enable management in Edit account first.','ابتدا در ویرایش حساب، مدیریت را فعال کنید.'),
+ cloudProtected:t('This server hosts the panel or is linked to a tunnel. Operation blocked.','این سرور میزبان پنل یا مرتبط با تونل است. عملیات انجام نشد.'),
+ cloudChanged:t('Server information changed. Reload the server list.','اطلاعات سرور تغییر کرده است. فهرست را دوباره بگیرید.'),
+ expiredCloud:t('Confirmation expired. Review the operation again.','مهلت تأیید تمام شد. عملیات را دوباره بررسی کنید.'),
+ cloudUncertain:t('No definitive response. Check your provider before retrying.','پاسخ قطعی نرسید. پیش از تلاش مجدد وضعیت را در سایت ارائه‌دهنده بررسی کنید.'),
+ cloudRejected:t('Provider rejected the request. Check permissions, limits, location and server state.','ارائه‌دهنده درخواست را نپذیرفت. مجوزها، محدودیت‌ها، منطقه و وضعیت سرور را بررسی کنید.'),
+ badKey:t('Use an OpenSSH public key (Ed25519 or RSA).','کلید عمومی OpenSSH از نوع Ed25519 یا RSA وارد کنید.')
+})
+function cloudConsole(id,account,sshEnabled,onImported){
+ const manageIt=account.provider==='ManageIt',doprax=account.provider==='Doprax'
+ const snapshotsOnly=manageIt||doprax
+ const titles={create:t('Create server','ساخت سرور'),keys:t('SSH keys','کلیدهای SSH'),
+  addKey:t('Add public key','افزودن کلید عمومی'),deleteKey:t('Delete key','حذف کلید'),
+  delete:t('Delete server','حذف سرور'),reboot:t('Reboot','ریبوت'),shutdown:t('Shut down','خاموش کردن'),
+  powerOn:t('Power on','روشن کردن'),resize:t('Resize','تغییر پلن'),snapshot:t('Create snapshot','ساخت اسنپ‌شات'),
+  copies:snapshotsOnly?t('Snapshots','اسنپ‌شات‌ها'):t('Backups & snapshots','بکاپ و اسنپ‌شات'),enableBackup:t('Enable backups','فعال‌سازی بکاپ'),
+  disableBackup:t('Cancel backups','لغو بکاپ'),rebuild:t('Reinstall OS','نصب مجدد سیستم‌عامل')}
+ const name=t('Name','نام'),close=t('Close','بستن'),cancel=t('Cancel','انصراف')
+ const amount=value=>String(value).replace(/(\.\d*?[1-9])0+$|\.0+$/,'$1')
+ const price=p=>{
+  const rates=[p.monthly!=null&&amount(p.monthly)+t(' / month',' در ماه'),p.hourly!=null&&amount(p.hourly)+t(' / hour',' در ساعت')].filter(Boolean)
+  return p.currency&&rates.length?p.currency+' '+rates.join(' · '):t('Check price with provider','قیمت را از ارائه‌دهنده بررسی کنید')
+ }
+ let version=0,body
+ function screen(title){
+  if(!modal.open){
+   modal.classList.add('cloud-dialog')
+   modal.addEventListener('close',()=>{version++;modal.classList.remove('cloud-dialog')},{once:true})
+  }
+  version++
+  modal.replaceChildren()
+  action(modal,'×',()=>modal.close()).setAttribute('aria-label',close)
+  add(modal,'h2',account.label+' · '+title)
+  box(modal,'error').hidden=true
+  body=box(modal,'cloud-body')
+  if(!modal.open)modal.showModal()
+  modal.scrollTop=0
+ }
+ async function get(operation){
+  const current=version
+  const loading=add(body,'small',t('Loading…','در حال دریافت…'))
+  const r=await api('cloud',{id,operation})
+  loading.remove()
+  return current===version?r:null
+ }
+ function field(parent,title,initial=''){
+  const el=add(add(parent,'label',title),'input','')
+  el.value=initial
+  el.required=true
+  return el
+ }
+ function choice(parent,title,values){
+  return select(add(parent,'label',title),Object.fromEntries(values))
+ }
+ function write(parent,cmd,build){
+  if(!account.manage)return
+  const button=action(parent,titles[cmd],async()=>{
+   const operation={cmd,...build()}
+   let loading
+   if(!modal.open){
+    screen(titles[cmd])
+    loading=add(body,'small',t('Checking server…','در حال بررسی سرور…'))
+   }
+   const current=version
+   button.disabled=true
+   const r=await api('cloud',{id,operation},true)
+   loading?.remove()
+   button.disabled=false
+   if(!r?.confirm||current!==version)return
+   screen(titles[cmd])
+   const details=r.data
+   const review=box(body,'cloud-review')
+   add(review,'h3',details.target+' · '+account.provider)
+   if(details.project)add(review,'p',t('Project · ','پروژه · ')+details.project)
+   if(operation.address)add(review,'p',operation.address)
+   if(details.plan){
+    const p=details.plan
+    regionLabel(review,p.region,details.country,details.location)
+    add(review,'p',[p.name||p.id,hardware(p),price(p),operation.imageName].filter(Boolean).join(' · '))
+   }
+   if(cmd==='create')add(review,'p',operation.autoSSH?t('Save SSH credentials encrypted when available. Verify the host fingerprint in Servers.','در صورت دریافت، دسترسی SSH رمزنگاری می‌شود. اثر انگشت میزبان را در سرورها تأیید کنید.'):t('Auto-add to Servers without setting up SSH. Save the initial password when shown.','ثبت خودکار در سرورها بدون تنظیم SSH. اگر رمز اولیه نمایش داده شد، آن را همان‌جا نگه دارید.'))
+   if(cmd==='rebuild')add(review,'p',details.image+' · '+details.region+' · ID '+operation.rid)
+   if(cmd==='snapshot'&&operation.name)add(review,'p',operation.name)
+   if(operation.public)add(review,'pre',operation.public)
+   const warnings={
+    rebuild:t('This erases the existing OS and local data. Linode deletes all disks and configuration profiles. Back up first. SSH host keys may change.','سیستم‌عامل و داده‌های محلی پاک می‌شوند. در لینود تمام دیسک‌ها و پروفایل‌های تنظیمات حذف می‌شوند. ابتدا بکاپ بگیرید. کلید میزبان SSH ممکن است تغییر کند.'),
+    delete:details.inventoryId?t('Permanently deletes the server and its data. Once confirmed, its Servers entry, saved access and note links will be removed. Note text is kept.','سرور و داده‌های آن برای همیشه حذف می‌شوند. بعد از تأیید ارائه‌دهنده، رکورد سرور، دسترسی ذخیره‌شده و لینک یادداشت‌ها به این سرور هم پاک می‌شوند. متن یادداشت‌ها باقی می‌ماند.'):t('Permanently deletes the server and its data. No matching inventory entry was found.','سرور و داده‌های آن برای همیشه حذف می‌شوند. رکورد متناظر در فهرست سرورها پیدا نشد.'),
+    disableBackup:t('Cancelling backups may permanently delete saved backups.','لغو سرویس ممکن است بکاپ‌های موجود را برای همیشه حذف کند.'),
+    deleteKey:t('Removes the public key from the cloud account. Existing server access is unchanged.','کلید عمومی از حساب ابری حذف می‌شود. دسترسی سرورهای فعلی تغییر نمی‌کند.'),
+    resize:t('May interrupt service and change billing. Automatic disk expansion is off.','ممکن است سرویس قطع شود و هزینه تغییر کند. افزایش خودکار دیسک غیرفعال است.'),
+    snapshot:t('Storage may cost extra. Linode requires backups and replaces the previous manual snapshot.','ذخیره‌سازی ممکن است هزینه داشته باشد. در لینود بکاپ باید فعال باشد و اسنپ‌شات دستی قبلی جایگزین می‌شود.'),
+    create:t('Creates a billable server. Network and extra services may cost more.','سرور واقعی و هزینه‌دار ساخته می‌شود. شبکه و خدمات جانبی ممکن است هزینه جدا داشته باشند.'),
+    enableBackup:t('This turns on a paid backup service.','این عملیات سرویس بکاپ هزینه‌دار را فعال می‌کند.'),
+    shutdown:t('Traffic stops. Billing can continue while powered off.','ارتباط قطع می‌شود. هزینه ممکن است در حالت خاموش هم ادامه داشته باشد.'),
+    reboot:t('Connections will be interrupted.','اتصال‌ها موقتاً قطع می‌شوند.')}
+   if(warnings[cmd])add(body,'p',warnings[cmd]).className='warn'
+   const typed=['delete','deleteKey','disableBackup','rebuild'].includes(cmd)?field(body,t('Type the exact name to confirm','نام دقیق را برای تأیید بنویسید')):null
+   const tools=box(body,'tools confirm-actions')
+   const submit=action(tools,t('Confirm','تأیید')+' · '+titles[cmd],async()=>{
+    const page=version
+    submit.disabled=true
+    const response=await api('cloud',{id,operation,confirm:r.confirm,typed:typed?.value})
+    if(page!==version||!response)return
+    screen(titles[cmd])
+    if(cmd==='delete'&&details.inventoryId){
+     add(body,'p',response.tracking?t('Deletion requested. The entry will disappear from Servers when the provider confirms.','درخواست حذف ارسال شد. بعد از تأیید ارائه‌دهنده، رکورد از سرورها حذف می‌شود.'):t('Deletion requested. Inventory changed, so the local entry was kept.','درخواست حذف ارسال شد. به دلیل تغییر فهرست، رکورد محلی حفظ شد.'))
+     action(body,t('View in Servers','مشاهده در سرورها'),()=>{location.hash='servers';location.reload()}).className='primary'
+     modal.addEventListener('close',()=>location.reload(),{once:true})
+     return
+    }
+    if(cmd==='create'||cmd==='rebuild'){
+     if(cmd==='rebuild'){
+      add(body,'p',t('Reinstall request accepted. Check progress with the provider. Verify the new host fingerprint before reconnecting.','درخواست نصب مجدد پذیرفته شد. وضعیت را در حساب ارائه‌دهنده بررسی کنید. قبل از اتصال، اثر انگشت جدید میزبان را تأیید کنید.')).className='good'
+     }else add(body,'p',response.linkFailed?messages.createdConflict:response.sshPending?t('SSH will connect after the public IP is assigned. Verify the host fingerprint.','پس از دریافت IP، اتصال SSH شروع می‌شود. اثر انگشت میزبان را بررسی کنید.'):t('Added to Servers. The public IP will update automatically. Enter your username and password later in Servers → More → Edit.','در سرورها ثبت شد. IP عمومی خودکار به‌روز می‌شود. نام کاربری و رمز را بعداً در سرورها ← سه‌نقطه ← ویرایش وارد کنید.')).className=response.linkFailed?'warn':'good'
+     if(response.sshPending&&response.serverId)queueSSH([response.serverId])
+     if(response.initialPassword){
+      if(response.initialUsername)add(body,'p',t('Username · ','نام کاربری · ')+response.initialUsername)
+      add(body,'p',response.sshPending?t('Initial password saved encrypted. SSH will be available after IP assignment.','رمز اولیه به‌صورت رمزنگاری‌شده ذخیره شد. پس از تخصیص IP در دسترس خواهد بود.'):manageIt?t('Save the initial password now. The panel does not store it.','رمز اولیه را اکنون نگه دارید. پنل آن را ذخیره نمی‌کند.'):t('Initial root password. Save it now. The panel does not store it.','رمز اولیه root را اکنون نگه دارید. پنل آن را ذخیره نمی‌کند.'))
+      const password=add(body,'input','')
+      password.type='password'
+      password.dir='ltr'
+      password.readOnly=true
+      password.autocomplete='off'
+      password.setAttribute('aria-label',t('Initial root password','رمز اولیه root'))
+      password.value=response.initialPassword
+      const show=t('Show password','نمایش رمز')
+      const toggle=action(body,show,()=>{
+       const hidden=password.type==='password'
+       password.type=hidden?'text':'password'
+       toggle.textContent=hidden?t('Hide password','پنهان کردن رمز'):show
+      })
+      modal.addEventListener('close',()=>password.value='',{once:true})
+     }else if(!response.sshPending){
+      add(body,'p',t('Check your provider account or email for the initial password. Use the provider console to reset it if needed.','رمز اولیه را از حساب ارائه‌دهنده یا ایمیل دریافت کنید. در صورت نیاز از کنسول ارائه‌دهنده برای بازنشانی رمز استفاده کنید.'))
+     }
+     action(body,t('View in Servers','مشاهده در سرورها'),()=>{location.hash='servers';location.reload()}).className='primary'
+     modal.addEventListener('close',()=>location.reload(),{once:true})
+     return
+    }
+    add(body,'p',t('Request accepted. Refresh the provider list to verify completion.','درخواست پذیرفته شد. برای بررسی نتیجه فهرست ارائه‌دهنده را دوباره دریافت کنید.')+' '+(response.reference||'')).className='good'
+   })
+   submit.className=typed?'remove-entry':'primary'
+   if(typed){
+    submit.disabled=true
+    typed.oninput=()=>submit.disabled=typed.value!==details.target
+   }
+   tools.prepend(action(tools,cancel,()=>modal.close()))
+  })
+  if(['delete','deleteKey','rebuild'].includes(cmd))button.className='danger'
+  return button
+ }
+ async function importServers(selectedId){
+  screen(t('Import to Servers','ورود به فهرست سرورها'))
+  const current=version
+  const loading=add(body,'small',t('Loading…','در حال دریافت…'))
+  const preview=await api('import',{id},true)
+  loading.remove()
+  if(!preview||version!==current||!modal.open)return
+  if(selectedId&&!Object.hasOwn(preview.data,selectedId)){
+   add(body,'aside',messages.cloudChanged)
+   return
+  }
+  importSelection(body,id,account,preview,sshEnabled,onImported,()=>modal.close(),selectedId)
+ }
+ function machineMenu(menu,v){
+  const server={rid:String(v.id),address:v.address,serverName:v.name}
+  const off=['off','offline','stopped','powered_off','shutdown','poweredoff','powered-off'].includes(String(v.status).toLowerCase())
+  if(account.manage){
+   write(menu,off?'powerOn':'reboot',()=>server)
+   if(!off)write(menu,'shutdown',()=>server)
+  }
+  action(menu,titles.copies,()=>copies(server))
+  if(account.manage&&!doprax){
+   action(menu,titles.resize,()=>plans(server,v.cloudRegion||v.region))
+   action(menu,titles.rebuild,()=>reinstall(server,v))
+  }
+  action(menu,t('Bulk import','ورود گروهی'),()=>importServers(server.rid))
+  if(account.manage)write(menu,'delete',()=>server)
+ }
+ async function reinstall(server,machine){
+  screen(titles.rebuild+' · '+server.serverName)
+  const catalog=await get({cmd:'catalog'})
+  if(!catalog)return
+  const regionId=machine.cloudRegion||machine.region
+  regionLabel(body,regionId,machine.country)
+  const images=catalog.images.filter(i=>(!i.arch||i.arch===machine.arch)&&(!i.regions||i.regions.includes(regionId)))
+  if(!images.length){add(body,'aside',t('No compatible images found.','سیستم‌عامل سازگار پیدا نشد.'));return}
+  const image=choice(body,t('Operating system','سیستم‌عامل'),images.map(i=>[i.id,i.name]))
+  image.add(new Option(t('Select an image','سیستم‌عامل را انتخاب کنید'),''),0)
+  image.value=''
+  const submit=write(body,'rebuild',()=>({...server,image:image.value}))
+  submit.disabled=true
+  image.onchange=()=>submit.disabled=!image.value
+ }
+ async function keysPage(){
+  screen(titles.keys)
+  const list=await get({cmd:'keys'})
+  if(!list)return
+  table(body,[name,t('Public key','کلید عمومی'),''],list.map(k=>[k.name,k.public.slice(0,24)+'…'+k.public.slice(-12),cell=>write(cell,'deleteKey',()=>({rid:k.id,name:k.name,public:k.public}))]))
+  if(account.manage){
+   const label=field(body,name)
+   const pub=field(body,t('OpenSSH public key only','فقط کلید عمومی OpenSSH'))
+   pub.dir='ltr'
+   const saveKey=write(body,'addKey',()=>({name:label.value.trim(),public:pub.value.trim()}))
+   const validate=()=>saveKey.disabled=!label.value.trim()||!/^ssh-(ed25519|rsa) [A-Za-z0-9+/]+=*( .*)?$/.test(pub.value.trim())
+   label.oninput=pub.oninput=validate
+   validate()
+  }
+ }
+ async function copies(server){
+  screen(titles.copies+' · '+server.serverName)
+  const list=await get({cmd:'copies',rid:server.rid})
+  if(list)table(body,[name,t('Type','نوع'),t('Created','تاریخ ساخت')],list.map(r=>[r.name,r.kind,r.created]))
+  if(!account.manage)return
+  const label=manageIt?null:field(body,t('Snapshot name','نام اسنپ‌شات'))
+  const tools=box(body,'tools')
+  const save=write(tools,'snapshot',()=>({...server,name:label?.value.trim()}))
+  if(doprax){
+   save.disabled=true
+   label.maxLength=128
+   label.oninput=()=>save.disabled=!label.value.trim()
+  }
+  if(snapshotsOnly)return
+  write(tools,'enableBackup',()=>server)
+  write(tools,'disableBackup',()=>server)
+ }
+ async function plans(server,fixed){
+  screen(server?titles.resize+' · '+server.serverName:titles.create)
+  if(!account.manage)add(body,'aside',messages.cloudDisabled)
+  const catalog=await get({cmd:'catalog'})
+  if(!catalog)return
+  if(doprax)add(body,'small',t('ProVM plans only','فقط پلن‌های ProVM'))
+  const countries=catalog.countries||{}
+  const ids=keys(catalog.regions)
+  if(!ids.length){add(body,'aside',empty);return}
+  add(body,'small',region)
+  const picker=add(body,server?'div':'details','')
+  picker.className='region-picker'
+  const selected=server?picker:add(picker,'summary','')
+  if(!server){
+   const list=box(picker,'region-list')
+   for(const id of ids){
+    const option=action(list,'',()=>showRegion(id))
+    regionLabel(option,id,countries[id],catalog.regions[id])
+   }
+  }
+  add(body,'aside',t('Provider base prices. Availability and final charges are determined by the provider.','قیمت پایه از ارائه‌دهنده دریافت می‌شود. موجودی و مبلغ نهایی را ارائه‌دهنده تعیین می‌کند.'))
+  const results=box(body,'cloud-plans')
+  function showRegion(id){
+   if(!server&&picker.open){picker.open=false;selected.focus()}
+   selected.replaceChildren()
+   regionLabel(selected,id,countries[id],catalog.regions[id])
+   results.replaceChildren()
+   const rows=catalog.plans.filter(p=>p.region===id).sort((a,b)=>a.monthly-b.monthly)
+   table(results,[t('Plan','پلن'),t('Resources','منابع'),t('Price','قیمت'),''],rows.map(p=>[p.name||p.id,hardware(p),price(p),cell=>{
+    if(!account.manage)return
+    if(server)write(cell,'resize',()=>({...server,plan:p.id,region:p.region}))
+    else action(cell,titles.create,()=>create(p,catalog.images,countries[id],catalog.projects,catalog.regions[id]))
+   }]))
+  }
+  const first=ids.find(id=>catalog.plans.some(p=>p.region===id))
+  showRegion(server?fixed:first||ids[0])
+ }
+ function create(plan,images,code,projects,locationName){
+  screen(titles.create)
+  regionLabel(body,plan.region,code,locationName)
+  const parent=body
+  if(manageIt&&!keys(projects).length){add(parent,'aside',t('Create a project in ManageIt first.','ابتدا در ManageIt یک پروژه بسازید.'));return}
+  const project=manageIt?choice(parent,t('Project','پروژه'),entries(projects)):null
+  add(parent,'p',[plan.name||plan.id,hardware(plan),price(plan)].join(' · '))
+  const label=field(parent,manageIt?t('Server name · 6–63 letters, digits or hyphens','نام سرور · ۶ تا ۶۳ حرف انگلیسی، عدد یا خط تیره'):t('Server name · 3–63 letters, digits or hyphens','نام سرور · ۳ تا ۶۳ حرف انگلیسی، عدد یا خط تیره'))
+  const valid=images.filter(i=>(!i.arch||i.arch===plan.arch)&&(!i.regions||i.regions.includes(plan.region)))
+  if(!valid.length){add(parent,'aside',empty);return}
+  const image=choice(parent,t('Operating system','سیستم‌عامل'),valid.map(i=>[i.id,i.name]))
+  add(parent,'small',t('Password login · no SSH keys will be added.','ورود با رمز عبور · کلید SSH اضافه نمی‌شود.'))
+  let auto=null
+  if(sshEnabled&&manageIt)auto=manageSSHChoice(parent)
+  else if(sshEnabled&&['Hetzner','Linode'].includes(account.provider)){
+   const line=add(parent,'label','')
+   auto=add(line,'input','')
+   auto.type='checkbox'
+   auto.checked=true
+   add(line,'span',t('Save the initial root password encrypted in Servers','ذخیرهٔ رمز اولیه root به‌صورت رمزنگاری‌شده در سرورها'))
+  }
+  const button=write(parent,'create',()=>({autoSSH:auto?.checked,name:label.value.trim(),project:project?.value,region:plan.region,plan:plan.id,image:image.value,
+      imageName:image.selectedOptions[0].text}))
+  label.oninput=()=>button.disabled=(manageIt&&label.value.trim().length<6)||!/^[A-Za-z0-9][A-Za-z0-9-]{1,61}[A-Za-z0-9]$/.test(label.value.trim())
+  label.oninput()
+ }
+ return {plans,keysPage,machineMenu}
+}

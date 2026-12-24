@@ -1,0 +1,7 @@
+services:
+  web:
+    network_mode: service:app
+  app:
+    volumes:
+      - tls:/test-cert:ro
+      - ./personal:/config:ro

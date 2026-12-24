@@ -1,0 +1,144 @@
+"""Read-only topology snapshots. Never reserve or update a tunnel record."""
+import ipaddress
+import json
+import re
+import shlex
+import time
+
+import inventory
+import monitoring
+
+# One ephemeral SSH channel per host, shared by viewers. No files are installed.
+WATCH = r'''
+import concurrent.futures, re, json, pathlib, socket, subprocess, sys, time
+
+def inspect(job):
+    key, family, peer, port, probe = job
+    unit = 'lightnet-'+family+'@'+key+'.service'
+    try:
+        state = subprocess.check_output(
+            ['systemctl','show','--property=ActiveState','--value',unit],
+            timeout=2,stderr=subprocess.DEVNULL).strip()
+        if state in (b'inactive', b'failed', b'deactivating'):
+            return 'down'
+        if state == b'activating':
+            return 'connecting'
+        if state != b'active':
+            return 'unknown'
+        cfg = json.loads((pathlib.Path('/etc/lightnet-links')/key/'config.json').read_text())
+        if cfg.get('Peer') != peer:
+            return 'unknown'
+        if family in ('native','tun'):
+            dev = 'ln'+(key[:12] if family=='native' else str(port))
+            if not (pathlib.Path('/sys/class/net')/dev).exists():
+                return 'down'
+            if probe:
+                if cfg.get('Other')!=probe:
+                    return 'unknown'
+                result = subprocess.run(['ping','-n','-I',dev,'-c','1','-W','1',probe],
+                     stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=2)
+                match=re.search(rb'time=([0-9.]+)\s*ms',result.stdout)
+                if result.returncode==0 and match:
+                    return ['up','ICMP',float(match[1])]
+                return {0:'up',1:'down'}.get(result.returncode,'unknown')
+        elif probe=='session':
+            # Reverse connections maintain a persistent client connection.
+            remote = socket.inet_aton(peer)[::-1].hex().upper()+':%04X'%port
+            with open('/proc/net/tcp') as f:
+                if not any(r.split()[2:4]==[remote,'01'] for r in f):
+                    return 'down'
+            try:
+                stats=subprocess.check_output(['ss','-tinH','dst',peer+':'+str(port)],
+                                              timeout=1,stderr=subprocess.DEVNULL)
+                match=re.search(rb'\brtt:([0-9.]+)/',stats)
+                if match:
+                    return ['up','RTT',float(match[1])]
+            except (OSError,subprocess.SubprocessError,ValueError):
+                pass
+        elif probe=='tcp':
+            # Direct TCP connects on demand, so an idle socket table is normal.
+            if cfg.get('Address')!=peer+':'+str(port) or not cfg.get('Source'):
+                return 'unknown'
+            try:
+                started=time.monotonic()
+                with socket.create_connection((peer,port),timeout=1.5):
+                    return ['up','TCP',(time.monotonic()-started)*1000]
+            except OSError:
+                return 'down'
+        return 'up'
+    except Exception:
+        return 'unknown'
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+    for line in sys.stdin:
+        jobs=json.loads(line)
+        result=dict(zip((j[0] for j in jobs),pool.map(inspect,jobs)))
+        print(json.dumps(result),flush=True)
+        time.sleep(2)
+'''
+COMMAND = 'python3 -u -c '+shlex.quote(WATCH)
+
+
+def frame(channel,stream,jobs):
+    channel.sendall((json.dumps(jobs)+'\n').encode())
+    data=json.loads(stream.readline(65536))
+    return dict(status='online',links=data)
+
+
+def snapshot(directory,state,tokens,enabled,after):
+    servers=state['servers']
+    jobs={}
+    result={}
+    pairs={}
+    for key,v in state['tunnels'].items():
+        if not inventory.managed(v):
+            continue
+        row=result[key]=dict(status=v.get('status','unknown'),checked=v.get('checked'),error=v.get('error',''))
+        if row['status'] in ('stopped','changing'):
+            continue
+        row.update(status='unknown',checked=None,error='')
+        if not enabled or not re.fullmatch('[a-f0-9]{24}',key):
+            continue
+        try:
+            cfg=inventory.profile(v,servers)
+            ids=[cfg['source'],cfg['destination']]
+            ips=[ipaddress.IPv4Address(servers[i]['address']) for i in ids]
+            if not inventory.managed(cfg) or any(not ip.is_global or ip.is_multicast for ip in ips):
+                continue
+            if any(not servers[i].get('sshChecked') or servers[i].get('sample') or
+                   'ssh:'+i not in tokens or (i in ('1','2') and 'lab' in state['accounts']) for i in ids):
+                continue
+            mode=cfg['transport']
+            family='backpack' if cfg['kind']=='Backpack' else 'link'
+            if mode=='tun':
+                family='native' if cfg.get('ipxProfile') in ('gre','ipip') else 'tun'
+                probes=[cfg['tunRemote'],None]
+            elif mode=='quic':
+                probes=[None,None]
+            elif inventory.direction(cfg)=='reverse':
+                probes=[None,'session']
+            else:
+                probes=['tcp',None]
+            pairs[key]=ids
+            for i,sid in enumerate(ids):
+                jobs.setdefault(sid,[]).append([key,family,str(ips[1-i]),cfg['port'],probes[i]])
+        except (ValueError,KeyError,TypeError,inventory.adapters.Failure):
+            continue
+    hosts=monitoring.snapshot(directory,state,tokens,enabled,after,jobs=jobs)
+    for key,ids in pairs.items():
+        sides=[hosts.get(sid,{}) for sid in ids]
+        states=[item.get('links',{}).get(key) if time.time()-item.get('checked',0)<10 else None
+                for item in sides]
+        sample=next((x for x in states if isinstance(x,list) and len(x)==3 and x[0]=='up'
+                     and x[1] in ('ICMP','RTT','TCP') and type(x[2]) in (int,float) and 0<=x[2]<60000),None)
+        states=[x[0] if isinstance(x,list) and x else x for x in states]
+        if 'down' in states:
+            status='partial'
+        elif 'connecting' in states or any(item.get('status')=='pending' for item in sides):
+            status='connecting'
+        else:
+            status='running' if states==['up','up'] else 'unknown'
+        if status=='running' and sample:
+            result[key].update(ping=round(sample[2],2),measurement=sample[1])
+        result[key].update(status=status,checked=min((v.get('checked',0) for v in sides),default=0))
+    return dict(links=result,after={sid:v.get('revision') for sid,v in hosts.items()})

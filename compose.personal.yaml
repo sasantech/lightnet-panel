@@ -1,0 +1,52 @@
+name: lightnet-personal
+services:
+  app:
+    build: {context: ., target: personal}
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ["/tmp:uid=10001,mode=0700"]
+    volumes: [db:/data, ipc:/ipc]
+    command: ["gunicorn","--no-control-socket","--bind=unix:/ipc/web.sock","--umask=0077","--worker-class=gthread","--threads=6","--timeout=90","--limit-request-line=4094","personal_app:app"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket;s=socket.socket(socket.AF_UNIX);s.connect('/ipc/web.sock');s.sendall(b'GET / HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n');assert b' 200 ' in s.recv(64)"]
+      interval: 15s
+      start_period: 8s
+      timeout: 4s
+  web:
+    image: nginx@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    profiles: [https]
+    network_mode: none
+    restart: unless-stopped
+    depends_on:
+      app: {condition: service_healthy}
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:uid=10001,mode=0700"]
+    volumes:
+      - ipc:/ipc:ro
+      - tls:/tls:ro
+      - ./personal:/config:ro
+    environment:
+      ADDRESS: 127.0.0.1
+    entrypoint: ["/bin/sh","/config/web.sh"]
+  issuer:
+    profiles: [issue]
+    image: certbot/certbot@sha256:dcbbd3a80e18b7f36b2c901ccacf48902a6403feab191f8cc9807a106bd0b52c
+    network_mode: none
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - acme:/etc/letsencrypt
+      - tls:/tls
+      - ./personal:/config:ro
+    entrypoint: ["/bin/sh","/config/issue.sh"]
+volumes:
+  db:
+  ipc:
+  tls:
+  acme:
