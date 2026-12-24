@@ -28,7 +28,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/sasantech/lightnet-panel/mai
 
 **قبل از اجرا** — این دستور کد شاخهٔ اصلی را با دسترسی مدیر اجرا می‌کند. ابتدا [نصب‌کننده](setup)، [پیش‌نیازها](prerequisites.sh) و [راه‌اندازی پنل](install.sh) را بررسی کنید.
 
-اگر curl نصب نیست، ابتدا `apt-get update && apt-get install -y ca-certificates curl` را اجرا کنید. نصب‌کننده Git، پایتون، iproute2 و در صورت نیاز Docker و Compose را نصب می‌کند. در صورت تداخل بسته‌ها، نصب متوقف می‌شود.
+اگر curl نصب نیست، ابتدا `apt-get update && apt-get install -y ca-certificates curl` را اجرا کنید. نصب‌کننده Git، پایتون، iproute2 و در صورت نیاز Docker و Compose را نصب می‌کند. در نصب تازهٔ اوبونتو، اگر بسته‌های docker.io و docker-compose-v2 و docker-buildx موجود باشند، نصب از مخازن خود اوبونتو انجام می‌شود. در صورت تداخل بسته‌ها، نصب متوقف می‌شود.
 
 ### مدیریت نصب قبلی
 

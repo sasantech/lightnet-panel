@@ -7,9 +7,17 @@ case "$ID" in ubuntu|debian) ;; *) echo 'Requires Ubuntu or Debian'; exit 1;; es
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-remove ca-certificates curl python3 iproute2
+available() {
+    LC_ALL=C apt-cache policy "$1" | grep -Eq 'Candidate: [0-9]'
+}
 if ! docker compose version >/dev/null 2>&1; then
-    if dpkg-query -W -f='${Status}' docker.io 2>/dev/null | grep -q 'install ok installed'; then
-        if apt-cache show docker-compose-v2 >/dev/null 2>&1; then
+    # A fresh Ubuntu host can use the distro's signed packages directly.
+    if [ "$ID" = ubuntu ] && ! command -v docker >/dev/null 2>&1 &&
+       available docker.io && available docker-compose-v2 && available docker-buildx; then
+        echo 'Installing Docker, Compose and Buildx from Ubuntu repositories'
+        apt-get install -y --no-remove docker.io docker-compose-v2 docker-buildx
+    elif dpkg-query -W -f='${Status}' docker.io 2>/dev/null | grep -q 'install ok installed'; then
+        if available docker-compose-v2; then
             apt-get install -y --no-remove docker-compose-v2
         elif apt-cache show docker-compose 2>/dev/null | grep -q '^Version: 2\.'; then
             apt-get install -y --no-remove docker-compose
@@ -18,7 +26,7 @@ if ! docker compose version >/dev/null 2>&1; then
             exit 1
         fi
     else
-        if ! apt-cache show docker-compose-plugin >/dev/null 2>&1; then
+        if ! available docker-compose-plugin; then
             base="https://download.docker.com/linux/$ID"
             key=/etc/apt/keyrings/lightnet-docker.asc
             source=/etc/apt/sources.list.d/lightnet-docker.list
