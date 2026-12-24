@@ -210,6 +210,8 @@ function updatePage(root){
  }
  const current=version(t('Installed version','نسخهٔ فعلی'))
  const latest=version(t('Latest on GitHub','آخرین نسخهٔ گیت‌هاب'))
+ const checked=add(card,'small','')
+ checked.className='release-checked'
  const status=add(card,'p','')
  status.setAttribute('role','status')
  const summary=box(nav,'release-summary')
@@ -269,6 +271,8 @@ function updatePage(root){
   current.textContent=info.current||'—'
   installed.textContent=info.current?'v'+info.current:''
   latest.textContent=info.latest||'—'
+  checked.hidden=!info.checked
+  checked.textContent=t('Last successful check','آخرین بررسی موفق')+' · '+date(info.checked)
   const busy=['updating','checking'].includes(info.status)
   const known=['ready','done'].includes(info.status)&&!!info.latest
   const newer=known&&info.latest.localeCompare(info.current,'en',{numeric:true})>0

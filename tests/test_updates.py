@@ -38,7 +38,7 @@ class TestUpdate(unittest.TestCase):
             def exchange(command):
                 calls.append(command)
                 if command=='check':
-                    status.update(status='ready',latest=VERSION,commit='a'*40)
+                    status.update(status='ready',latest=VERSION,checked=1700000000,commit='a'*40)
                 if command.startswith('apply '):
                     return dict(status,status='updating')
                 return status
@@ -59,6 +59,7 @@ class TestUpdate(unittest.TestCase):
                 page.wait_for_selector('nav a.has-update')
                 test_panel.navigate(page,"nav a[href='#update']")
                 page.wait_for_selector('.update-versions bdi:text("9.0.0")')
+                self.assertIn('Last successful check',page.inner_text('.release-checked'))
                 self.assertIn('<strong>Changes</strong>',page.inner_text('.release-notes'))
                 self.assertIn(VERSION,page.inner_text('.update-versions'))
                 page.locator('.update-card .primary').click()
