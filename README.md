@@ -30,7 +30,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/sasantech/lightnet-panel/mai
 
 اگر curl نصب نیست، ابتدا `apt-get update && apt-get install -y ca-certificates curl` را اجرا کنید. نصب‌کننده Git، پایتون، iproute2 و در صورت نیاز Docker و Compose را نصب می‌کند. در صورت تداخل بسته‌ها، نصب متوقف می‌شود.
 
-اگر پوشهٔ /srv/lightnet-panel از قبل وجود داشته باشد دستور متوقف می‌شود. اگر دانلود کامل شده ولی نصب پیش‌نیازها ناموفق بود، پس از رفع خطا ادامه دهید.
+مسیر پیش‌فرض `/srv/lightnet-panel` است. اگر این پوشه خالی نباشد، فایل‌های آن حفظ می‌شوند و نصب تازه در `/srv/lightnet-panel-new` انجام می‌شود. اگر فایل `.env` یا دیتابیس نصب قبلی پیدا شود، نصب متوقف می‌شود. در دستورات بعدی مسیر چاپ‌شده توسط نصب‌کننده را استفاده کنید. اگر دانلود کامل شده ولی نصب پیش‌نیازها ناموفق بود، پس از رفع خطا ادامه دهید.
 
 ```bash
 cd /srv/lightnet-panel && sh prerequisites.sh && sh install.sh
