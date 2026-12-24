@@ -6,7 +6,7 @@ project=lightnet-private
 target=/srv/lightnet-panel
 backup_root=/var/backups/lightnet-panel
 fail() { echo "$*" >&2; exit 1; }
-dc() { docker compose -p "$project" -f compose.personal.yaml -f personal/public.yaml --profile https --profile issue "$@"; }
+dc() { sh personal/compose.sh "$@"; }
 
 # Only manage the public installer's checkout and explicitly named Compose project.
 check_checkout() {

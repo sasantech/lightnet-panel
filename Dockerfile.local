@@ -1,0 +1,14 @@
+FROM lightnet-local/runtime:1 AS base
+FROM base AS panel
+COPY *.py .
+COPY templates templates
+COPY static static
+USER 10001
+CMD ["gunicorn","--bind=0.0.0.0:8000","--timeout=120","app:app"]
+FROM panel AS personal
+COPY benchmark/service/lightnet-link /app/lightnet-link
+COPY benchmark/service/control.py benchmark/service/native.py benchmark/service/*.service /app/benchmark/service/
+USER root
+RUN mkdir /ipc && chown 10001 /ipc
+USER 10001
+FROM panel AS default

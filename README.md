@@ -30,6 +30,16 @@ bash <(curl -fsSL https://raw.githubusercontent.com/sasantech/lightnet-panel/mai
 
 اگر curl نصب نیست، ابتدا `apt-get update && apt-get install -y ca-certificates curl` را اجرا کنید. نصب‌کننده Git، پایتون، iproute2 و در صورت نیاز Docker و Compose را نصب می‌کند. در نصب تازهٔ اوبونتو، اگر بسته‌های docker.io و docker-compose-v2 و docker-buildx موجود باشند، نصب از مخازن خود اوبونتو انجام می‌شود. در صورت تداخل بسته‌ها، نصب متوقف می‌شود.
 
+### خطای 403 در Docker Hub
+
+اگر دریافت تصویر Python هنگام نصب اولیه شکست بخورد، نصب‌کننده [بستهٔ Linux amd64](https://github.com/sasantech/lightnet-panel/releases/tag/runtime-v1) را از GitHub Releases دریافت و SHA-256 آن را بررسی می‌کند. این بسته حدود ۱۷۶ مگابایت است و شامل محیط Python، وابستگی‌ها، Nginx و Certbot است. برای ادامهٔ نصب اولیه از پوشهٔ قبلی و استفادهٔ مستقیم از این روش اجرا کنید.
+
+```bash
+cd /srv/lightnet-panel && git pull --ff-only https://github.com/sasantech/lightnet-panel.git main && LIGHTNET_LOCAL=1 sh install.sh
+```
+
+این حالت به Docker با سازندهٔ پیش‌فرض محلی و دسترسی به GitHub Releases نیاز دارد. فایل `.local-runtime` انتخاب این روش را برای اجراهای بعدی نگه می‌دارد. اگر تصاویر محلی پاک شدند، `sh personal/runtime.sh` را دوباره اجرا کنید.
+
 ### مدیریت نصب قبلی
 
 همان دستور بالا را دوباره اجرا کنید. نصب‌کننده ابتدا مسیر اصلی `/srv/lightnet-panel` و مسیر قدیمی `/srv/lightnet-panel-new` را بررسی می‌کند. پوشهٔ دوم جدیدی نمی‌سازد. اگر فقط کد را قبلاً دانلود کرده‌اید، گزینهٔ ۱ نصب اولیه را در همان مسیر ادامه می‌دهد.
