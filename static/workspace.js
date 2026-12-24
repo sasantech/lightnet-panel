@@ -1681,12 +1681,12 @@ function providersPage(s,onImported,signal){
         notify(messages.cloudChanged,'failure')
         return
        }
-       if(a.provider==='ManageIt'&&s.sshEnabled){
-        if(!root.hidden&&!modal.open)showSelection(id,a,data,s.sshEnabled,onImported,rid)
-        return
-       }
        const result=await api('import',{id,selected:[rid],confirm:data.confirm})
        if(result){
+        if(result.sshSaved?.length){
+         onImported(result)
+         return
+        }
         notify(t('Server imported. Add SSH credentials in Edit to start monitoring.','سرور وارد شد. برای شروع پایش، دسترسی SSH را در ویرایش وارد کنید.'),'info')
         importedByAccount.get(id).add(rid)
         if(!signal.aborted)draw()
@@ -1846,13 +1846,14 @@ function importSelection(parent,id,a,preview,sshEnabled,onImported,cancel,select
   const input=add(cell,'input','')
   input.type='checkbox';input.value=rid;input.checked=rid===selectedId;input.setAttribute('aria-label',v.name)
  },cell=>{add(cell,'strong',serverName(v));if(v.project)add(cell,'small',v.project);add(cell,'small',hardware(v))},cell=>addressWithCopy(cell,v.address),cell=>regionLabel(cell,v.region,v.country)]))
- const auto=sshEnabled&&a.provider==='ManageIt'&&!a.fixture?manageSSHChoice(parent):null
+ if(sshEnabled&&['ManageIt','Doprax'].includes(a.provider)&&!a.fixture)
+  add(parent,'small',t('Available SSH credentials are saved encrypted. Existing passwords are kept.','اطلاعات SSH دریافتی به‌صورت رمزنگاری‌شده ذخیره می‌شود. رمزهای قبلی حفظ می‌شوند.'))
  const apply=action(parent,t('Import selected','ورود موارد انتخاب‌شده'),async()=>{
   const selected=Array.from(parent.querySelectorAll('table input:checked'),el=>el.value)
   apply.disabled=true
   const inputs=parent.querySelectorAll('input')
   for(const input of inputs)input.disabled=true
-  const result=await api('import',{id,selected,autoSSH:auto?.checked,confirm:preview.confirm})
+  const result=await api('import',{id,selected,confirm:preview.confirm})
   if(!apply.isConnected||!modal.open)return
   for(const input of inputs)input.disabled=false
   if(result){
@@ -1916,7 +1917,8 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   const code=v=>v.sshCountry||v.country||''
   const country=k=>/^[A-Z]{2}$/.test(k)?countryNames.of(k):t('Unknown country','کشور نامشخص')
   const groups=new Map()
-  for(const [id,v] of entries(s.servers)){
+  for(const option of el.options){
+   const id=option.value,v=s.servers[id]
    const k=code(v)
    if(!groups.has(k))groups.set(k,[])
    groups.get(k).push(id)
@@ -1948,6 +1950,15 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   render(summary,el.value)
  }
  const endpoints=Object.fromEntries(entries(s.servers).map(([id,v])=>[id,serverName(v)+' · '+v.address]))
+ function tunnelEnds(v={}){
+  const country=id=>(s.servers[id].sshCountry||s.servers[id].country||'').toUpperCase()
+  const iran=keys(endpoints).filter(id=>country(id)==='IR')
+  const abroad=keys(endpoints).filter(id=>country(id)!=='IR'&&/^[A-Z]{2}$/.test(country(id)))
+  // Keep old profiles editable and allow local pairs if a region is absent.
+  if(!iran.length||!abroad.length)return [endpoints,endpoints]
+  const subset=(ids,current)=>Object.fromEntries([...new Set([...ids,current])].filter(id=>Object.hasOwn(endpoints,id)).map(id=>[id,endpoints[id]]))
+  return [subset(iran,v.source),subset(abroad,v.destination)]
+ }
  const source=t('Source','مبدأ'),destination=t('Destination','مقصد'),kind=t('Type','نوع')
  const forwarding=v=>v.portForward||(v.forward&&v.target&&v.forward!==v.target?v.forward+'='+v.target:String(v.forward||8080))
  const port=t('Tunnel port','پورت تونل'),forward=t('Port Forward','Port Forward · انتقال پورت'),lastError=t('Last error','آخرین خطا')
@@ -1958,8 +1969,9 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   const initial=legacy?'':(v.transport||'tcp')
   const choices={...catalog[family].modes}
   if(legacy)choices['']=t('Select a replacement','انتقال جدید انتخاب کنید')
+  const [sources,destinations]=tunnelEnds(v)
   const f=form('tunnel',id?t('Edit tunnel','ویرایش تونل'):pages.tunnels,{
-   source:[source,v.source,endpoints],destination:[destination,v.destination||keys(endpoints)[1],endpoints],
+   source:[source,v.source,sources],destination:[destination,v.destination||keys(destinations)[sources===destinations?1:0],destinations],
    kind:[kind,family,families],
    transport:[transport,initial,choices],
    tunLocal:[t('Source TUN IPv4','آدرس داخلی TUN مبدأ'),v.tunLocal||'10.77.1.1'],
@@ -2017,9 +2029,10 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   if(count(endpoints)<2){notify(messages.endpoints,'failure');return}
   modal.replaceChildren()
   add(modal,'h2',t('Test tunnels','تست تونل‌ها'))
-  const from=select(add(modal,'label',source),endpoints)
-  const to=select(add(modal,'label',destination),endpoints)
-  to.selectedIndex=1
+  const [sources,destinations]=tunnelEnds()
+  const from=select(add(modal,'label',source),sources)
+  const to=select(add(modal,'label',destination),destinations)
+  if(sources===destinations)to.selectedIndex=1
   endpointPicker(from,source)
   endpointPicker(to,destination)
   let directionChoice='direct'

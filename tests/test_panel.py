@@ -474,7 +474,9 @@ class TestPanel(unittest.TestCase):
             page.select_option("[name=transport]","wsmux")
             self.assertTrue(page.is_visible("[name=portForward]"))
             choices=page.locator("[name=source] option").all_text_contents()
-            self.assertEqual(len(choices),2)
+            self.assertEqual(len(choices),1)
+            self.assertIn("Edge",choices[0])
+            self.assertIn("sample-",page.inner_text("[name=destination] option"))
             for index,name in enumerate(("Edge","sample-")):
                 picker=page.locator(".endpoint-picker").nth(index)
                 picker.locator("summary").click()
@@ -511,6 +513,8 @@ class TestPanel(unittest.TestCase):
             self.assertTrue(all("backhaul ·" in label for label in independent.locator("..").all_text_contents()))
             self.assertEqual(page.locator("#modal select").count(),2)
             self.assertEqual(page.locator(".endpoint-picker").count(),2)
+            self.assertEqual(page.locator(".endpoint-menu button").count(),2)
+            self.assertIn("Edge",page.locator(".endpoint-picker summary").first.inner_text())
             self.assertGreater(page.locator(".endpoint-menu button img").count(),0)
             self.assertTrue(page.is_checked("[name=direction][value=direct]"))
             self.assertTrue(page.is_disabled('input[value="backpack:tcp"]'))
@@ -1696,6 +1700,30 @@ class TestPanel(unittest.TestCase):
             self.assertNotIn('private-password',str(state))
             self.assertEqual(state['servers'][created['serverId']]['providerId'],UID if dop else 'project.vm')
 
+    def test_zzzz_doprax_password_import(self):
+        import provision,server_access
+        from app import connect
+        from test_vm_cloud import fixture,UID
+        aid=self.post('account',provider='Doprax',label='VM import',token=secrets.token_urlsafe())['id']
+        def replies(*args,**kwargs):
+            result=fixture(*args,**kwargs)
+            if args[0].endswith(UID+'/'):
+                result['data']['access'].update(public_ipv4='8.8.8.8',username='ubuntu')
+            return result
+        with patch.dict(app.config,SSH_ENABLED=True),patch('adapters.call',side_effect=replies):
+            with self.client.session_transaction() as session:
+                csrf=session['csrf']
+            preview=self.client.post('/api/import',json={'id':aid},headers={'X-CSRF':csrf}).json
+            self.assertNotIn('private',str(preview))
+            result=self.post('import',id=aid,confirm=preview['confirm'],selected=[UID])
+            sid=aid+'-'+UID
+            self.assertEqual(result['sshSaved'],[sid])
+            with connect() as db:
+                state,tokens=provision.load(db)
+            access=server_access.read_access(app.config['DATA'],sid,state['servers'][sid],tokens)
+            self.assertEqual(access['password'],'private')
+            self.assertEqual(state['servers'][sid]['sshUser'],'ubuntu')
+
     def test_zzzz_manage_import(self):
         import provision,server_access,provider_bridge,vm_cloud
         from app import connect
@@ -1719,7 +1747,7 @@ class TestPanel(unittest.TestCase):
                         csrf=session['csrf']
                     preview=self.client.post('/api/import',json={'id':aid},headers={'X-CSRF':csrf}).json
                     self.assertNotIn(password,str(preview))
-                    result=self.post('import',id=aid,confirm=preview['confirm'],selected=list(preview['data']),autoSSH=True)
+                    result=self.post('import',id=aid,confirm=preview['confirm'],selected=list(preview['data']))
                     self.assertEqual(result['sshSaved'],[] if index else [sid])
                     self.assertEqual(result['sshMissing'],[aid+'-project.blank'])
                     self.assertNotIn(password,str(result))
@@ -1838,9 +1866,6 @@ class TestPanel(unittest.TestCase):
             page.evaluate("window.manageImportDocument=true")
             page.click('.provider-switch [aria-label=ManageIt]')
             page.locator('.provider-list tr').filter(has_text='Import SSH browser').get_by_role('button',name='Import',exact=True).click()
-            self.assertTrue(page.locator('#modal tbody input').is_checked())
-            self.assertNotIn(password,page.content())
-            page.get_by_role('button',name='Import selected').click()
             page.wait_for_selector("#modal .host-pin code:text('SHA256')")
             self.assertEqual(peer.logins,0)
             page.get_by_role('button',name='Trust and connect').click()

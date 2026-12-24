@@ -31,6 +31,13 @@ def fixture(url,token,method='GET',body=None,**params):
 
 
 class VMCloud(unittest.TestCase):
+    def test_legacy_doprax_reader(self):
+        import provision
+        rows={UID:dict(name='fixture')}
+        with patch('provider_bridge.fetch',side_effect=[adapters.Failure('invalid'),rows]) as fetch:
+            self.assertEqual(provision.manage_import('sock','example',[UID],DOPRAX),(rows,{}))
+            fetch.assert_called_with('sock',DOPRAX,'example')
+
     def test_inventory_and_catalog(self):
         for provider,rid,code in [(MANAGE,'project.vm','DE'),(DOPRAX,UID,'PL')]:
             with patch('adapters.call',side_effect=fixture):

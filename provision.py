@@ -5,6 +5,7 @@ import threading
 import time
 from contextlib import closing
 
+from adapters import Failure
 import cloud_ops
 import inventory
 import vm_cloud
@@ -21,11 +22,17 @@ def save(db,state):
     db.execute("update config set v=? where k='state'",(json.dumps(state),))
 
 
-def manage_import(bridge,token,selected):
+def manage_import(bridge,token,selected,provider=vm_cloud.MANAGE):
     op=dict(cmd='manageImport',selected=selected)
     if bridge:
-        return provider_bridge.fetch(bridge,vm_cloud.MANAGE,token,op)
-    return cloud_ops.request(vm_cloud.MANAGE,token,op)
+        try:
+            return provider_bridge.fetch(bridge,provider,token,op)
+        except Failure as exc:
+            # Older inventory readers only support credential import for ManageIt.
+            if provider!=vm_cloud.DOPRAX or str(exc)!='invalid':
+                raise
+            return provider_bridge.fetch(bridge,provider,token),{}
+    return cloud_ops.request(provider,token,op)
 
 
 def store_login(config,sid,server,tokens,login):

@@ -126,7 +126,8 @@ def manage_inventory(call,selected=None):
     return result if selected is None else (result,private)
 
 
-def doprax_inventory(call):
+def doprax_inventory(call,selected=None):
+    private={}
     result={}
     for page in range(1,101):
         response=call('/v2/services/instances/list/',service_type='vm',page=page,page_size=50)
@@ -136,11 +137,22 @@ def doprax_inventory(call):
                 continue
             rid=server_id(DOPRAX,vm.get('service_id') or vm.get('id'))
             access=entry.get('access') or vm.get('access') or entry
+            wanted=selected is not None and rid in selected
             if not (access.get('public_ipv4') or access.get('public_ipv6')):
                 detail=call('/v2/services/instances/'+rid+'/')['data']
                 check(detail['service']['service_id']==rid)
                 vm={**vm,**detail['service']}
                 access=detail.get('access') or {}
+            elif wanted and not access.get('password'):
+                # Extra detail access is optional and must not change the previewed inventory.
+                try:
+                    detail=call('/v2/services/instances/'+rid+'/')['data']
+                except Failure:
+                    detail={}
+                if (detail.get('service') or {}).get('service_id')==rid:
+                    access={**access,**{k:v for k,v in (detail.get('access') or {}).items() if k in ('username','password')}}
+            if wanted:
+                private[rid]=login_fields(access.get('username') or vm.get('username') or 'root',access.get('password'))
             loc=vm.get('location') or vm.get('region') or ''
             region=title(loc)
             result[rid]=dict(provider=DOPRAX,name=vm['name'],country=country(loc),
@@ -150,7 +162,7 @@ def doprax_inventory(call):
         meta=response.get('meta') or {}
         if not (meta.get('has_next') or page<int(meta.get('total_pages') or 1)
                 or (response.get('pagination') or {}).get('next')):
-            return result
+            return result if selected is None else (result,private)
     raise Failure('remote')
 
 
@@ -197,7 +209,7 @@ def number(value):
 def request(provider,token,data,deadline=None):
     cmd=data['cmd']
     # Internal IPC only. Never include this command in the public READ / WRITES sets.
-    internal=provider==MANAGE and cmd=='manageImport'
+    internal=provider in (MANAGE,DOPRAX) and cmd=='manageImport'
     check(internal or cmd in SUPPORTED[provider])
     dop=provider==DOPRAX
     root=adapters.providers[provider].url
@@ -215,7 +227,7 @@ def request(provider,token,data,deadline=None):
         return result
 
     if internal:
-        return manage_inventory(call,{server_id(provider,rid) for rid in data['selected']})
+        return (doprax_inventory if dop else manage_inventory)(call,{server_id(provider,rid) for rid in data['selected']})
     if cmd=='machines':
         return doprax_inventory(call) if dop else manage_inventory(call)
     if cmd=='catalog':

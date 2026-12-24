@@ -474,12 +474,12 @@ def dispatch(op, d, state, tokens, db):
         error=""
         try:
             token=inventory.decrypt(app.config["DATA"],tokens.get(key))
-            auto=bool(op=='import' and d.get('confirm') and d.get('autoSSH') is True and
-                      acc['provider']==vm_cloud.MANAGE and not acc.get('fixture') and app.config['SSH_ENABLED'])
+            auto=bool(op=='import' and d.get('confirm') and d.get('autoSSH',True) is True and
+                      acc['provider'] in (vm_cloud.MANAGE,vm_cloud.DOPRAX) and not acc.get('fixture') and app.config['SSH_ENABLED'])
             logins={}
             if auto:
                 check(isinstance(d.get('selected'),list))
-                rows,logins=provision.manage_import(bridge,token,d['selected'])
+                rows,logins=provision.manage_import(bridge,token,d['selected'],acc['provider'])
             else:
                 rows=inventory.discover(acc,token,bridge)
         except Exception as exc:
