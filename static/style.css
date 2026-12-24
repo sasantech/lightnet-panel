@@ -659,3 +659,13 @@ main:has([data-view=topology]:not([hidden])) h1{margin-bottom:8px;font-size:21px
 .lane-index{font:700 11px system-ui;paint-order:stroke;stroke:var(--surface);stroke-width:5px;fill:var(--text);pointer-events:none}
 .dark .lane-index{stroke:#122338;fill:white}
 .edge-label tspan{fill:color-mix(in srgb,var(--edge) 72%,var(--text))}
+.ssh-identities{margin-block:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.ssh-identities label{margin:0;min-width:0}
+.ssh-identities select{width:100%;min-width:0;text-overflow:ellipsis}
+.identity-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px}
+.identity-actions button{margin:0;padding:5px 10px;font-size:12px}
+.identity-actions button[hidden]{display:none}
+.identity-editor{max-width:420px}
+.identity-editor small{color:var(--muted)}
+.identity-editor .identity-actions{justify-content:flex-end}
+.identity-error{color:var(--negative)}

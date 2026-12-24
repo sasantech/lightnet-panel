@@ -134,6 +134,42 @@ def pack(data, password, restore=False):
     return base64.b64encode(version + salt + nonce + cipher.encrypt(nonce, json.dumps(data).encode(), version)).decode()
 
 
+def identity_list(profiles):
+    return {key:dict(label=v["label"],user=v["user"]) for key,v in profiles.items()}
+
+
+def manage_identity(data, profiles, db):
+    action=data["action"]
+    key=data.get("id","")
+    if key and key not in profiles:
+        raise Failure("identityMissing")
+    if action=="delete":
+        check(key and data.get("confirm") is True)
+        del profiles[key]
+        key=""
+    else:
+        check(action=="save")
+        label=data["label"].strip()
+        user=data["user"].strip()
+        password=data.get("password","")
+        if not 1<=len(label)<=64 or not 1<=len(user)<=128 or not isinstance(password,str) or len(password)>2048:
+            raise Failure("identityInvalid")
+        if any(k!=key and v["label"].casefold()==label.casefold() for k,v in profiles.items()):
+            raise Failure("identityDuplicate")
+        if not password and (not key or profiles[key]["user"]!=user):
+            raise Failure("identityPassword")
+        if not key and len(profiles)>=100:
+            raise Failure("identityLimit")
+        # A new id invalidates older selections when a profile is edited in another tab.
+        secret=(inventory.vault(app.config["DATA"]).encrypt(password.encode()).decode()
+                if password else profiles[key]["secret"])
+        profiles.pop(key,None)
+        key=secrets.token_hex(16)
+        profiles[key]=dict(label=label,user=user,secret=secret)
+    db.execute("insert or replace into config values('ssh_identities',?)",(json.dumps(profiles),))
+    return dict(id=key,items=identity_list(profiles))
+
+
 def dispatch(op, d, state, tokens, db):
     _, servers, accounts, _, tunnels, settings, notes = (state[k] for k in tables)
     key = d.get("id") or secrets.token_hex(12)
@@ -376,6 +412,8 @@ def dispatch(op, d, state, tokens, db):
             item = inventory.server(old, d)
             if d.get("sshPassword") and (item.get("sample") or (key in ("1","2") and "lab" in accounts)):
                 raise Failure("sshOffline")
+            if d.get("sshIdentity"):
+                item["sshUser"]=d["sshUser"]
             if active(key) and (d.get("forget") or ssh.identity(old)!=ssh.identity(item)):
                 raise Failure("busy")
             ssh.save_access(app.config["DATA"],key,old,item,d,tokens)
@@ -624,8 +662,8 @@ def workspace_state(d):
     # Read a consistent snapshot without taking a write lock or adding audit events.
     with connect() as db:
         db.execute("begin")
-        cfg=dict(db.execute("select k,v from config where k in ('state','tokens','admin_name')"))
-        revision=hmac.new(app.secret_key.encode(),(cfg['state']+'\0'+cfg['tokens']+'\0'+cfg.get('admin_name','admin')).encode(),'sha256').hexdigest()
+        cfg=dict(db.execute("select k,v from config where k in ('state','tokens','admin_name','ssh_identities')"))
+        revision=hmac.new(app.secret_key.encode(),(cfg['state']+'\0'+cfg['tokens']+'\0'+cfg.get('admin_name','admin')+'\0'+cfg.get('ssh_identities','{}')).encode(),'sha256').hexdigest()
         audit_revision=db.execute("select coalesce(max(rowid),0) from audit").fetchone()[0]
         same=d.get('revision')==revision
         if same and d.get('auditRevision')==audit_revision:
@@ -644,7 +682,7 @@ def workspace_state(d):
             sample = server.get("sample", False) or (sid in ("1","2") and "lab" in accounts and not server.get("account"))
             view["servers"][sid] = dict(server, sshSaved="ssh:"+sid in tokens, sample=sample, manual=not server.get("account"))
         view['tunnels']={k:dict(v,managed=inventory.managed(v)) for k,v in tunnels.items()}
-        return dict(**view,adminName=cfg.get('admin_name','admin'),revision=revision,auditRevision=audit_revision, tunnelCatalog=[dict(v,kind=k,modes=list(v['modes'].items()),ipx=list(v.get('ipx',{}).items())) for k,v in inventory.TUNNEL_CATALOG.items()], trialsEnabled=os.getenv("LIGHTNET_TEMP_TESTS")=="1",
+        return dict(**view,sshIdentities=identity_list(json.loads(cfg.get("ssh_identities","{}"))),adminName=cfg.get('admin_name','admin'),revision=revision,auditRevision=audit_revision, tunnelCatalog=[dict(v,kind=k,modes=list(v['modes'].items()),ipx=list(v.get('ipx',{}).items())) for k,v in inventory.TUNNEL_CATALOG.items()], trialsEnabled=os.getenv("LIGHTNET_TEMP_TESTS")=="1",
                     cdnEnabled=bool(app.config.get("CDN_ENABLED")),
                     providersEnabled=bool(app.config.get("PROVIDER_SOCKET")) or not app.config.get("LOCAL_DNS"),
                     sshEnabled=app.config["SSH_ENABLED"], backhaul=inventory.BACKHAUL, providers=list(api.providers), offline=bool(app.config.get("LOCAL_DNS")),
@@ -653,7 +691,7 @@ def workspace_state(d):
 
 @app.post("/api/<op>")
 def handle(op):
-    if op not in {"providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
+    if op not in {"sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
                   "zones","records","dns","note","export","restore","tunnel"}:
         return {"error":"unknown"},404
     if not session.get("csrf") or request.headers.get("X-CSRF") != session["csrf"]:
@@ -715,6 +753,13 @@ def handle(op):
             db.execute("update config set v=? where k=?", (json.dumps(v),k))
         result, error = {}, ""
         try:
+            if op=="server" and d.get("sshIdentity"):
+                profile=json.loads(cfg.get("ssh_identities","{}")).get(d["sshIdentity"])
+                if not profile:
+                    raise Failure("identityMissing")
+                check(not d.get("forget") and not d.get("sshPassword"))
+                d["sshUser"]=profile["user"]
+                d["sshPassword"]=inventory.vault(app.config["DATA"]).decrypt(profile["secret"].encode()).decode()
             saved_ssh = op=="server" and "ssh:"+str(d.get("id")) in tokens
             forgetting = saved_ssh and d.get("forget")
             if saved_ssh and d.get("sshPassword") and not forgetting:
@@ -742,7 +787,9 @@ def handle(op):
                     cfg["auth_version"]=secrets.token_hex(24)
                     db.executemany("insert or replace into config values(?,?)",
                                    [("admin_name",name),("auth_version",cfg["auth_version"])])
-            if op=="revealSSH":
+            if op=="sshIdentity":
+                result=manage_identity(d,json.loads(cfg.get("ssh_identities","{}")),db)
+            elif op=="revealSSH":
                 sid=d.get("id")
                 server=state["servers"].get(sid)
                 check(server and not server.get("sample") and "ssh:"+sid in tokens)

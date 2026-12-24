@@ -43,6 +43,28 @@ class TestPanel(unittest.TestCase):
         self.assertEqual(response.status_code,expected)
         return response.json.get("data")
 
+    def test_saved_logins(self):
+        from app import connect
+        password=secrets.token_urlsafe()
+        payload=dict(action='save',label='production',user='tester',password=password)
+        result=self.post('sshIdentity',**payload)
+        key=result['id']
+        self.assertNotIn(password,str(result))
+        self.assertNotIn(password,str(self.post('state')))
+        with connect() as db:
+            self.assertNotIn(password,str(db.execute('select * from config').fetchall()))
+        self.post('sshIdentity',expected=400,**payload)
+        sid=self.post('server',label='sample-access',address='ssh.example.test',sshIdentity=key)['id']
+        self.assertEqual(self.post('revealSSH',id=sid)['password'],password)
+        changed=self.post('sshIdentity',id=key,action='save',label='updated',user='other',password='other-pass')['id']
+        self.post('server',label='stale',address='another.example.test',sshIdentity=key,expected=400)
+        self.post('server',id=sid,label='sample-access',address='ssh.example.test',sshIdentity=changed,expected=400)
+        self.post('sshIdentity',id=changed,action='delete',confirm=True)
+        self.assertEqual(self.post('revealSSH',id=sid)['password'],password)
+        self.assertFalse(self.post('state')['sshIdentities'])
+        self.post('logout')
+        self.post('sshIdentity',expected=401,**payload)
+
     def test_remember_login(self):
         self.assertIsNone(self.client.get_cookie("session").expires)
         self.post("logout")
@@ -919,6 +941,16 @@ class TestPanel(unittest.TestCase):
             self.assertEqual(page.get_attribute('[name=sshPassword]','type'),'text')
             click("Hide password")
             self.assertEqual(page.get_attribute('[name=sshPassword]','type'),'password')
+            click("+ New login")
+            page.get_by_label("Login name",exact=True).fill("Work")
+            page.locator(".identity-editor button.primary").click()
+            page.wait_for_selector(".identity-editor",state="detached")
+            self.assertEqual(page.input_value("#modal [name=sshPassword]"),"")
+            self.assertTrue(page.input_value("#modal [name=sshIdentity]"))
+            self.assertNotIn(password,page.content())
+            page.select_option("#modal [name=sshIdentity]","")
+            page.select_option("#modal [name=sshIdentity]",label="Work · tester")
+            self.assertEqual(page.input_value("#modal [name=sshUser]"),"tester")
             page.on("dialog",lambda dialog:dialog.accept())
             click("Save")
             self.assertEqual(page.get_by_text("Connect now",exact=True).count(),0)

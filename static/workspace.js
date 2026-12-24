@@ -434,7 +434,7 @@ function workspace(s){
    dashboard.audit(next.audit)
   }
   if(servers||providers||changed('tunnels'))dashboard.update(next,servers,servers||changed('tunnels'))
-  if(servers){
+  if(servers||changed('sshIdentities')){
    const search=sections.servers.querySelector('input[type=search]')
    const selection=search===document.activeElement?[search.selectionStart,search.selectionEnd]:null
    replace('servers',signal=>serverPage(next,monitor,signal,serverFilters))
@@ -1045,7 +1045,88 @@ function addressWithCopy(cell,value){
  }
  reset()
 }
-function serverForm(monitor,id='',s={}){
+function identityPicker(f,items,onChange){
+ const section=box(f,'ssh-identities')
+ f.elements.sshUser.parentElement.before(section)
+ const label=add(section,'label',t('Saved SSH logins','دسترسی‌های ذخیره‌شده SSH'))
+ const picker=select(label,{})
+ picker.name='sshIdentity'
+ const tools=box(section,'identity-actions')
+ action(tools,t('+ New login','+ دسترسی جدید'),()=>editor(''))
+ const change=action(tools,edit,()=>editor(picker.value))
+ const remove=action(tools,t('Delete','حذف'),async()=>{
+  const id=picker.value
+  if(!id||!await askPanel(t('Delete saved login?','دسترسی ذخیره‌شده حذف شود؟'),
+   t('Servers already using it keep their credentials.','اطلاعات ورود سرورهای قبلی حفظ می‌شود.'),
+   t('Delete','حذف'),[[t('Login','دسترسی'),items[id].label]],true))return
+  const result=await api('sshIdentity',{action:'delete',id,confirm:true})
+  if(result){render(result.items,'');picker.onchange();notify(t('Login deleted','دسترسی حذف شد'))}
+ })
+ remove.className='danger'
+ function render(next,id){
+  if(items!==next){
+   for(const id of keys(items))delete items[id]
+   Object.assign(items,next)
+  }
+  picker.replaceChildren(new Option(t('Enter manually','ورود دستی'),''))
+  for(const [key,v] of entries(items))picker.add(new Option(v.label+' · '+v.user,key))
+  picker.value=id
+  change.hidden=remove.hidden=!id
+ }
+ picker.onchange=()=>{
+  change.hidden=remove.hidden=!picker.value
+  onChange(items[picker.value])
+ }
+ function editor(id){
+  const current=items[id]
+  const dialog=add(document.body,'dialog','')
+  dialog.className='identity-editor'
+  const form=add(dialog,'form','')
+  add(form,'h2',current?t('Edit SSH login','ویرایش دسترسی SSH'):t('New SSH login','دسترسی SSH جدید'))
+  add(form,'small',t('Saved encrypted. Changes apply only when you select this login and save a server.','رمزنگاری می‌شود. تغییرات فقط هنگام انتخاب این دسترسی و ذخیرهٔ سرور اعمال می‌شوند.'))
+  function field(title,value,max){
+   const el=add(add(form,'label',title),'input','')
+   el.value=value
+   el.maxLength=max
+   el.required=true
+   return el
+  }
+  const name=field(t('Login name','نام دسترسی'),current?.label||'',64)
+  const user=field(t('SSH username','نام کاربری SSH'),current?.user||f.elements.sshUser.value,128)
+  const password=field(t('SSH password','رمز SSH'),'',2048)
+  user.dir=password.dir='ltr'
+  password.type='password'
+  password.autocomplete='new-password'
+  if(current){
+   password.required=false
+   password.placeholder=t('Leave blank to keep password','برای حفظ رمز قبلی خالی بگذارید')
+  }else if(!picker.value&&f.elements.sshPassword.type==='password'){
+   password.value=f.elements.sshPassword.value
+  }
+  const feedback=box(form,'identity-error')
+  feedback.setAttribute('role','alert')
+  const footer=box(form,'identity-actions')
+  const cancel=action(footer,t('Cancel','انصراف'),()=>dialog.close())
+  const submit=add(footer,'button',t('Save login','ذخیره دسترسی'))
+  submit.className='primary'
+  form.onsubmit=async e=>{
+   e.preventDefault()
+   submit.disabled=cancel.disabled=true
+   const result=await api('sshIdentity',{action:'save',id,label:name.value,user:user.value,password:password.value})
+   submit.disabled=cancel.disabled=false
+   if(!result){feedback.textContent=f.querySelector('.error').textContent;return}
+   render(result.items,result.id)
+   picker.onchange()
+   dialog.close()
+   notify(t('Login saved','دسترسی ذخیره شد'))
+  }
+  dialog.onclose=()=>{password.value='';dialog.remove()}
+  dialog.showModal()
+ }
+ render(items,'')
+ return picker
+}
+function serverForm(monitor,identities,id='',s={}){
  const fields={label:[t('Server name','نام سرور'),s.label||s.name]}
  if(!s.account)Object.assign(fields,{
   address:[address,s.address],country:[t('Country code (DE, NL, …)','کد دوحرفی کشور (DE، NL و …)'),s.country,'text',true],
@@ -1061,16 +1142,18 @@ function serverForm(monitor,id='',s={}){
  fields.notes=[pages.notes,s.notes,'textarea',true]
  let showingSaved=false
  const f=form('server',id?edit+' · '+serverName(s):addServer,fields,{id},d=>{
-  if(showingSaved)delete d.sshPassword
+  if(!d.savePassword||d.forget||!d.sshIdentity)delete d.sshIdentity
+  if(d.sshIdentity)delete d.sshUser
+  if(showingSaved||d.sshIdentity)delete d.sshPassword
   if(d.savePassword===false){
    delete d.sshPassword
    delete d.sshUser
   }
-  if(s.sshSaved&&d.sshPassword&&!d.forget)d.confirmPasswordChange=true
+  if(s.sshSaved&&(d.sshPassword||d.sshIdentity)&&!d.forget)d.confirmPasswordChange=true
   delete d.savePassword
   return d
  },r=>{
-  if(f.elements.savePassword?.checked&&!showingSaved&&f.elements.sshPassword?.value&&!f.elements.forget?.checked){
+  if(f.elements.savePassword?.checked&&!showingSaved&&(f.elements.sshPassword?.value||f.elements.sshIdentity?.value)&&!f.elements.forget?.checked){
    f.elements.sshPassword.value=''
    if(!s.sshSaved){
     notify(id?t('SSH access saved','دسترسی SSH ذخیره شد'):t('Server added','سرور اضافه شد'))
@@ -1087,21 +1170,29 @@ function serverForm(monitor,id='',s={}){
  if(f.elements.address)f.elements.address.dir='ltr'
  const {sshPassword:pass,sshUser,savePassword,forget}=f.elements
  if(!pass)return
+ const initialUser=sshUser.value
+ const picker=identityPicker(f,identities,item=>{
+  pass.value=''
+  sshUser.value=item?.user??initialUser
+  if(item){savePassword.checked=true;if(forget)forget.checked=false}
+  update()
+ })
  let approved=false
  f.addEventListener('submit',async e=>{
-  if(approved||!s.sshSaved||!pass.value||showingSaved||pass.disabled||forget?.checked)return
+  if(approved||!s.sshSaved||(!picker.value&&(!pass.value||pass.disabled))||showingSaved||forget?.checked)return
   e.preventDefault()
   e.stopImmediatePropagation()
-  const pending=pass.value
+  const pending=pass.value,selected=picker.value
   visible(false)
   const ok=await askPanel(t('Replace saved password?','رمز ذخیره‌شده تغییر کند؟'),
    t('Only the password saved in Lightnet will change. The server password stays the same.','فقط رمز ذخیره‌شده در پنل تغییر می‌کند. رمز روی سرور تغییری نمی‌کند.'),
    t('Save password','ذخیره رمز'),[[t('Server','سرور'),f.elements.label.value],[address,f.elements.address?.value||s.address]])
-  if(!ok||!modal.open||!f.isConnected||pending!==pass.value)return
+  if(!ok||!modal.open||!f.isConnected||pending!==pass.value||selected!==picker.value)return
   approved=true
   try{f.requestSubmit()}finally{approved=false}
  },true)
  const label=pass.parentElement
+ const passwordTitle=label.firstChild.textContent
  pass.id='server-password'
  pass.dir='ltr'
  label.htmlFor=pass.id
@@ -1171,12 +1262,19 @@ function serverForm(monitor,id='',s={}){
  }
  function update(){
   savePassword.disabled=!!forget?.checked
-  pass.disabled=sshUser.disabled=eye.disabled=!savePassword.checked||savePassword.disabled
+  const usingLogin=!!picker.value
+  savePassword.parentElement.hidden=usingLogin
+  label.firstChild.textContent=usingLogin?t('Password from saved login','رمز از دسترسی ذخیره‌شده'):passwordTitle
+  pass.placeholder=usingLogin?'••••••••':''
+  pass.disabled=sshUser.disabled=eye.disabled=usingLogin||!savePassword.checked||savePassword.disabled
   if(pass.disabled)pass.value=''
   visible(false)
  }
  savePassword.onchange=update
- if(forget)forget.onchange=update
+ if(forget)forget.onchange=()=>{
+  if(forget.checked&&picker.value){picker.value='';picker.onchange()}
+  update()
+ }
  update()
  modal.addEventListener('close',()=>{pass.value=admin.value='';visible(false)},{once:true})
 }
@@ -1210,7 +1308,7 @@ function moreMenu(cell){
 function serverPage(s,monitor,signal,filtersState){
  const root=sections.servers
  const tools=box(root,'tools')
- action(tools,addServer,()=>serverForm(monitor)).className='primary'
+ action(tools,addServer,()=>serverForm(monitor,s.sshIdentities||{})).className='primary'
  action(tools,t('Import servers','ورود از سرویس ابری'),()=>location.hash='accounts')
  const rows=entries(s.servers).map(([id,v])=>[id,{...v,country:v.sshCountry||v.country}])
  const waiting=rows.filter(([,v])=>(v.pendingSince||v.deletingSince)&&Date.now()/1000-(v.deletingSince||v.pendingSince)<900).map(([id])=>id)
@@ -1349,7 +1447,7 @@ function serverPage(s,monitor,signal,filtersState){
      action(cell,t('Reconnect','اتصال مجدد'),()=>monitor.reconnect(id)).disabled=v.sample||!!v.pendingSince
      const menu=moreMenu(cell)
      action(menu,t('Details','جزئیات'),()=>monitor.details(id,v)).className='details-button'
-     action(menu,edit,()=>serverForm(monitor,id,v)).disabled=!!v.pendingSince
+     action(menu,edit,()=>serverForm(monitor,s.sshIdentities||{},id,v)).disabled=!!v.pendingSince
      const reboot=action(menu,t('Reboot','ریبوت'),()=>commit('reboot',{id},()=>notify(t('Reboot requested. Check live status and uptime to verify recovery.','درخواست ریبوت پذیرفته شد. وضعیت و آپ‌تایم را برای بررسی بازگشت سرور ببینید.'))))
      reboot.disabled=!s.sshEnabled||v.sample||!v.sshSaved||!v.sshChecked
      if(reboot.disabled)reboot.title=t('Requires verified SSH on a real server','نیازمند SSH تأییدشده روی سرور واقعی')
@@ -2495,6 +2593,11 @@ Object.assign(messages,{
  sshFailed:t('SSH failed. Check hostname, port and network access.','اتصال SSH ناموفق بود. آدرس، پورت و دسترسی شبکه را بررسی کنید.'),
  sshOffline:t('SSH is disabled in this deployment or for this sample.','SSH برای این نصب یا سرور نمونه غیرفعال است.'),
  sshPort:t('Enter an SSH port between 1 and 65535.','پورت SSH باید بین ۱ تا ۶۵۵۳۵ باشد.'),
+ identityDuplicate:t('Choose a different login name.','نام این دسترسی تکراری است.'),
+ identityPassword:t('Enter a password for this username.','رمز این نام کاربری را وارد کنید.'),
+ identityInvalid:t('Check the login name, username and password.','نام دسترسی، نام کاربری و رمز را بررسی کنید.'),
+ identityMissing:t('Login changed or deleted. Reopen the form.','دسترسی تغییر کرده یا حذف شده است. فرم را دوباره باز کنید.'),
+ identityLimit:t('Up to 100 saved logins.','حداکثر ۱۰۰ دسترسی قابل ذخیره است.'),
  sshUser:t('Provide a valid SSH username.','نام کاربری SSH را وارد کنید.'),
  reenter:t('Edit this server and enter the SSH username and password.','در ویرایش سرور نام کاربری SSH و رمز را وارد کنید.'),
  linked:t('Change the tunnel endpoints before removing this server.','ابتدا این سرور را از پروفایل‌های تونل خارج کنید.'),
