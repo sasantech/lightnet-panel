@@ -28,18 +28,35 @@ def release():
     return head, match[1]
 
 
+def release_notes(version):
+    tag = 'v' + version
+    url = 'https://api.github.com/repos/sasantech/lightnet-panel/releases/tags/' + tag
+    try:
+        with urllib.request.urlopen(url, timeout=8) as response:
+            data = json.loads(response.read(256 * 1024))
+        if (isinstance(data, dict) and data.get('tag_name') == tag
+                and not data.get('draft') and not data.get('prerelease')
+                and isinstance(data.get('body'), str)):
+            return data['body'].strip()[:3000]
+    except (OSError, ValueError):
+        pass
+    return ''
+
+
 def worker(command, commit):
     try:
         if command == 'check':
             head, version = release()
+            notes = release_notes(version)
             with lock:
-                state.update(status='ready', latest=version, commit=head, checked=int(time.time()))
+                state.update(status='ready', latest=version, notes=notes, commit=head, checked=int(time.time()))
         else:
             subprocess.run(['bash', 'setup', '--web-update', commit], check=True,
                            stdin=subprocess.DEVNULL, timeout=1800)
             with lock:
                 state.update(status='done')
-    except Exception:
+    except Exception as error:
+        print(command, type(error).__name__, flush=True)
         with lock:
             state.update(status='checkFailed' if command == 'check' else 'failed')
 
@@ -53,7 +70,7 @@ def request(command, expected=None):
                 return dict(status='expired')
             state['status']='updating'
         elif command == 'check':
-            state.update(status='checking', latest='', commit='')
+            state.update(status='checking', latest='', commit='', notes='')
         else:
             return state.copy()
         threading.Thread(target=worker, args=(command,state['commit']), daemon=True).start()

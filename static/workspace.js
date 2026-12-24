@@ -111,7 +111,7 @@ function organizeNav(){
   [t('Pinned','برگزیده‌ها'),[...pinned]],
   [t('Infrastructure','زیرساخت'),['dashboard','servers','tunnels','topology']],
   [t('Services','سرویس‌ها'),['accounts','dns']],
-  [t('Workspace','محیط کار'),['notes','backup','audit','security','settings']]
+  [t('Workspace','محیط کار'),['notes','backup','audit','security','settings','update']]
  ]
  groups.forEach(([name,items],i)=>{
   const visible=items.filter(k=>!i||!pinned.has(k))
@@ -212,6 +212,18 @@ function updatePage(root){
  const latest=version(t('Latest on GitHub','آخرین نسخهٔ گیت‌هاب'))
  const status=add(card,'p','')
  status.setAttribute('role','status')
+ const summary=box(nav,'release-summary')
+ nav.querySelector('b').after(summary)
+ const installed=add(summary,'bdi','')
+ const label=add(summary,'span','')
+ const changes=box(card,'release-notes')
+ changes.hidden=true
+ add(changes,'h3',t('What’s new','تغییرات نسخهٔ جدید'))
+ const body=add(changes,'div','')
+ body.dir='auto'
+ const link=add(changes,'a',t('Full release on GitHub ↗','مشاهدهٔ نسخه در گیت‌هاب ↗'))
+ link.target='_blank'
+ link.rel='noopener noreferrer'
  const buttons=box(card,'tools')
  const refresh=action(buttons,t('Check for updates','بررسی نسخهٔ جدید'),()=>load('check'))
  const apply=action(buttons,t('Update now','به‌روزرسانی'),async()=>{
@@ -233,41 +245,56 @@ function updatePage(root){
   expired:t('Check the latest version again before updating.','قبل از نصب دوباره نسخه را بررسی کنید.'),
   unavailable:t('The host update service is unavailable. Run the installer once and choose Update.','سرویس به‌روزرسانی در دسترس نیست. یک بار نصب‌کننده را با گزینهٔ ۱ اجرا کنید.')
  }
- let timer,info,attempt=0
- async function load(action,commit){
+ let timer,info,initialVersion,retries=0,pending=false,lastCheck=0
+ function schedule(delay){
   clearTimeout(timer)
-  refresh.disabled=apply.disabled=true
-  if(action==='check')status.textContent=hints.checking
-  const result=await api('panelUpdate',{action,commit,confirm:action==='apply'},false,true)
-  if(!result){
-   if(++attempt<60){timer=setTimeout(()=>load('status'),3000);return}
-   refresh.disabled=false
-   status.textContent=hints.unavailable
-   return
+  timer=setTimeout(()=>{if(!document.hidden)load('status')},delay)
+ }
+ async function load(action,commit){
+  if(pending)return
+  pending=true
+  clearTimeout(timer)
+  if(action==='check'){
+   lastCheck=Date.now()
+   refresh.disabled=apply.disabled=true
+   status.textContent=hints.checking
   }
-  attempt=0
-  info=result
-  current.textContent=info.current
+  if(action==='apply')apply.disabled=refresh.disabled=true
+  const result=await api('panelUpdate',{action,commit,confirm:action==='apply'},false,true)
+  pending=false
+  if(result)retries=0
+  if(!result&&info?.status==='updating'&&++retries<60){schedule(3000);return}
+  info=result||{status:'unavailable',current:initialVersion}
+  initialVersion ||= info.current
+  current.textContent=info.current||'—'
+  installed.textContent=info.current?'v'+info.current:''
   latest.textContent=info.latest||'—'
   const busy=['updating','checking'].includes(info.status)
-  const newer=info.latest&&info.latest.localeCompare(info.current,'en',{numeric:true})>0
+  const known=['ready','done'].includes(info.status)&&!!info.latest
+  const newer=known&&info.latest.localeCompare(info.current,'en',{numeric:true})>0
   refresh.disabled=busy
   apply.disabled=apply.hidden=!(info.status==='ready'&&newer)
-  status.textContent=hints[info.status]||(newer?t('New version available','نسخهٔ جدید موجود است'):t('Up to date','نسخهٔ فعلی به‌روز است'))
-  if(busy)timer=setTimeout(()=>load('status'),2000)
-  if(info.status==='idle')load('check')
-  if(info.status==='done'&&initialVersion&&info.current!==initialVersion)location.reload()
- }
- let initialVersion
- return async()=>{
-  if(timer)clearTimeout(timer)
-  if(!initialVersion){
-   const initial=await api('panelUpdate',{action:'status'},false,true)
-   initialVersion=initial?.current
-   if(initial&&['checking','updating','failed'].includes(initial.status))return load('status')
+  changes.hidden=!newer
+  if(newer){
+   body.textContent=info.notes||t('Release notes unavailable. See GitHub for details.','توضیحات دریافت نشد. تغییرات را در گیت‌هاب ببینید.')
+   link.href='https://github.com/sasantech/lightnet-panel/releases/tag/v'+encodeURIComponent(info.latest)
   }
-  load('check')
+  const message=newer?t('Update available','نسخهٔ جدید'):known?t('Up to date','به‌روز است'):busy?t('Checking…','در حال بررسی'):t('Unknown','نامشخص')
+  label.textContent=info.status==='updating'?t('Updating…','در حال نصب'):message
+  summary.dataset.state=newer?'new':known?'current':'unknown'
+  anchors.update.classList.toggle('has-update',!!newer)
+  anchors.update.title=pages.update+' · '+label.textContent
+  anchors.update.setAttribute('aria-label',anchors.update.title)
+  status.textContent=hints[info.status]||message
+  if(info.status==='done'&&initialVersion&&info.current!==initialVersion){location.reload();return}
+  const age=Date.now()-Math.max(lastCheck,(info.checked||0)*1000)
+  if(action==='status'&&!busy&&info.status!=='failed'&&info.status!=='unavailable'&&
+     (info.status==='idle'||age>=300000))return load('check')
+  schedule(busy?2000:60000)
  }
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)load('status')})
+ load('status')
+ return ()=>load('status')
 }
 const openUpdates=updatePage(sections.update)
 function route(){

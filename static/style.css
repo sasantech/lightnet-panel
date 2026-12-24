@@ -675,3 +675,19 @@ main:has([data-view=topology]:not([hidden])) h1{margin-bottom:8px;font-size:21px
 .update-versions bdi{display:block;font-size:20px;font-weight:600;direction:ltr;margin-top:6px}
 .update-card .tools{margin:0;gap:8px}
 .update-card [hidden]{display:none}
+
+#side-menu .release-summary{display:flex;align-items:center;gap:8px;margin:-12px 10px 12px;font:500 12px/18px system-ui;color:var(--text)}
+.release-summary bdi{direction:ltr;opacity:.76}
+.release-summary span::before,#side-menu a.has-update::after{content:"";display:inline-block;width:7px;height:7px;background:currentColor;border-radius:50%;margin-inline-end:5px}
+.release-summary[data-state=current] span{color:#087653}
+.dark .release-summary[data-state=current] span{color:#51dfad}
+.release-summary[data-state=new] span{color:#a34800}
+.dark .release-summary[data-state=new] span{color:#ffb558}
+#side-menu a.has-update{position:relative}
+#side-menu a.has-update::after{margin-inline-start:auto;color:#f68a22;box-shadow:0 0 0 4px #f68a2226}
+.rail #side-menu .release-summary{display:none}
+.rail #side-menu a.has-update::after{position:absolute;top:7px;right:4px}
+.release-notes{padding:14px;margin-bottom:16px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.release-notes h3{margin:0}
+.release-notes div{white-space:pre-line;unicode-bidi:plaintext;overflow-wrap:anywhere;line-height:1.75;margin:10px 0}
+.release-notes a{color:var(--accent)}

@@ -125,7 +125,7 @@ manage() {
 }
 
 main() {
-    [[ $EUID == 0 && $(uname -m) == x86_64 && -t 0 ]] || fail 'Run as root in an interactive Linux amd64 terminal.'
+    [[ $EUID == 0 && $(uname -m) == x86_64 && ( -t 0 || ${1:-} == --web-update ) ]] || fail 'Run as root in an interactive Linux amd64 terminal.'
     . /etc/os-release
     case "$ID" in ubuntu|debian) ;; *) fail 'Ubuntu or Debian required';; esac
     unset expected_commit

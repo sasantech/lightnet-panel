@@ -9,7 +9,7 @@ def exchange(command):
         conn.connect('/updater/control.sock')
         conn.sendall(command.encode()+b'\n')
         with conn.makefile('rb') as stream:
-            return json.loads(stream.readline(2048))
+            return json.loads(stream.readline(65536))
 
 
 def request(data):

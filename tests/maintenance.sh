@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exercise real Compose storage on a random, network-isolated test project.
 set -euo pipefail
-source <(sed '$d' setup)
+source <(sed -e '$d' -e 's@/run/lightnet-maintenance.lock@./test.lock@' setup)
 project=lightnet-maintenance-$(cat /proc/sys/kernel/random/uuid)
 backup_root=$(mktemp -d)
 base=$PWD
@@ -31,7 +31,8 @@ fingerprint(){
 before=$(fingerprint)
 # Use the cached test image for rebuilds, never start host-network services.
 
-manage <<<1
+target=$PWD
+(main --web-update "$(printf "%040d" 1)" </dev/null)
 [[ $(fingerprint) == "$before" ]]
 manage <<< $'2\nREINSTALL'
 [[ $(fingerprint) == "$before" ]]
