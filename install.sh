@@ -25,7 +25,6 @@ case "$answer" in
     *) echo 'Installation cancelled. Run setup again to resume.' >&2; exit 1 ;;
 esac
 export PANEL_IP="$addr"
-mkdir -p engines
 dc config -q
 sh personal/runtime.sh
 printf 'PANEL_IP=%s\n' "$addr" > .env

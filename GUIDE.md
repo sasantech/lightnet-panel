@@ -17,7 +17,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/sasantech/lightnet-panel/mai
 
 ### دریافت تصاویر فقط از GitHub
 
-نصب اولیه، آپدیت و نصب مجدد مستقیماً [بستهٔ تصاویر Linux amd64](https://github.com/sasantech/lightnet-panel/releases/tag/v1.0.5) را از GitHub Releases می‌گیرند. حجم دانلود حدود ۱۸۰ مگابایت است. تصویر آمادهٔ پنل شامل Python و وابستگی‌هاست و برای سرویس‌های SSH و ارائه‌دهنده‌ها هم استفاده می‌شود. Nginx و Certbot نیز در همین بسته‌اند.
+نصب اولیه، آپدیت و نصب مجدد مستقیماً [بستهٔ تصاویر Linux amd64](https://github.com/sasantech/lightnet-panel/releases/tag/v1.0.6) را از GitHub Releases می‌گیرند. حجم دانلود حدود ۱۸۰ مگابایت است. تصویر آمادهٔ پنل شامل Python و وابستگی‌هاست و برای سرویس‌های SSH و ارائه‌دهنده‌ها هم استفاده می‌شود. Nginx و Certbot نیز در همین بسته‌اند.
 
 - [اسکریپت دریافت](personal/runtime.sh) قبل از بارگذاری، SHA-256 فایل را بررسی می‌کند. در صورت شکست دانلود یا مغایرت فایل، نصب متوقف می‌شود.
 - [تنظیمات Compose](personal/runtime.yaml) ساخت تصویر و دریافت از رجیستری را غیرفعال می‌کند. نصب‌کننده به Docker Hub مراجعه نمی‌کند و نیازی به ورود به Docker ندارد.
@@ -89,3 +89,7 @@ Never commit credentials, production data, certificates or backups.
 ### Publishing a new application version
 
 The installer uses prebuilt images. For application changes, increment the numeric major.minor.patch in version.py before building and publish a new Linux amd64 archive to a versioned GitHub Release, update the image tags in `personal/runtime.yaml` and the URL, checksum and image names in `personal/runtime.sh` together, then run `bash tests/github-images.sh`. A source-only change does not update the packaged application.
+
+### دسترسی به موتورهای تونل
+
+از نسخهٔ 1.0.6 نصب و آپدیت، مجوز پوشهٔ `engines` و فایل‌های موتور موجود را برای گروه 10001 تنظیم می‌کنند. پوشه و فایل‌ها باید متعلق به root باشند. از پیوند نمادین یا سخت استفاده نکنید. پنل برای Lightnet از فایل داخلی با بررسی SHA-256 استفاده می‌کند. فایل Backpack همراه بسته نیست. اگر فایل سازگار را بعد از نصب اضافه کردید، آن را با مالک root و گروه 10001 و مجوز 0640 در `engines/backpack` بگذارید.

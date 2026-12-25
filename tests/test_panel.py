@@ -753,11 +753,13 @@ class TestPanel(unittest.TestCase):
                             const buttons=[...el.querySelectorAll(':scope > button')]
                             return buttons.length===3 && new Set(buttons.map(b=>b.offsetTop)).size===1 && el.scrollWidth<=el.clientWidth
                         }"""))
+                    copy=edge.locator('.copy-address button')
+                    page.mouse.move(0,0)
+                    self.assertEqual(copy.evaluate('el=>getComputedStyle(el).opacity'),'1')
                     self.assertTrue(edge.locator('.copy-address').evaluate("""el=>{
-                        const range=document.createRange()
-                        range.selectNodeContents(el.querySelector('bdi'))
-                        const gap=range.getBoundingClientRect().left-el.querySelector('svg').getBoundingClientRect().right
-                        return gap>=0 && gap<=11
+                        const address=el.querySelector('bdi').getBoundingClientRect()
+                        const button=el.querySelector('button').getBoundingClientRect()
+                        return Math.abs(address.left-button.right-8)<1 && button.width===24 && button.height===24
                     }"""))
                     more=page.locator(".server-more").first
                     more.click()
@@ -1226,7 +1228,16 @@ class TestPanel(unittest.TestCase):
                 target.get_by_role('button',name='Copy IP',exact=True).click()
                 target.get_by_role('button',name='Copied',exact=True).wait_for()
                 self.assertEqual(page.evaluate('navigator.clipboard.readText()'),'8.8.8.8')
-            check_ip(created)
+                page.evaluate("navigator.clipboard.writeText('')")
+                target.locator('.copy-address bdi').click()
+                page.wait_for_function("async()=>await navigator.clipboard.readText()==='8.8.8.8'")
+                return target.locator('.copy-address').evaluate("""el=>{
+                    const button=el.querySelector('button'),style=getComputedStyle(button)
+                    const gap=el.querySelector('bdi').getBoundingClientRect().left-button.getBoundingClientRect().right
+                    return [Math.round(gap),style.backgroundColor,style.color,style.borderRadius]
+                }""")
+            server_style=check_ip(created)
+            self.assertEqual(server_style[0],8)
             created.locator(".server-more").click()
             created.get_by_role('button',name='Edit',exact=True).click()
             self.assertEqual(page.input_value('#modal [name=sshPassword]'),'')
@@ -1273,7 +1284,7 @@ class TestPanel(unittest.TestCase):
             button('Later').click()
             navigate(page,"nav a[href='#accounts']")
             page.click('.provider-switch [aria-label=Hetzner]')
-            check_ip(machine)
+            self.assertEqual(check_ip(machine),server_style)
             machine.get_by_role('button',name='More').click()
             machine.get_by_role('button',name='Delete server').click()
             page.get_by_text("Note text is kept.",exact=False).wait_for()
@@ -1620,6 +1631,26 @@ class TestPanel(unittest.TestCase):
             page.wait_for_selector('#modal',state='hidden')
             self.assertEqual(len(writes),1)
             self.assertTrue(writes[0]['record']['proxied'])
+            page.context.grant_permissions(['clipboard-read','clipboard-write'])
+            records[:]=[dict(type=kind,id=str(i),name='edge.example.org',content=value,ttl=120,proxied=False)
+                        for i,(kind,value) in enumerate([('A','192.0.2.43, 192.0.2.44'),('AAAA','2001:db8::1'),('TXT','192.0.2.45')])]
+            self.post('account',provider='Cloudflare',cdnLive=True,label='Test CF',token=secrets.token_urlsafe())
+            page.reload()
+            for network,width in [('ArvanCloud',360),('Cloudflare',1280)]:
+                page.set_viewport_size(dict(width=width,height=820))
+                click(network)
+                addresses=page.locator('.cdn-content .copy-address')
+                addresses.nth(2).wait_for()
+                self.assertEqual(addresses.count(),3)
+                for i,ip in enumerate(['192.0.2.43','192.0.2.44','2001:db8::1']):
+                    item=addresses.nth(i)
+                    self.assertLess(item.locator('button').bounding_box()['x'],item.locator('bdi').bounding_box()['x'])
+                    for target in ['button','bdi']:
+                        page.evaluate("navigator.clipboard.writeText('')")
+                        item.locator(target).click()
+                        page.wait_for_function('async ip=>await navigator.clipboard.readText()===ip',arg=ip)
+                self.assertTrue(page.evaluate('document.documentElement.scrollWidth<=innerWidth'))
+            self.assertEqual(len(writes),1)
             self.assertEqual(errors,[])
             browser.close()
 

@@ -537,7 +537,8 @@ body.dark{
 .proxy-switch[aria-checked=true]::before{background:#f97316}
 .proxy-switch[aria-checked=true]::after{transform:translateX(16px)}
 .copy-address{display:inline-flex;align-items:center;gap:3px;max-width:100%;vertical-align:middle}
-.copy-address bdi{min-width:0;overflow-wrap:anywhere}
+.copy-address bdi{min-width:0;overflow-wrap:anywhere;cursor:pointer}
+.copy-address bdi:hover{text-decoration:underline;text-underline-offset:3px}
 .copy-address button{display:inline-grid;place-items:center;flex:none;width:28px;min-height:28px;margin:0;padding:0;border:0;background:transparent;color:var(--accent)}
 .copy-address button:hover{background:var(--tint)}
 .copy-address svg{width:15px;height:15px}
@@ -573,8 +574,10 @@ dialog.panel-question,#modal:has(.server-confirm){width:min(92vw,440px);padding:
 .panel-notice b{display:grid;place-items:center;border:1.5px solid currentColor;border-radius:50%;width:21px;height:21px;flex:none;color:var(--mark);line-height:1}
 .panel-notice.leaving{opacity:0;transform:translateY(5px)}
 @media(prefers-reduced-motion:no-preference){.panel-notice{transition:opacity .22s,transform .22s}}
-.provider-list td .copy-address{width:min(100%,162px);justify-content:flex-end;gap:0}
-.provider-list td .copy-address bdi{text-align:right}
+:is(.provider-list,.cdn-content) td:has(.copy-address){text-align:left}
+@media(max-width:720px){
+ :is(.provider-list,.cdn-content) td:has(.copy-address)::before{display:block;float:none;margin:0;font-size:12px}
+}
 [data-view=servers] .server-actions{flex-wrap:nowrap;gap:4px}
 [data-view=servers] .server-actions>button{padding:2px 6px;white-space:nowrap;min-height:27px}
 [data-view=servers] .server-actions>.server-more{padding-inline:4px;min-width:28px;letter-spacing:0}
@@ -696,7 +699,12 @@ main:has([data-view=topology]:not([hidden])) h1{margin-bottom:8px;font-size:21px
 .server-identity :is(.signal,.country-flag){margin:0}
 .server-identity .server-label{overflow-wrap:anywhere}
 [data-view=servers] .list :is(th,td):nth-child(-n+2){text-align:left}
-[data-view=servers] .list .copy-address{gap:0;justify-content:flex-start;text-align:left}
+td .copy-address{gap:8px;justify-content:flex-start;text-align:left}
+td .copy-address button{order:-1;width:24px;height:24px;min-height:24px;border-radius:7px;background:#e8ebee;color:#545b63}
+td .copy-address button:hover{background:#dce1e6;color:#30363d}
+.dark td .copy-address button{background:#262626;color:#aaa}
+.dark td .copy-address button:hover{background:#373737;color:#ddd}
+td .copy-address svg{width:16px;height:16px}
 @media(max-width:720px){
  [data-view=servers] .list td:first-child::before{display:block;float:none;margin:0;font-size:12px}
 }
@@ -708,4 +716,5 @@ main:has([data-view=topology]:not([hidden])) h1{margin-bottom:8px;font-size:21px
 :is(#modal,.identity-editor) .identity-actions button:is(:hover,:focus-visible),.identity-editor .identity-actions .primary{background:var(--tint);color:var(--accent)}
 #modal .identity-actions button.danger{color:var(--error)}
 .server-identity .server-label strong{margin:0 6px 0 0}
-[data-view=servers] .list .copy-address button{order:-1;justify-items:end;padding-inline-end:6px}
+
+.cdn-addresses{display:flex;flex-direction:column;align-items:flex-start;direction:ltr;gap:4px;min-width:0}

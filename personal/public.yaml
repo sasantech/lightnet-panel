@@ -8,6 +8,7 @@ services:
       PANEL_IP: ${PANEL_IP:?Set PANEL_IP}
     network_mode: host
   app:
+    group_add: ["10001"]
     environment:
       LIGHTNET_PANEL_IP: ${PANEL_IP:?Set PANEL_IP}
       LIGHTNET_CDN: "1"

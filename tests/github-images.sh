@@ -4,6 +4,7 @@ PANEL_IP=192.0.2.1 sh personal/compose.sh config --format json | python3 -c '
 import json,sys
 services=json.load(sys.stdin)["services"]
 assert len(services)==5
+assert "10001" in services["app"]["group_add"]
 for service in services.values():
     assert "build" not in service and service["pull_policy"]=="never"
     assert service["image"].startswith("localhost/lightnet/")

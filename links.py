@@ -70,6 +70,25 @@ def credentials(profile,addresses):
     return files
 
 
+def engine_bytes(name):
+    check(name in ENGINES)
+    paths=[Path('/opt/lightnet/bin')/name]
+    if name=='lightnet-link':
+        # The image and a source checkout carry the same pinned binary.
+        paths[:0]=[Path(__file__).with_name(name),Path(__file__).parent/'benchmark/service'/name]
+    for path in paths:
+        try:
+            data=path.read_bytes()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            raise Failure('engineAccess') from None
+        if engine_install.digest(data)!=ENGINES[name]:
+            raise Failure('wrongEngine')
+        return data
+    raise Failure('missingEngine')
+
+
 def release(profile):
     folder=Path(__file__).parent/'benchmark/service'
     # The control helper queries the base template before the first start.
@@ -84,17 +103,15 @@ def release(profile):
             names+=['lightnet-tun@.service']
     payload={}
     for name in names:
-        path=folder/name
-        if name=='backpack':
-            path=Path('/opt/lightnet/bin/backpack')
-        elif name=='lightnet-link' and not path.exists():
-            path=Path('/app/lightnet-link')
-        if not path.is_file():
-            raise Failure('missingEngine')
-        data=path.read_bytes()
-        if name in ENGINES and engine_install.digest(data)!=ENGINES[name]:
-            raise Failure('wrongEngine')
-        payload[name]=data
+        if name in ENGINES:
+            payload[name]=engine_bytes(name)
+            continue
+        try:
+            payload[name]=(folder/name).read_bytes()
+        except FileNotFoundError:
+            raise Failure('missingEngine') from None
+        except OSError:
+            raise Failure('engineAccess') from None
     return payload
 
 

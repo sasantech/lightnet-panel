@@ -1072,6 +1072,15 @@ function cdnProvider(root,s,signal,saved,network,updateCount){
  }
  function renderRecords(id,zone,rows){
   const arvan=!local(s.accounts[id])&&s.accounts[id].provider==='ArvanCloud'
+  function recordValue(r){
+   if(!['A','AAAA'].includes(r.type)||!r.content)return r.content
+   const addresses=r.content.split(',').map(ip=>ip.trim())
+   if(!addresses.every(ip=>/^[0-9a-f:.]+$/i.test(ip)))return r.content
+   return cell=>{
+    const group=box(cell,'cdn-addresses')
+    for(const ip of addresses)addressWithCopy(group,ip)
+   }
+  }
   const types={A:'A',AAAA:'AAAA',CNAME:'CNAME',TXT:'TXT'}
   if(arvan)types.ANAME='ANAME'
   function record(r={}){
@@ -1110,7 +1119,7 @@ function cdnProvider(root,s,signal,saved,network,updateCount){
     add(list,'p',t('No matching records','رکوردی با این مشخصات پیدا نشد'))
     return
    }
-   table(list,['DNS',nameLabel,t('Value','مقدار'),'TTL','Proxy',''],visible.map(r=>[r.type,r.name,r.content,r.ttl,cell=>{
+   table(list,['DNS',nameLabel,t('Value','مقدار'),'TTL','Proxy',''],visible.map(r=>[r.type,r.name,recordValue(r),r.ttl,cell=>{
     if(r.readonly||!s.accounts[id].cdnLive||!Object.hasOwn(types,r.type)||r.type==='TXT'){
      cell.textContent=r.proxied?'✓':'—'
      return
@@ -1196,6 +1205,8 @@ function addressWithCopy(cell,value){
   button.setAttribute('aria-label',button.title)
   timer=setTimeout(reset,1800)
  })
+ text.title=label
+ text.addEventListener('click',()=>button.click())
  function reset(){
   button.innerHTML=copyIcon
   button.title=label
@@ -2768,7 +2779,8 @@ Object.assign(messages,{
  serviceFailed:t('Check the service, local ports and systemd permissions.','سرویس، پورت‌ها و دسترسی systemd را بررسی کنید.'),
  stopFailed:t('Stop unconfirmed. Verify both servers.','توقف تأیید نشد. هر دو سرور را بررسی کنید.'),
  testsOff:t('Temporary tests disabled','تست موقت غیرفعال است'),
- missingEngine:t('Missing engine or timeout on a host','فایل اجرایی تونل یا timeout در یکی از سرورها موجود نیست'),
+ engineAccess:t('Panel cannot read the engine file. Check permissions on the engines directory and file.','پنل نمی‌تواند فایل موتور را بخواند. مجوزهای پوشهٔ engines و فایل موتور را بررسی کنید.'),
+ missingEngine:t('Engine file missing. Backpack requires a compatible engines/backpack file.','فایل موتور موجود نیست. برای Backpack فایل سازگار engines/backpack لازم است.'),
  wrongEngine:t('Engine checksum mismatch','نسخه فایل اجرایی تأیید نشد'),
  firewall:t('Cannot enforce peer-only access. Check iptables privileges.','محدودیت IP اعمال نشد. دسترسی iptables سرور شنونده را بررسی کنید.'),
  portBusy:t('Listener IP or port unavailable. Choose another port.','آدرس یا پورت سرور شنونده در دسترس نیست. پورت دیگری وارد کنید.'),

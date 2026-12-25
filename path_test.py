@@ -130,12 +130,7 @@ def stage(stack,transport,name,config,guard):
     stream=channel.makefile('rb')
     status=stream.readline(64).strip()
     if status==b'need':
-        binary=Path('/opt/lightnet/bin')/name
-        if name=='lightnet-link' and not binary.is_file():
-            binary=Path('/app/lightnet-link')
-        if not binary.is_file():
-            raise Failure('missingEngine')
-        payload=binary.read_bytes()
+        payload=links.engine_bytes(name)
         channel.sendall((str(len(payload))+'\n').encode())
         for offset in range(0,len(payload),65536):
             channel.sendall(payload[offset:offset+65536])
