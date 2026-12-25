@@ -48,6 +48,15 @@ class VMCloud(unittest.TestCase):
                 self.assertEqual(list(catalog['countries'].values()),[code])
                 self.assertEqual(len(catalog['plans']),1)
 
+    def test_manage_rate(self):
+        from vm_cloud import manage_rate
+        def rate(primary,alternate):
+            return manage_rate(dict(a=primary,b=alternate),'a','b')
+        self.assertEqual(rate(None,' 710,000 '),'710000')
+        self.assertEqual(rate('',1181),1181)
+        self.assertEqual(rate(0,1181),0)
+        self.assertIsNone(rate('unknown',None))
+
     def test_manage_indexed_catalog(self):
         def indexed(url,*args,**kwargs):
             if url.endswith('/servers/locations'):

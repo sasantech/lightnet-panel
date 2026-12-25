@@ -54,3 +54,9 @@ def restrict():
                      (app.config["CDN_ENABLED"] and payload.get("provider") in adapters.cdn_providers
                       and payload.get("cdnLive") is True))):
             return {"error":"offline"},403
+
+
+# Only the web service owns monitoring, never a setup or recovery CLI process.
+if app.config['SSH_ENABLED'] and not os.getenv('FLASK_RUN_FROM_CLI'):
+    from live_status import LiveStatus
+    app.extensions['live_status']=LiveStatus(app.config['DATA'],connect).start()

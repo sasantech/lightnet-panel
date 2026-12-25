@@ -1,4 +1,4 @@
-"""Read-only, on-demand Linux measurements for previously verified SSH hosts."""
+"""Read-only Linux measurements for previously verified SSH hosts."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import socket
@@ -19,9 +19,9 @@ sleep 1
 head -n 1 /proc/stat
 """
 
-# One SSH channel per host. The next frame is requested only while a
-# browser is watching. EOF on stdin also terminates the remote loop.
+# One SSH channel per host. EOF on stdin terminates the remote loop.
 STREAM = 'while read -r request; do\n'+COMMAND+"printf 'END\\n' || break\ndone\n"
+background = False
 LEASE = 7
 LIMIT = 32
 _pool = ThreadPoolExecutor(max_workers=LIMIT, thread_name_prefix="metrics")
@@ -125,6 +125,7 @@ def follow(directory,sid,server,token,item,cache,jobs):
                 with _changed:
                     if not active():
                         return None
+                started=time.monotonic()
                 if jobs:
                     value=topology.frame(channel,stream,jobs)
                 else:
@@ -143,6 +144,12 @@ def follow(directory,sid,server,token,item,cache,jobs):
                         return None
                     item['failures']=0
                     publish(item,value)
+                    if background:
+                        # Rotate long-lived channels when more hosts than slots are eligible.
+                        if len(cache)>LIMIT:
+                            return None
+                        interval=10 if jobs else 5
+                        _changed.wait_for(lambda:not active(),timeout=max(0,started+interval-time.monotonic()))
 
     with _changed:
         if not active():
@@ -153,8 +160,10 @@ def follow(directory,sid,server,token,item,cache,jobs):
             item['running']=False
             if error:
                 item['failures']=min(5,item['failures']+1)
-                item['retry']=time.monotonic()+2**item['failures']
+                item['retry']=time.monotonic()+((10 if jobs else 5) if background else 2**item['failures'])
                 publish(item,error)
+            elif background:
+                item['retry']=time.monotonic()+(10 if jobs else 5)
             else:
                 cache.pop(sid)
             _changed.notify_all()
@@ -166,7 +175,10 @@ def snapshot(directory,state,tokens,enabled,after=None,jobs=None):
     now=time.monotonic()
     with _changed:
         watched={}
-        for sid,server in state['servers'].items():
+        members=state['servers'].items()
+        if background:
+            members=sorted(members,key=lambda pair:cache.get(pair[0],{}).get('value',{}).get('checked',0))
+        for sid,server in members:
             if jobs is not None and sid not in jobs:
                 continue
             batch=jobs and jobs[sid]
@@ -177,18 +189,23 @@ def snapshot(directory,state,tokens,enabled,after=None,jobs=None):
             if not enabled or not token or not server.get('sshChecked'):
                 results[sid]={'status':'unverified' if enabled else 'disabled'}
                 continue
-            key=(directory,ssh.identity(server),hashlib.sha256(token.encode()).digest(),batch)
+            key=(directory,server.get('sshChecked'),ssh.identity(server),hashlib.sha256(token.encode()).digest(),batch)
             item=cache.get(sid)
             if not item or item['key']!=key:
                 item=cache[sid]=dict(key=key,running=False,retry=0,failures=0,value={'status':'pending'})
-            item['expires']=now+LEASE
+            item['expires']=now+(15 if background else LEASE)
             watched[sid]=item
             if not item['running'] and now>=item['retry'] and item['value']['status'] not in ('sshAuth','keyChanged'):
                 if sum(x['running'] for x in cache.values())>=LIMIT:
-                    results[sid]={'status':'unavailable'}
+                    if not background:
+                        results[sid]={'status':'unavailable'}
                     continue
                 item['running']=True
-                _pool.submit(follow,directory,sid,server,token,item,cache,batch)
+                args=(directory,sid,server,token,item,cache,batch)
+                if background:
+                    threading.Thread(target=follow,args=args,daemon=True,name='panel-probe').start()
+                else:
+                    _pool.submit(follow,*args)
         for sid in set(cache)-set(watched):
             del cache[sid]
         if watched and isinstance(after,dict):

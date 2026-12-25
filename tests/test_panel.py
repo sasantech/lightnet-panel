@@ -398,7 +398,8 @@ class TestPanel(unittest.TestCase):
             self.assertEqual(page.locator("#users,#node,#user,nav a[href='#nodes'],nav a[href='#users']").count(),0)
             click("Add server")
             page.evaluate("window.inventoryDocument=true")
-            fields(label="Berlin",address="bad host",country="DE",region="Berlin",provider="Private",notes="test")
+            fields(label="Berlin",address="bad host",country="de",region="Berlin",provider="Private",notes="test")
+            self.assertEqual(page.input_value("#modal [name=country]"),"DE")
             click("Save")
             page.wait_for_selector(".panel-notice.failure:visible")
             fields(address="192.0.2.77")
@@ -406,7 +407,8 @@ class TestPanel(unittest.TestCase):
             page.wait_for_selector("strong:text('Berlin')")
             page.locator('[data-view=servers] tr').filter(has_text='Berlin').get_by_role('button',name='More').click()
             click("Edit")
-            fields(label="Edge",address="edge.example.test",country="IR",region="Tehran",notes="new note")
+            fields(label="Edge",address="edge.example.test",country="ir",region="Tehran",notes="new note")
+            self.assertEqual(page.input_value("#modal [name=country]"),"IR")
             click("Save")
             page.wait_for_selector("strong:text('Edge')")
             self.assertTrue(page.evaluate("window.inventoryDocument"))
@@ -754,7 +756,8 @@ class TestPanel(unittest.TestCase):
                     self.assertTrue(edge.locator('.copy-address').evaluate("""el=>{
                         const range=document.createRange()
                         range.selectNodeContents(el.querySelector('bdi'))
-                        return el.querySelector('svg').getBoundingClientRect().left-range.getBoundingClientRect().right<=11
+                        const gap=range.getBoundingClientRect().left-el.querySelector('svg').getBoundingClientRect().right
+                        return gap>=0 && gap<=11
                     }"""))
                     more=page.locator(".server-more").first
                     more.click()
@@ -1631,6 +1634,8 @@ class TestPanel(unittest.TestCase):
         self.addCleanup(server.shutdown)
         def catalog_fixture(url,*args,**kwargs):
             response=fixture(url,*args,**kwargs)
+            if url.endswith('/servers/plans/1'):
+                response['data'][0].update(price_per_month=710000,price_per_hour='1181.00')
             if url.endswith(('/servers/locations','/servers/plans/1')):
                 return {'5':response['data'][0]}
             return response
@@ -1661,13 +1666,18 @@ class TestPanel(unittest.TestCase):
                 self.assertEqual(machine.get_by_role('button',name='Reinstall OS').count(),int(provider==MANAGE))
                 page.keyboard.press('Escape')
                 row.get_by_role('button',name='Create Server',exact=True).click()
+                if provider==MANAGE:
+                    rates='1,181 toman / hour · 30-day estimate (720 h): 850,320 toman · Listed monthly price: 710,000 toman'
+                    modal.locator('.cloud-plans').get_by_text(rates,exact=True).wait_for()
                 button('Create server').click()
                 if provider==MANAGE:
                     self.assertEqual(modal.locator('select').first.input_value(),'project')
+                    self.assertIn(rates,modal.inner_text())
                 modal.locator('.cloud-body input').fill('vm-test')
                 button('Create server').click()
                 button('Confirm · Create server').wait_for()
                 self.assertIn('Test Project' if provider==MANAGE else 'USD 7.95',modal.inner_text())
+                if provider==MANAGE:self.assertIn(rates,modal.inner_text())
                 self.assertNotIn('undefined',modal.inner_text())
                 page.keyboard.press('Escape')
             self.assertEqual(errors,[])

@@ -479,6 +479,48 @@ function createDashboard(){
  return {update,metrics,topology,audit}
 }
 
+function subscribeStatus(display,initial){
+ let stream,timer,last=initial,received=Date.now()
+ function receive(frame){
+  last=frame
+  received=Date.now()
+  display(frame)
+ }
+ async function fallback(){
+  if(document.hidden)return
+  try{
+   const response=await fetch('/api/live?once=1',{signal:AbortSignal.timeout(6000)})
+   if(response.status===401)return location.reload()
+   if(response.ok)receive(await response.json())
+  }catch{}
+  if(!document.hidden&&!stream)timer=setTimeout(open,5000)
+ }
+ function open(){
+  clearTimeout(timer)
+  stream?.close()
+  stream=null
+  if(document.hidden)return
+  if(!window.EventSource)return fallback()
+  const current=stream=new EventSource('/api/live')
+  current.onmessage=e=>{if(current===stream)receive(JSON.parse(e.data))}
+  current.onerror=()=>{
+   if(current!==stream)return
+   current.close()
+   stream=null
+   fallback()
+  }
+ }
+ setInterval(()=>{
+  if(Date.now()-received<35000)return
+  const stale=rows=>Object.fromEntries(entries(rows).map(([id,v])=>[id,
+   v.checked&&!['stopped','changing'].includes(v.status)?{status:'stale',checked:v.checked}:v]))
+  display({servers:stale(last.servers),links:stale(last.links)})
+ },5000)
+ document.addEventListener('visibilitychange',open)
+ window.addEventListener('online',open)
+ open()
+}
+
 function workspace(s){
  for(const id of ['notes','note','backup']){
   const el=$('#'+id)
@@ -486,7 +528,13 @@ function workspace(s){
   el.hidden=false
  }
  const dashboard=createDashboard()
- const monitor=monitorInventory(sections.servers,sync,dashboard.metrics)
+ const monitor=monitorInventory(sections.servers,sync,dashboard.metrics,!!s.liveFrame)
+ let showLinks
+ function display(frame){
+  monitor.receive(frame.servers)
+  showLinks?.(frame)
+  dashboard.topology(frame)
+ }
  const controllers={}
  let checkingSSH=false
  async function checkImported(){
@@ -539,6 +587,10 @@ function workspace(s){
    dashboard.audit(next.audit)
   }
   if(servers||providers||changed('tunnels'))dashboard.update(next,servers,servers||changed('tunnels'))
+  if(next.liveFrame){
+   monitor.receive(next.liveFrame.servers)
+   dashboard.topology(next.liveFrame)
+  }
   if(servers||changed('sshIdentities')){
    const search=sections.servers.querySelector('input[type=search]')
    const selection=search===document.activeElement?[search.selectionStart,search.selectionEnd]:null
@@ -555,7 +607,7 @@ function workspace(s){
    const focused=map.querySelector('select')?.value
    const running=map.querySelector('input')?.checked
    map.replaceChildren()
-   replace('tunnels',signal=>tunnelsPage(next,signal,focused,running,dashboard.topology))
+   replace('tunnels',signal=>{showLinks=tunnelsPage(next,signal,focused,running,dashboard.topology)})
   }
   if(providers){
    const account=sections.dns.querySelector('.cdn-content')?.dataset.account
@@ -572,6 +624,7 @@ function workspace(s){
  }
  const serverFilters={}
  update(s)
+ if(s.liveFrame)subscribeStatus(display,s.liveFrame)
  setTimeout(checkImported,0)
  let timer,busy=false,queued=false,delay=1500
  function status(ok){
@@ -1273,6 +1326,22 @@ function serverForm(monitor,identities,id='',s={}){
   notify(t('Server updated','سرور به‌روز شد'))
  })
  if(f.elements.address)f.elements.address.dir='ltr'
+ const code=f.elements.country
+ if(code){
+  code.dir='ltr'
+  code.autocapitalize='characters'
+  code.spellcheck=false
+  const uppercase=()=>{
+   const value=code.value.replace(/[a-z]/g,c=>c.toUpperCase())
+   if(code.value===value)return
+   const {selectionStart,selectionEnd,selectionDirection}=code
+   code.value=value
+   code.setSelectionRange(selectionStart,selectionEnd,selectionDirection)
+  }
+  code.addEventListener('input',e=>{if(!e.isComposing)uppercase()})
+  code.addEventListener('compositionend',uppercase)
+  uppercase()
+ }
  const {sshPassword:pass,sshUser,savePassword,forget}=f.elements
  if(!pass)return
  const initialUser=sshUser.value
@@ -1531,11 +1600,13 @@ function serverPage(s,monitor,signal,filtersState){
    if(!groups.has(key))groups.set(key,[])
    const signal=document.createElement('span')
    const cells=[cell=>{
-    cell.append(signal)
-    flag(cell,v.country)
-    add(cell,'strong',v.label||v.name)
-    if(v.manual)badge(cell,manual)
-    if(v.sample)badge(cell,sample)
+    const row=box(cell,'server-identity')
+    row.append(signal)
+    flag(box(row,'server-flag'),v.country)
+    const name=box(row,'server-label')
+    add(name,'strong',v.label||v.name).dir='auto'
+    if(v.manual)badge(name,manual)
+    if(v.sample)badge(name,sample)
    },cell=>{
     addressWithCopy(cell,v.address)
     if(v.deletingSince)add(cell,'small',waiting.includes(id)?t('Confirming provider deletion…','در انتظار تأیید حذف از ارائه‌دهنده…'):t('Deletion unconfirmed. Refresh imported servers in Providers.','حذف تأیید نشد. در ارائه‌دهندگان، سرورهای واردشده را به‌روز کنید.'))
@@ -2146,7 +2217,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
  action(root,t('Test tunnels','تست تونل‌ها'),compare)
  add(root,'aside',t('Saving leaves the tunnel stopped. Start installs or updates the required engine on both servers.','تونل پس از ذخیره متوقف می‌ماند. هنگام شروع، موتور لازم روی هر دو سرور نصب یا به‌روز می‌شود.'))
  const profiles=entries(s.tunnels).filter(([,v])=>v.kind!=='WireGuard')
- const stateLabel=v=>!v.managed&&v.status==='stopped'?t('Legacy · edit to convert','قدیمی · ویرایش برای تبدیل'):v.managed&&v.status!=='stopped'?({
+ const stateLabel=v=>v.status==='stale'?t('Stale','قدیمی')+' · '+date(v.checked):!v.managed&&v.status==='stopped'?t('Legacy · edit to convert','قدیمی · ویرایش برای تبدیل'):v.managed&&v.status!=='stopped'?({
    connecting:t('Connecting…','در حال اتصال…'),running:t('Services running','سرویس‌ها فعال'),unknown:t('Unknown','نامشخص'),partial:t('One side unavailable','یک سمت در دسترس نیست'),changing:t('Checking…','در حال بررسی…')
   }[v.status]||v.status):v.status==='stopped'?t('Saved · stopped','ذخیره شده · متوقف'):t('Last known · ','آخرین وضعیت · ')+(labels[v.status]||v.status)
  const map=sections.topology
@@ -2434,7 +2505,8 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   let redraw=false
   for(const [id,v] of graphProfiles){
    if(!v.managed)continue
-   const next=frame?.links?.[id]||{status:'unknown',checked:null,error:''}
+   if(!frame||s.liveFrame&&!frame.links[id])continue
+   const next=frame.links?.[id]||{status:'unknown',checked:null,error:''}
    const previous=health(v)
    const changed=v.ping!==next.ping||v.measurement!==next.measurement||v.status!==next.status||v.error!==next.error||v.checked!==next.checked
    Object.assign(v,{ping:null,measurement:null},next)
@@ -2446,7 +2518,9 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   }
   if(redraw)drawRoutes()
   else updateCounts()
-  indicator.textContent=frame?t('Live · ','زنده · ')+new Date().toLocaleTimeString(fa?'fa-IR':'en-GB'):t('Monitoring unavailable · retrying','پایش در دسترس نیست · تلاش مجدد')
+  const checks=graphProfiles.map(([,v])=>v.status!=='stopped'&&v.checked).filter(Boolean)
+  const timestamp=checks.length?new Date(Math.max(...checks)*1000).toLocaleTimeString(fa?'fa-IR':'en-GB'):'—'
+  indicator.textContent=frame?t('Last check · ','آخرین بررسی · ')+timestamp:t('Monitoring unavailable · retrying','پایش در دسترس نیست · تلاش مجدد')
  }
  async function pollLinks(){
   clearTimeout(timer)
@@ -2472,10 +2546,12 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   onTopology(frame)
   timer=setTimeout(pollLinks,frame&&keys(after).length?450:2500)
  }
+ if(!s.liveFrame){
  document.addEventListener('visibilitychange',pollLinks,{signal})
  window.addEventListener('hashchange',pollLinks,{signal})
  timer=setTimeout(pollLinks,0)
  signal.addEventListener('abort',()=>{clearTimeout(timer);request?.abort();request=null})
+ }
  compact.addEventListener('change',drawRoutes,{signal})
  wideMap.addEventListener('change',drawRoutes,{signal})
  focus.onchange=drawRoutes
@@ -2662,11 +2738,13 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   profileTable.hidden=!!selected&&!visible
   noMatches.hidden=!profileTable.hidden
  })
+ if(s.liveFrame)applyFrame(s.liveFrame)
  const resume=sessionStorage.editTunnel
  if(resume){
   delete sessionStorage.editTunnel
   if(!root.hidden&&s.tunnels[resume]?.status==='stopped')profile(resume,s.tunnels[resume])
  }
+ return applyFrame
 }
 
 Object.assign(messages,{
@@ -2777,10 +2855,10 @@ function shell(ticket){
  poll()
 }
 
-function monitorInventory(root,sync,onMetrics){
+function monitorInventory(root,sync,onMetrics,background){
  const cells=new Map()
  const states={
-  online:t('Online','آنلاین'),offline:t('SSH offline','SSH آفلاین'),pending:t('Connecting…','در حال اتصال…'),
+  stale:t('Stale','قدیمی'),online:t('Online','آنلاین'),offline:t('SSH offline','SSH آفلاین'),pending:t('Connecting…','در حال اتصال…'),
   unverified:t('Connect SSH first','ابتدا SSH را وصل کنید'),disabled:t('Monitoring off','پایش غیرفعال'),
   sample,sshAuth:t('Login failed','خطای ورود'),keyChanged:t('Host key changed','کلید تغییر کرده'),
   sshFailed:t('SSH unavailable','وضعیت SSH نامشخص'),unavailable:t('Unavailable','نامشخص'),
@@ -2804,7 +2882,7 @@ function monitorInventory(root,sync,onMetrics){
  function showStatus(el,data){
   const state=data.pending?'pending':data.status
   el.className='signal '+state
-  el.title=states[state]||states.unavailable
+  el.title=state==='stale'?states.stale+' · '+date(data.checked):states[state]||states.unavailable
   el.setAttribute('role','img')
   el.setAttribute('aria-label',el.title)
  }
@@ -2855,7 +2933,13 @@ function monitorInventory(root,sync,onMetrics){
   add(el,'small',t('TCP ping','پینگ TCP')+' '+(data.ping==null?'—':number(data.ping)+' ms')+' · '+t('Uptime','آپتایم')+' '+duration(data.uptime))
  }
  let latest={},timer,busy=false
+ function receive(frame){
+  latest=frame
+  onMetrics(frame)
+  for(const id of cells.keys())update(id)
+ }
  async function poll(){
+  if(background)return
   clearTimeout(timer)
   if((root.hidden&&sections.dashboard.hidden&&sections.accounts.hidden)||document.hidden||busy)return
   busy=true
@@ -2875,7 +2959,7 @@ function monitorInventory(root,sync,onMetrics){
  document.addEventListener('visibilitychange',poll)
  window.addEventListener('hashchange',poll)
  setTimeout(poll,0)
- return {details,refresh:poll,reset:()=>cells.clear(),async reconnect(id){
+ return {details,receive,refresh:poll,reset:()=>cells.clear(),async reconnect(id){
   if(connecting.has(id))return
   connecting.add(id)
   update(id)
@@ -2910,10 +2994,25 @@ function cloudConsole(id,account,sshEnabled,onImported){
   copies:snapshotsOnly?t('Snapshots','اسنپ‌شات‌ها'):t('Backups & snapshots','بکاپ و اسنپ‌شات'),enableBackup:t('Enable backups','فعال‌سازی بکاپ'),
   disableBackup:t('Cancel backups','لغو بکاپ'),rebuild:t('Reinstall OS','نصب مجدد سیستم‌عامل')}
  const name=t('Name','نام'),close=t('Close','بستن'),cancel=t('Cancel','انصراف')
- const amount=value=>String(value).replace(/(\.\d*?[1-9])0+$|\.0+$/,'$1')
+ function amount(value){
+  const text=String(value??'').trim().replace(/(\.\d*?[1-9])0+$|\.0+$/,'$1')
+  if(!manageIt)return text
+  if(!/^\d+(?:\.\d+)?$/.test(text))return ''
+  const [whole,fraction]=text.split('.')
+  return whole.replace(/\B(?=(\d{3})+(?!\d))/g,',')+(fraction?'.'+fraction:'')
+ }
  const price=p=>{
-  const rates=[p.monthly!=null&&amount(p.monthly)+t(' / month',' در ماه'),p.hourly!=null&&amount(p.hourly)+t(' / hour',' در ساعت')].filter(Boolean)
-  return p.currency&&rates.length?p.currency+' '+rates.join(' · '):t('Check price with provider','قیمت را از ارائه‌دهنده بررسی کنید')
+  const monthly=amount(p.monthly),hourly=amount(p.hourly)
+  if(manageIt&&(monthly||hourly)){
+   const unit=p.currency||t('toman','تومان')
+   const estimate=hourly&&amount((Number(hourly.replaceAll(',',''))*720).toFixed(4))
+   return [hourly&&hourly+' '+unit+t(' / hour',' در ساعت'),
+    estimate&&t('30-day estimate (720 h): ','برآورد ۳۰ روز (۷۲۰ ساعت) ')+estimate+' '+unit,
+    monthly&&t('Listed monthly price: ','نرخ ماهانه اعلامی ')+monthly+' '+unit].filter(Boolean).join(' · ')
+  }
+  const rates=[monthly&&monthly+t(' / month',' در ماه'),hourly&&hourly+t(' / hour',' در ساعت')].filter(Boolean).join(' · ')
+  if(rates&&p.currency)return p.currency+' '+rates
+  return t('Check price with provider','قیمت را از ارائه‌دهنده بررسی کنید')
  }
  let version=0,body
  function screen(title){

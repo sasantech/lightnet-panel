@@ -127,7 +127,7 @@ def snapshot(directory,state,tokens,enabled,after):
     hosts=monitoring.snapshot(directory,state,tokens,enabled,after,jobs=jobs)
     for key,ids in pairs.items():
         sides=[hosts.get(sid,{}) for sid in ids]
-        states=[item.get('links',{}).get(key) if time.time()-item.get('checked',0)<10 else None
+        states=[item.get('links',{}).get(key) if time.time()-item.get('checked',0)<(25 if monitoring.background else 10) else None
                 for item in sides]
         sample=next((x for x in states if isinstance(x,list) and len(x)==3 and x[0]=='up'
                      and x[1] in ('ICMP','RTT','TCP') and type(x[2]) in (int,float) and 0<=x[2]<60000),None)
@@ -140,5 +140,8 @@ def snapshot(directory,state,tokens,enabled,after):
             status='running' if states==['up','up'] else 'unknown'
         if status=='running' and sample:
             result[key].update(ping=round(sample[2],2),measurement=sample[1])
-        result[key].update(status=status,checked=min((v.get('checked',0) for v in sides),default=0))
+        checked=min(v.get('checked',0) for v in sides)
+        if status=='partial':
+            checked=max(v.get('checked',0) for v,x in zip(sides,states) if x=='down')
+        result[key].update(status=status,checked=checked)
     return dict(links=result,after={sid:v.get('revision') for sid,v in hosts.items()})

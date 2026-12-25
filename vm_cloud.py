@@ -166,6 +166,14 @@ def doprax_inventory(call,selected=None):
     raise Failure('remote')
 
 
+def manage_rate(plan,*fields):
+    for field in fields:
+        value=plan.get(field)
+        if isinstance(value,(int,float,str)) and re.fullmatch(r'(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:[.][0-9]+)?',str(value).strip()):
+            return value.strip().replace(',','') if isinstance(value,str) else value
+    return None
+
+
 def catalog(provider,call):
     regions,countries,plans,images={},{},[],[]
     if provider==DOPRAX:
@@ -191,8 +199,8 @@ def catalog(provider,call):
                 if p.get('visible') is False:
                     continue
                 plans.append(dict(id=number(p['id']),name=title(p),region=code,
-                    currency=p.get('currency'),monthly=p.get('monthly_price',p.get('price_per_month')),
-                    hourly=p.get('hourly_price',p.get('price_per_hour')),
+                    currency=p.get('currency'),monthly=manage_rate(p,'monthly_price','price_per_month'),
+                    hourly=manage_rate(p,'hourly_price','price_per_hour'),
                     **manage_capacity(p.get('specifications') or p.get('params') or p)))
         for image in rows(call('/servers/os_images'),'images','os_images'):
             if image.get('is_visible') is not False:

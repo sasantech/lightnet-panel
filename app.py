@@ -20,12 +20,13 @@ import provision
 import adapters as api
 import inventory
 import monitoring
+import live_status
 import topology
 import tunnel_logs
 import path_test
 import links
 import server_access as ssh
-from flask import send_from_directory
+from flask import send_from_directory, Response
 from adapters import check, Failure
 
 app = Flask(__name__)
@@ -658,6 +659,35 @@ def dispatch(op, d, state, tokens, db):
     return {}
 
 
+@app.get('/api/live')
+def live_events():
+    if not session.get('admin'):
+        return {'error':'login'},401
+    live=app.extensions.get('live_status')
+    if not live:
+        return {},404
+    if request.args.get('once')=='1':
+        return jsonify(live.view())
+    # Reserve request threads for interactive work. Extra tabs use cached reads.
+    if not live.slots.acquire(blocking=False):
+        return '',204
+    auth=session.get('auth_version','')
+    def stream():
+        deadline=time.monotonic()+45
+        while time.monotonic()<deadline:
+            with connect() as db:
+                row=db.execute("select v from config where k='auth_version'").fetchone()
+            if auth!=(row[0] if row else ''):
+                return
+            version=live.version
+            yield 'data: '+json.dumps(live.view(),separators=(',',':'))+'\n\n'
+            with live.changed:
+                live.changed.wait_for(lambda:live.version!=version,timeout=5)
+    response=Response(stream(),mimetype='text/event-stream',headers={'X-Accel-Buffering':'no'})
+    response.call_on_close(live.slots.release)
+    return response
+
+
 def workspace_state(d):
     # Read a consistent snapshot without taking a write lock or adding audit events.
     with connect() as db:
@@ -682,6 +712,9 @@ def workspace_state(d):
             sample = server.get("sample", False) or (sid in ("1","2") and "lab" in accounts and not server.get("account"))
             view["servers"][sid] = dict(server, sshSaved="ssh:"+sid in tokens, sample=sample, manual=not server.get("account"))
         view['tunnels']={k:dict(v,managed=inventory.managed(v)) for k,v in tunnels.items()}
+        live=app.extensions.get('live_status')
+        if live:
+            view['liveFrame']=live.view(live_status.identities(state,tokens))
         return dict(**view,sshIdentities=identity_list(json.loads(cfg.get("ssh_identities","{}"))),adminName=cfg.get('admin_name','admin'),revision=revision,auditRevision=audit_revision, tunnelCatalog=[dict(v,kind=k,modes=list(v['modes'].items()),ipx=list(v.get('ipx',{}).items())) for k,v in inventory.TUNNEL_CATALOG.items()], trialsEnabled=os.getenv("LIGHTNET_TEMP_TESTS")=="1",
                     cdnEnabled=bool(app.config.get("CDN_ENABLED")),
                     providersEnabled=bool(app.config.get("PROVIDER_SOCKET")) or not app.config.get("LOCAL_DNS"),
@@ -737,6 +770,10 @@ def handle(op):
         except (Failure,KeyError,TypeError):
             return {"error":"invalid"},400
     if op in ("metrics","topology"):
+        live=app.extensions.get('live_status')
+        if live:
+            frame=live.view()
+            return jsonify(data=frame['servers'] if op=='metrics' else dict(links=frame['links'],after={}))
         reader=topology if op=="topology" else monitoring
         with connect() as db:
             cfg = dict(db.execute("select k,v from config where k in ('state','tokens')"))

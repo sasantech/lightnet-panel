@@ -573,8 +573,8 @@ dialog.panel-question,#modal:has(.server-confirm){width:min(92vw,440px);padding:
 .panel-notice b{display:grid;place-items:center;border:1.5px solid currentColor;border-radius:50%;width:21px;height:21px;flex:none;color:var(--mark);line-height:1}
 .panel-notice.leaving{opacity:0;transform:translateY(5px)}
 @media(prefers-reduced-motion:no-preference){.panel-notice{transition:opacity .22s,transform .22s}}
-:is([data-view=servers],.provider-list) td .copy-address{width:min(100%,162px);justify-content:flex-end;gap:0}
-:is([data-view=servers],.provider-list) td .copy-address bdi{text-align:right}
+.provider-list td .copy-address{width:min(100%,162px);justify-content:flex-end;gap:0}
+.provider-list td .copy-address bdi{text-align:right}
 [data-view=servers] .server-actions{flex-wrap:nowrap;gap:4px}
 [data-view=servers] .server-actions>button{padding:2px 6px;white-space:nowrap;min-height:27px}
 [data-view=servers] .server-actions>.server-more{padding-inline:4px;min-width:28px;letter-spacing:0}
@@ -691,3 +691,21 @@ main:has([data-view=topology]:not([hidden])) h1{margin-bottom:8px;font-size:21px
 .release-notes h3{margin:0}
 .release-notes div{white-space:pre-line;unicode-bidi:plaintext;overflow-wrap:anywhere;line-height:1.75;margin:10px 0}
 .release-notes a{color:var(--accent)}
+
+[data-view=servers] .server-identity{display:grid;grid-template-columns:9px 22px minmax(0,1fr);gap:7px;align-items:center;direction:ltr;text-align:left}
+.server-identity :is(.signal,.country-flag){margin:0}
+.server-identity .server-label{overflow-wrap:anywhere}
+[data-view=servers] .list :is(th,td):nth-child(-n+2){text-align:left}
+[data-view=servers] .list .copy-address{gap:0;justify-content:flex-start;text-align:left}
+@media(max-width:720px){
+ [data-view=servers] .list td:first-child::before{display:block;float:none;margin:0;font-size:12px}
+}
+#modal .ssh-identities{background:transparent;padding:9px 10px}
+#modal .ssh-identities label,#modal label:has([name=savePassword]),.identity-editor label{color:var(--muted);font-size:13px;font-weight:400}
+#modal .ssh-identities select,.identity-editor input{font-weight:400}
+.identity-editor h2{font-size:17px;font-weight:500}
+:is(#modal,.identity-editor) .identity-actions button{background:transparent;color:var(--text);border-color:var(--line);font-weight:400;box-shadow:none}
+:is(#modal,.identity-editor) .identity-actions button:is(:hover,:focus-visible),.identity-editor .identity-actions .primary{background:var(--tint);color:var(--accent)}
+#modal .identity-actions button.danger{color:var(--error)}
+.server-identity .server-label strong{margin:0 6px 0 0}
+[data-view=servers] .list .copy-address button{order:-1;justify-items:end;padding-inline-end:6px}
