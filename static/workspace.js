@@ -1979,13 +1979,13 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
  const trials=new Map()
  for(const [kind,family] of entries(catalog)){
   for(const [key,label] of entries(family.modes)){
-   if(key!=='tun')trials.set(family.engine+':'+key,{kind,transport:key,name:family.title+' · '+label})
+   if(key!=='tun'&&!family.activeOnly?.includes(key))trials.set(family.engine+':'+key,{kind,transport:key,name:family.title+' · '+label})
   }
  }
  const mode=v=>{
   const family=catalog[v.kind]
   const label=family?.modes[v.transport]||s.backhaul[v.transport]||v.transport||''
-  return (family?.title||'backhaul')+(label?' · '+label:'')+(v.transport==='tun'?' / '+(v.ipxProfile||'tcp').toUpperCase():'')+(v.managed&&!['gre','ipip'].includes(v.ipxProfile)?' · '+directionNames[directionOf(v)]:'')
+  return (family?.title||'backhaul')+(label?' · '+label:'')+(v.transport==='tun'?' / '+(v.ipxProfile||'tcp').toUpperCase():'')+(v.managed&&!['gre','ip6gre','xgre','ipip','sit'].includes(v.ipxProfile)?' · '+directionNames[directionOf(v)]:'')
  }
  function endpointPicker(el,title){
   const wrapper=document.createElement('div')
@@ -2059,8 +2059,9 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    tunLocal:[t('Source TUN IPv4','آدرس داخلی TUN مبدأ'),v.tunLocal||'10.77.1.1'],
    tunRemote:[t('Destination TUN IPv4','آدرس داخلی TUN مقصد'),v.tunRemote||'10.77.1.2'],
    mtu:['MTU',v.mtu||1400,'number'],
-   ipxProfile:['IPX',v.managed?v.ipxProfile||'tcp':'tcp',catalog.Lightnet.ipx],
+   ipxProfile:['IPX',v.ipxProfile||keys(catalog[family].ipx)[0],catalog[family].ipx],
    port:[port,v.port||51820,'number'],
+   visionDomain:[t('Your HTTPS domain','دامنه HTTPS متعلق به شما'),v.visionDomain||'','text',true],
    portForward:[forward,forwarding(v)]
   },{id,save:true})
   endpointPicker(f.elements.source,source)
@@ -2071,7 +2072,13 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   add(ports.parentElement,'small',t('Source = destination · Up to 256 local ports (1024–65535)','مبدأ = مقصد · حداکثر ۲۵۶ پورت محلی (۱۰۲۴ تا ۶۵۵۳۵)'))
   add(ports.parentElement,'small',ports.placeholder).dir='ltr'
   const protocol=f.elements.kind,method=f.elements.transport
-  const cards=directionCards(f,v.direction||catalog[family].directions[0],()=>method.onchange())
+  const cards=directionCards(f,v.direction||catalog[family].directions[0],value=>{
+   if(protocol.value==='Backpack'){
+    const direct=['tun','pck-direct'].includes(method.value)
+    if(direct!==(value==='direct'))method.value=direct?'tcp':'tun'
+   }
+   method.onchange()
+  })
   f.elements.destination.parentElement.after(cards)
   const dir=f.elements.direction
   const route=add(f,'small','')
@@ -2083,24 +2090,47 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   const hint=add(f,'small','')
   protocol.onchange=()=>{
    if(!catalog[protocol.value].directions.includes(dir.value))dir.value=catalog[protocol.value].directions[0]
+   f.elements.ipxProfile.replaceChildren(...entries(catalog[protocol.value].ipx).map(([key,label])=>new Option(label,key)))
    method.replaceChildren(...entries(catalog[protocol.value].modes).map(([key,label])=>new Option(label,key)))
    method.onchange()
   }
   f.elements.source.onchange=f.elements.destination.onchange=method.onchange=f.elements.ipxProfile.onchange=()=>{
    const backpack=protocol.value==='Backpack',tun=method.value==='tun'
    const ipxMode=tun?f.elements.ipxProfile.value:''
-   const native=['gre','ipip'].includes(ipxMode)
-   cards.hidden=native
-   for(const radio of dir)radio.disabled=native||!catalog[protocol.value].directions.includes(radio.value)
+   const direct=backpack&&tun, raw=backpack&&catalog.Backpack.activeOnly.includes(method.value)
+   const native=direct?['gre','ip6gre','xgre','ipip','sit'].includes(ipxMode):['gre','ipip'].includes(ipxMode)
+   if(backpack)dir.value=direct||method.value==='pck-direct'?'direct':'reverse'
+   if(direct){
+    if(f.elements.mtu.value==='1400')f.elements.mtu.value='1360'
+    for(const [name,n] of [['tunLocal',1],['tunRemote',2]]){
+     const input=f.elements[name],v4='10.77.1.'+n,v6='fd77::'+n
+     if(ipxMode==='sit'&&input.value===v4)input.value=v6
+     if(ipxMode!=='sit'&&input.value===v6)input.value=v4
+    }
+   }
+   for(const name of ['tunLocal','tunRemote']){
+    const el=f.elements[name]
+    el.parentElement.firstChild.textContent=(name==='tunLocal'?source:destination)+' · '+(ipxMode==='sit'?'IPv6':'IPv4')
+   }
+   cards.hidden=native&&!backpack
+   for(const radio of dir)radio.disabled=native&&!backpack
    route.textContent=native?'':directionText(dir.value,f.elements.source.value,f.elements.destination.value)
-   for(const [k,visible] of entries({port:!native,transport:true,portForward:!tun,tunLocal:tun,tunRemote:tun,mtu:tun,ipxProfile:tun})){
+   for(const [k,visible] of entries({visionDomain:backpack&&(method.value==='vision'||ipxMode==='sni'),port:!native,transport:true,portForward:!tun,tunLocal:tun,tunRemote:tun,mtu:tun,ipxProfile:tun})){
     const el=f.elements[k]
     el.parentElement.hidden=!visible
     el.required=visible
    }
-   const udp=method.value==='quic'||ipxMode==='udp'
-   f.elements.port.parentElement.firstChild.textContent=port+' · '+(dir.value==='reverse'?source:destination)+' · '+(udp?'UDP':'TCP')
-   hint.textContent=backpack?t('This Backpack build supports Reverse only. Start installs Backpack automatically. Restrict the source port to the destination IP. Encryption is not guaranteed.','این نسخه Backpack فقط Reverse را پشتیبانی می‌کند. Backpack هنگام شروع خودکار نصب می‌شود. پورت مبدأ را به IP مقصد محدود کنید. رمزنگاری تضمین نمی‌شود.'):
+   const udp=(direct&&!['xdi','sni'].includes(ipxMode))||['quic','udp','kcp'].includes(method.value)||ipxMode==='udp'
+   f.elements.port.parentElement.firstChild.textContent=port+' · '+(dir.value==='reverse'?source:destination)+' · '+(ipxMode==='xdi'||method.value==='xdi'?'ICMP':udp?'UDP':'TCP')
+   const version='Backpack '+catalog.Backpack.version+' · '
+   hint.textContent=direct?version+(['awg','masque','sni','xdi'].includes(ipxMode)?t('Encrypted point-to-point link.','ارتباط نقطه‌به‌نقطه رمزنگاری‌شده.'):t('Unencrypted. Protected networks only.','بدون رمزنگاری، فقط برای شبکه محافظت‌شده.'))+
+     t(' Creates a private host route. MTU 1280–1380. Test after starting.',' مسیر خصوصی تک‌میزبان ایجاد می‌شود. MTU بین ۱۲۸۰ و ۱۳۸۰. تست پس از شروع.')+
+     (['xdi','sni'].includes(ipxMode)?t(' Needs raw network access. SNI may manage firewall rules.',' به دسترسی ویژهٔ شبکه نیاز دارد. SNI ممکن است قوانین فایروال را مدیریت کند.'):'')+
+     (ipxMode==='sit'?t(' Use private IPv6 addresses.',' از آدرس‌های خصوصی IPv6 استفاده کنید.'):ipxMode==='ip6gre'?t(' Both servers need public IPv6.',' هر دو سرور به IPv6 عمومی نیاز دارند.'):''):
+    raw?version+t('Requires privileged networking. PCK manages its own firewall rules. Test after starting with an unused first target port.','نیازمند مجوز ویژهٔ شبکه است. PCK قوانین فایروال خودش را مدیریت می‌کند. پس از شروع، با پورت مقصد اول آزاد تست کنید.'):
+    backpack?version+t('Start installs or updates both endpoints. Restrict the listener to the peer.','هنگام شروع، موتور روی دو سرور نصب یا به‌روز می‌شود. دسترسی را به سرور مقابل محدود کنید.')+
+     (method.value==='udp'?t(' UDP forwards only.',' فقط انتقال UDP.'):'')+
+     (['tcp','tcpmux','ws','wsmux','udp'].includes(method.value)?t(' Payload may be unencrypted.',' ممکن است داده‌ها رمزنگاری نشوند.'):''):
     native?(ipxMode==='gre'?'GRE (47)':'IPIP (4)')+t(' · No encryption or authentication. Protected networks only. Requires kernel support, verified root SSH and an unused peer /32. MTU up to 1476. No firewall changes.',' · بدون رمزنگاری و احراز هویت، فقط شبکه محافظت‌شده. نیازمند پشتیبانی کرنل، دسترسی root در هر دو سمت و آدرس آزاد /32 است. حداکثر MTU برابر ۱۴۷۶ است. فایروال تغییر نمی‌کند.'):
     tun?(ipxMode==='udp'?'QUIC / UDP · mTLS · ':'TCP · mTLS · ')+t('Point-to-point IPv4 only. Creates a TUN device and a route to the private peer /32. Use unused private addresses. No IP forwarding or default route change.','فقط ارتباط IPv4 نقطه‌به‌نقطه. رابط TUN و مسیر /32 به طرف مقابل ایجاد می‌شود. از آدرس خصوصی آزاد استفاده کنید. مسیر پیش‌فرض و IP forwarding تغییر نمی‌کند.'):
     (udp?'QUIC · ':'TCP · ')+t('Mutual TLS. Requires verified root SSH and access to the indicated port from the peer. The local forward stays on the source. No firewall changes.','TLS دوطرفه. دسترسی root، SSH تأییدشده و دسترسی از سمت مقابل به پورت مشخص‌شده لازم است. پورت محلی روی مبدأ می‌ماند. فایروال تغییر نمی‌کند.')
@@ -2126,13 +2156,20 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   })
   const testPort=add(add(modal,'label',t('Connection port (optional)','پورت اتصال (اختیاری)')),'input','')
   Object.assign(testPort,{name:'testPort',type:'number',min:1024,max:65535,step:1,placeholder:'46123',dir:'ltr'})
-  add(modal,'p',t('Direct listens on the destination. Reverse listens on the source. Only the peer IP is allowed during each test. Default port 46123, UDP for QUIC and TCP otherwise. Rules are removed afterwards. Requires verified SSH and iptables. Ranked by 1 MiB download and RTT.','در Direct پورت روی مقصد و در Reverse روی مبدأ باز می‌شود. فقط IP طرف مقابل حین تست مجاز است. پورت پیش‌فرض ۴۶۱۲۳ است. QUIC از UDP و بقیه از TCP استفاده می‌کنند. قوانین در پایان حذف می‌شوند. SSH تأییدشده و iptables لازم است. رتبه‌بندی براساس دانلود ۱ مگابایت و تأخیر است.'))
+  add(modal,'p',t('Direct listens on the destination. Reverse listens on the source. Only the peer IP is allowed during each test. Default port 46123, UDP for QUIC, KCP and UDP modes, TCP otherwise. Rules are removed afterwards. Requires verified SSH and iptables. Ranked by download and RTT. UDP uses datagrams.','در Direct پورت روی مقصد و در Reverse روی مبدأ باز می‌شود. فقط IP طرف مقابل حین تست مجاز است. پورت پیش‌فرض ۴۶۱۲۳ است. QUIC، KCP و UDP از UDP و بقیه از TCP استفاده می‌کنند. قوانین در پایان حذف می‌شوند. SSH تأییدشده و iptables لازم است. رتبه‌بندی براساس دانلود و تأخیر است. UDP با دیتاگرام سنجیده می‌شود.'))
   if(!s.trialsEnabled)add(modal,'aside',t('Temporary starts are disabled. Existing forwards can still be tested.','اجرای موقت غیرفعال است. تست مسیرهای موجود همچنان امکان‌پذیر است.'))
+  const domain=add(add(modal,'label',t('Your HTTPS domain for Vision','دامنه HTTPS متعلق به شما برای Vision')),'input','')
+  domain.dir='ltr'
+  domain.parentElement.hidden=true
   const choices=box(modal,'choices'),error=box(modal,'error'),results=box(modal,'results')
   const run=action(modal,t('Run selected tests','اجرای تست‌های انتخابی'),async()=>{
    const selected=[...choices.querySelectorAll('input:checked')]
    if(!testPort.reportValidity())return
    const pair={source:from.value,destination:to.value}
+   if(selected.some(el=>el.value==='backpack:vision')){
+    if(!domain.value.trim()){notify(messages.visionDomain,'failure');return}
+    pair.visionDomain=domain.value.trim()
+   }
    if(testPort.value)pair.testPort=testPort.valueAsNumber
    error.hidden=true
    results.replaceChildren()
@@ -2183,6 +2220,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    error.hidden=true
    results.replaceChildren()
    choices.replaceChildren()
+   domain.parentElement.hidden=true
    run.disabled=from.value===to.value
    if(run.disabled){add(choices,'p',messages.endpoints);return}
    add(choices,'strong',t('Automatic temporary tests','تست موقت خودکار'))
@@ -2191,22 +2229,38 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
     if(supported){
      add(choices,'p',family.title+' · '+directionText(directionChoice,from.value,to.value))
      add(choices,'small',t('Temporary port on ','پورت موقت روی ')+endpoints[directionChoice==='reverse'?from.value:to.value])
-    }else add(choices,'p',t('Backpack requires Reverse.','برای Backpack حالت Reverse را انتخاب کنید.'))
+    }else add(choices,'p',t('Backpack Direct links are tested below once active.','تست حالت‌های Direct بک‌پک در پایین، پس از شروع انجام می‌شود.'))
     const group=box(choices,'trial-options')
     for(const [value,item] of trials){
      if(item.kind!==kind)continue
      const label=add(group,'label',item.name)
      const check=add(label,'input','')
+     if(value==='backpack:vision')check.onchange=()=>{domain.parentElement.hidden=!check.checked}
      check.type='checkbox';check.dataset.trial='1';check.value=value;check.disabled=!supported||!s.trialsEnabled
     }
    }
    add(choices,'strong',t('TUN · test active links','TUN · تست تونل‌های فعال'))
    add(choices,'p',t('Start a link first to test its private route. No temporary routes or firewall changes.','برای تست مسیر خصوصی، ابتدا تونل را فعال کنید. مسیر موقت یا تغییر فایروال ایجاد نمی‌شود.'))
+   add(choices,'strong',t('Backpack · test active forwards','Backpack · تست فورواردهای فعال'))
+   add(choices,'p',t('The first target port must be unused. No service is stopped.','اولین پورت مقصد باید آزاد باشد. هیچ سرویسی متوقف نمی‌شود.'))
+   for(const transport of catalog.Backpack.activeOnly){
+    action(choices,'Backpack / '+catalog.Backpack.modes[transport]+' · '+t('Create','ساخت'),()=>profile('',{kind:'Backpack',transport,source:from.value,destination:to.value}))
+   }
+   for(const [id,v] of entries(s.tunnels)){
+    if(v.kind!=='Backpack'||!catalog.Backpack.activeOnly.includes(v.transport)||v.status!=='running'||v.source!==from.value||v.destination!==to.value)continue
+    const input=add(add(choices,'label',mode(v)+' · '+v.forward+' → '+v.target),'input','')
+    input.type='checkbox';input.value=id
+   }
+   add(choices,'strong','Backpack '+catalog.Backpack.version+' · Direct')
+   for(const [ipx,label] of entries(catalog.Backpack.ipx)){
+    action(choices,'Backpack / '+label+' · '+t('Create','ساخت'),()=>profile('',{kind:'Backpack',transport:'tun',ipxProfile:ipx,direction:'direct',managed:true,source:from.value,destination:to.value}))
+   }
+   add(choices,'strong','backhaul')
    for(const [ipx,label] of entries(catalog.Lightnet.ipx)){
     action(choices,'TUN / '+label+' · '+t('Create','ساخت'),()=>profile('',{kind:'Lightnet',transport:'tun',ipxProfile:ipx,direction:directionChoice,managed:true,source:from.value,destination:to.value}))
    }
    for(const [id,v] of entries(s.tunnels)){
-    if(v.kind!=='Lightnet'||v.transport!=='tun'||v.status!=='running'||v.source!==from.value||v.destination!==to.value)continue
+    if(!catalog[v.kind]||v.transport!=='tun'||v.status!=='running'||v.source!==from.value||v.destination!==to.value)continue
     const label=add(choices,'label',mode(v)+' · '+v.tunLocal+' → '+v.tunRemote)
     const check=add(label,'input','')
     check.type='checkbox';check.value=id
@@ -2243,8 +2297,8 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
  add(only,'span',t('Running only','فقط فعال‌ها'))
  action(filters,t('Refresh','به‌روزرسانی'),()=>location.reload())
  const help=action(filters,'?',()=>askPanel(pages.topology,
-  t('Choose Edit and use the arrows to reorder servers on this device. Select a line for details. TUN uses ICMP, Direct uses TCP connect and Reverse uses socket RTT. A dash means no reading. QUIC shows service status only.',
-    'با ویرایش و فلش‌ها ترتیب سرورها را روی این دستگاه تغییر دهید. برای جزئیات روی خط بزنید. تأخیر TUN با ICMP، مستقیم با اتصال TCP و معکوس با RTT سوکت سنجیده می‌شود. خط تیره یعنی داده‌ای موجود نیست. برای QUIC فقط وضعیت سرویس نمایش داده می‌شود.')))
+  t('Choose Edit and use the arrows to reorder servers on this device. Select a line for details. TUN uses ICMP, Direct uses TCP connect and Reverse uses socket RTT. A dash means no reading. QUIC, KCP and UDP show service status only.',
+    'با ویرایش و فلش‌ها ترتیب سرورها را روی این دستگاه تغییر دهید. برای جزئیات روی خط بزنید. تأخیر TUN با ICMP، مستقیم با اتصال TCP و معکوس با RTT سوکت سنجیده می‌شود. خط تیره یعنی داده‌ای موجود نیست. برای QUIC، KCP و UDP فقط وضعیت سرویس نمایش داده می‌شود.')))
  help.title=t('Map guide','راهنمای نقشه')
  help.setAttribute('aria-label',help.title)
  const graphProfiles=profiles.map(([id,v])=>[id,{...v}])
@@ -2434,7 +2488,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   for(const links of pairs.values())links.forEach((v,index)=>{
    const reverse=directionOf(v)==='reverse'
    const [a,b]=reverse?[v.destination,v.source]:[v.source,v.destination]
-   const both=['gre','ipip'].includes(v.ipxProfile)||!directionOf(v)
+   const both=['gre','ip6gre','xgre','ipip','sit'].includes(v.ipxProfile)||!directionOf(v)
    const [left,y]=positions.get(a),[right,z]=positions.get(b)
    const same=Math.abs(left-right)<(compact.matches?112:128)
    const sign=same?((left+right)<w?1:-1):Math.sign(right-left)
@@ -2656,9 +2710,10 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    action(menu,t('Inspect','جزئیات'),()=>{
     modal.replaceChildren()
     add(modal,'h2',mode(v))
-    const details=[['ID',id],[source,endpoints[v.source]],[destination,endpoints[v.destination]],...(['gre','ipip'].includes(v.ipxProfile)?[]:[[port,v.port]]),
+    const details=[['ID',id],[source,endpoints[v.source]],[destination,endpoints[v.destination]],...(['gre','ip6gre','xgre','ipip','sit'].includes(v.ipxProfile)?[]:[[port,v.port]]),
      ...(v.transport==='tun'?[[source+' TUN',v.tunLocal||'—'],[destination+' TUN',v.tunRemote||'—'],['MTU',v.mtu||'—']]:[[forward,forwarding(v)]]),
      ...(v.ipxProfile?[['IPX',v.ipxProfile.toUpperCase()]]:[]),
+     ...(v.kind==='Backpack'?[[t('Available engine','موتور در دسترس'),catalog.Backpack.version],[t('Last successful start','نسخه در آخرین شروع موفق'),v.lastEngineVersion||'—']]:[]),
      [t('Last check','آخرین بررسی'),date(v.checked)],[lastError,v.error||'—']]
     for(const [k,val] of details)add(modal,'p',k+' · '+val)
     action(modal,t('Close','بستن'),()=>modal.close())
@@ -2770,7 +2825,7 @@ Object.assign(messages,{
  forwardLimit:t('Maximum 256 source ports.','حداکثر ۲۵۶ پورت مبدأ مجاز است.'),
  forwardConflict:t('Tunnel port conflicts with a forward on the listening server.','پورت تونل در سرور شنونده با یکی از پورت‌های انتقال تداخل دارد.'),
  badDirection:t('Unsupported connection direction.','این جهت اتصال پشتیبانی نمی‌شود.'),
- linkIP:t('Use verified public IPv4 addresses.','از آدرس IPv4 عمومی تأییدشده استفاده کنید.'),
+ linkIP:t('Use verified public IPv4 addresses, or IPv6 for IP6GRE.','از IPv4 عمومی تأییدشده و برای IP6GRE از IPv6 استفاده کنید.'),
  backpackMissing:t('The verified Backpack executable is required on both hosts.','فایل اجرایی تأییدشده Backpack روی هر دو سرور لازم است.'),
  installHost:t('Both hosts need root SSH, x86-64 Linux and systemd.','هر دو سرور باید SSH با دسترسی root و لینوکس x86-64 با systemd داشته باشند.'),
  installTun:t('Check iproute2 and /dev/net/tun on both hosts.','iproute2 و دسترسی به /dev/net/tun را روی هر دو سرور بررسی کنید.'),
@@ -2780,13 +2835,17 @@ Object.assign(messages,{
  stopFailed:t('Stop unconfirmed. Verify both servers.','توقف تأیید نشد. هر دو سرور را بررسی کنید.'),
  testsOff:t('Temporary tests disabled','تست موقت غیرفعال است'),
  engineAccess:t('Panel cannot read the engine file. Check permissions on the engines directory and file.','پنل نمی‌تواند فایل موتور را بخواند. مجوزهای پوشهٔ engines و فایل موتور را بررسی کنید.'),
- missingEngine:t('Engine file missing. Backpack requires a compatible engines/backpack file.','فایل موتور موجود نیست. برای Backpack فایل سازگار engines/backpack لازم است.'),
+ missingEngine:t('Engine missing. Run the panel updater to download the verified release.','فایل موتور موجود نیست. برای دریافت نسخهٔ تأییدشده به‌روزرسانی را اجرا کنید.'),
  wrongEngine:t('Engine checksum mismatch','نسخه فایل اجرایی تأیید نشد'),
  firewall:t('Cannot enforce peer-only access. Check iptables privileges.','محدودیت IP اعمال نشد. دسترسی iptables سرور شنونده را بررسی کنید.'),
  portBusy:t('Listener IP or port unavailable. Choose another port.','آدرس یا پورت سرور شنونده در دسترس نیست. پورت دیگری وارد کنید.'),
  nativeMTU:t('GRE and IPIP require MTU 576–1476.','برای GRE و IPIP مقدار MTU را از ۵۷۶ تا ۱۴۷۶ وارد کنید.'),
  tunCheck:t('Check the private peer route, interface and Python 3 on the destination.','مسیر خصوصی، رابط تونل و پایتون ۳ را روی مقصد بررسی کنید.'),
  tunAddress:t('Choose distinct private IPv4 addresses in one private range.','دو آدرس IPv4 خصوصی متفاوت از یک محدوده خصوصی وارد کنید.'),
+ missingHelper:t('Missing HTTPS helper. Run the updater to repair engine files.','فایل کمکی HTTPS موجود نیست. برای بازیابی، پنل را به‌روز کنید.'),
+ visionDomain:t('Enter your own HTTPS domain.','دامنه HTTPS متعلق به خودتان را وارد کنید.'),
+ bpAddress:t('SIT requires two distinct private IPv6 addresses.','برای SIT دو آدرس خصوصی IPv6 متفاوت وارد کنید.'),
+ bpMTU:t('Backpack MTU must be 1280–1380.','MTU بک‌پک باید بین ۱۲۸۰ و ۱۳۸۰ باشد.'),
  tunMTU:t('MTU must be between 576 and 1500.','MTU باید از ۵۷۶ تا ۱۵۰۰ باشد.'),
  unsupported:t('Unsupported by this engine version.','این نسخه از موتور پشتیبانی نمی‌کند.'),
  engineExit:t('Startup failed. Check the selected port and dependencies.','اجرا ناموفق بود. پورت انتخابی و پیش‌نیازها را بررسی کنید.'),

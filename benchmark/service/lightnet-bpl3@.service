@@ -1,0 +1,32 @@
+[Unit]
+Description=Lightnet Backpack direct %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=root
+WorkingDirectory=/etc/lightnet-links/%i
+LoadCredential=backpack.toml:/etc/lightnet-links/%i/backpack.toml
+ExecStart=/opt/lightnet/bin/backpack-2.1.0 -c ${CREDENTIALS_DIRECTORY}/backpack.toml
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=no
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+TemporaryFileSystem=/run/backpack:rw,mode=0700
+ProtectKernelTunables=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_PACKET
+MemoryMax=256M
+TasksMax=128
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target

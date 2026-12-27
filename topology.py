@@ -28,8 +28,12 @@ def inspect(job):
         cfg = json.loads((pathlib.Path('/etc/lightnet-links')/key/'config.json').read_text())
         if cfg.get('Peer') != peer:
             return 'unknown'
-        if family in ('native','tun'):
+        if family in ('native','tun','bpnet','bpl3'):
             dev = 'ln'+(key[:12] if family=='native' else str(port))
+            if family in ('bpnet','bpl3'):
+                dev=cfg.get('Device','')
+                if dev not in ('bp'+key[:9],'bpawg'+key[:9]):
+                    return 'unknown'
             if not (pathlib.Path('/sys/class/net')/dev).exists():
                 return 'down'
             if probe:
@@ -102,7 +106,7 @@ def snapshot(directory,state,tokens,enabled,after):
         try:
             cfg=inventory.profile(v,servers)
             ids=[cfg['source'],cfg['destination']]
-            ips=[ipaddress.IPv4Address(servers[i]['address']) for i in ids]
+            ips=[ipaddress.ip_address(servers[i]['address']) for i in ids]
             if not inventory.managed(cfg) or any(not ip.is_global or ip.is_multicast for ip in ips):
                 continue
             if any(not servers[i].get('sshChecked') or servers[i].get('sample') or
@@ -112,8 +116,13 @@ def snapshot(directory,state,tokens,enabled,after):
             family='backpack' if cfg['kind']=='Backpack' else 'link'
             if mode=='tun':
                 family='native' if cfg.get('ipxProfile') in ('gre','ipip') else 'tun'
+                if cfg['kind']=='Backpack':
+                    family='bpl3' if cfg.get('ipxProfile') in ('xdi','sni') else 'bpnet'
                 probes=[cfg['tunRemote'],None]
-            elif mode=='quic':
+            elif family=='backpack' and mode in inventory.TUNNEL_CATALOG['Backpack']['activeOnly']:
+                family='bpraw'
+                probes=[None,None]
+            elif mode in inventory.UDP_MODES:
                 probes=[None,None]
             elif inventory.direction(cfg)=='reverse':
                 probes=[None,'session']

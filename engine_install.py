@@ -11,12 +11,15 @@ import sys
 import tempfile
 
 FILES = {
+    'backpack_exec.py': ('usr/local/libexec/lightnet-backpack',0o755),
     'control.py': ('usr/local/libexec/lightnet-control',0o700),
     'native.py': ('usr/local/libexec/lightnet-native',0o700),
     'lightnet-link': ('usr/local/libexec/lightnet-link',0o755),
-    'backpack': ('opt/lightnet/bin/backpack',0o755),
+    'backpack': ('opt/lightnet/bin/backpack-2.1.0',0o755),
 }
-for family in ('link','native','tun','backpack'):
+for name in ('xray','naive','sing-box','libcronet.so'):
+    FILES[name]=('opt/lightnet/bin/bp210/'+name,0o755)
+for family in ('link','native','tun','backpack','bpnet','bpraw','bpl3'):
     unit='lightnet-'+family+'@.service'
     FILES[unit]=('etc/systemd/system/'+unit,0o644)
 
@@ -30,7 +33,8 @@ def needed(root,manifest):
     for name,(size,checksum) in manifest.items():
         relative,mode=FILES[name]
         path=root/relative
-        if not 0<size<=32000000:
+        limit={'sing-box':81297637,'xray':36577406,'backpack':36535496}.get(name,32000000)
+        if not 0<size<=limit:
             raise ValueError()
         for parent in path.parents:
             if parent==root:
@@ -96,7 +100,7 @@ def main():
     os.umask(0o022)
     stream=sys.stdin.buffer
     op,manifest=json.loads(stream.readline(8192))
-    if 'native.py' in manifest or 'lightnet-tun@.service' in manifest:
+    if 'lightnet-bpl3@.service' in manifest or 'lightnet-bpnet@.service' in manifest or 'native.py' in manifest or 'lightnet-tun@.service' in manifest:
         if not shutil.which('ip') or ('lightnet-tun@.service' in manifest and not Path('/dev/net/tun').exists()):
             return 'installTun'
     root=Path('/')

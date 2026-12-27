@@ -28,6 +28,14 @@ class TestPanel(unittest.TestCase):
         assert not result.exit_code
 
     def setUp(self):
+        # Each scenario (including its restarted Flask subprocess) owns its
+        # inventory, credentials and provider fixtures.
+        import shutil
+        from pathlib import Path
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        shutil.copyfile(Path(app.config['DATA'])/'light.db', Path(folder)/'light.db')
+        self.enterContext(patch.dict(os.environ, DATA=folder))
+        self.enterContext(patch.dict(app.config, DATA=folder))
         self.client = app.test_client()
         self.post("login",username="admin",password=self.password)
         guard = patch("requests.request",side_effect=AssertionError)
@@ -153,7 +161,7 @@ class TestPanel(unittest.TestCase):
             self.assertEqual((restored['status'],restored['error']),('stopped','serviceFailed'))
 
         with patch.dict(app.config,SSH_ENABLED=True),patch('links.remote',side_effect=remote):
-            for mode in ('tcp','tcpmux','ws','wsmux','quic'):
+            for mode in ('tcp','tcpmux','ws','wsmux','quic','wss','wssmux','stealth','kcp','udp'):
                 key=confirmed('tunnel',**dict(settings,kind='Backpack',transport=mode))['id']
                 for op in ('start','restart','stop'):
                     status=confirmed('link',id=key,action=op)['status']
@@ -472,8 +480,18 @@ class TestPanel(unittest.TestCase):
             self.assertEqual(page.locator("[name=kind] option").all_text_contents(),["backhaul","Backpack"])
             page.select_option("[name=kind]","Backpack")
             backpack_labels=page.locator("[name=transport] option").all_text_contents()
-            self.assertEqual(backpack_labels,["TCP","TCPMux","WS","WSMux","QUIC"])
+            self.assertEqual(backpack_labels[-4:],["PCK","XDI","PCK Direct","Direct · L3"])
+            del backpack_labels[-4:]
+            self.assertEqual(backpack_labels,["TCP","TCPMux","WS","WSMux","QUIC","WSS","WSSMux","Stealth","KCP + FEC","UDP","Native","XHTTP","Vision"])
+            page.select_option("[name=transport]","vision")
+            self.assertTrue(page.is_visible("[name=visionDomain]"))
+            page.select_option("[name=transport]","tun")
+            self.assertEqual(page.input_value("[name=direction]:checked"),"direct")
+            self.assertEqual(page.locator("[name=ipxProfile] option").count(),11)
+            page.select_option("[name=ipxProfile]","sit")
+            self.assertEqual(page.input_value("[name=tunLocal]"),"fd77::1")
             page.select_option("[name=transport]","wsmux")
+            self.assertFalse(page.is_visible("[name=visionDomain]"))
             self.assertTrue(page.is_visible("[name=portForward]"))
             choices=page.locator("[name=source] option").all_text_contents()
             self.assertEqual(len(choices),1)
@@ -568,7 +586,12 @@ class TestPanel(unittest.TestCase):
             self.assertEqual(page.input_value("[name=kind]"),"Backpack")
             self.assertEqual(page.input_value("[name=transport]"),"quic")
             self.assertEqual(page.input_value("[name=direction]:checked"),"reverse")
-            self.assertTrue(page.is_disabled("[name=direction][value=direct]"))
+            self.assertTrue(page.is_enabled("[name=direction][value=direct]"))
+            page.locator('.direction-cards label').first.click()
+            self.assertEqual(page.input_value("[name=transport]"),"tun")
+            self.assertTrue(page.is_visible("[name=ipxProfile]"))
+            page.locator('.direction-cards label').last.click()
+            self.assertEqual(page.input_value("[name=transport]"),"tcp")
             self.assertEqual(page.input_value("[name=source]"),previous[0])
             self.assertEqual(page.input_value("[name=destination]"),previous[1])
             self.assertEqual(page.input_value("[name=port]"),"47659")
@@ -916,7 +939,7 @@ class TestPanel(unittest.TestCase):
         import json
         import server_access as ssh
         from app import connect, pack
-        from ssh_fixture import Echo
+        from tests.ssh_fixture import Echo
         password=secrets.token_urlsafe()+" آزمایش"
         peer=Echo(password)
         self.addCleanup(peer.listener.close)
@@ -1655,7 +1678,7 @@ class TestPanel(unittest.TestCase):
             browser.close()
 
     def test_zzz_vm_browser(self):
-        from test_vm_cloud import fixture, MANAGE, DOPRAX
+        from tests.test_vm_cloud import fixture, MANAGE, DOPRAX
         ids={}
         for provider in [MANAGE,DOPRAX]:
             ids[provider]=self.post('account',provider=provider,label='UI '+provider,manage=True,token=secrets.token_urlsafe())['id']
@@ -1715,7 +1738,7 @@ class TestPanel(unittest.TestCase):
             browser.close()
 
     def test_zzz_vm_create(self):
-        from test_vm_cloud import MANAGE,DOPRAX,UID,fixture
+        from tests.test_vm_cloud import MANAGE,DOPRAX,UID,fixture
         for provider in [MANAGE,DOPRAX]:
             dop=provider==DOPRAX
             aid=self.post('account',provider=provider,label='Create '+provider,manage=True,token=secrets.token_urlsafe())['id']
@@ -1744,7 +1767,7 @@ class TestPanel(unittest.TestCase):
     def test_zzzz_doprax_password_import(self):
         import provision,server_access
         from app import connect
-        from test_vm_cloud import fixture,UID
+        from tests.test_vm_cloud import fixture,UID
         aid=self.post('account',provider='Doprax',label='VM import',token=secrets.token_urlsafe())['id']
         def replies(*args,**kwargs):
             result=fixture(*args,**kwargs)
@@ -1768,7 +1791,7 @@ class TestPanel(unittest.TestCase):
     def test_zzzz_manage_import(self):
         import provision,server_access,provider_bridge,vm_cloud
         from app import connect
-        from test_vm_cloud import fixture
+        from tests.test_vm_cloud import fixture
         aid=self.post('account',provider='ManageIt',label='SSH import',token=secrets.token_urlsafe())['id']
         sid=aid+'-project.imported'
         password=secrets.token_urlsafe()
@@ -1875,8 +1898,8 @@ class TestPanel(unittest.TestCase):
             self.assertEqual(server_access.read_access(app.config['DATA'],sid,state['servers'][sid],stored)['password'],password)
 
     def test_zzzz_manage_browser(self):
-        from ssh_fixture import Echo
-        from test_vm_cloud import fixture
+        from tests.ssh_fixture import Echo
+        from tests.test_vm_cloud import fixture
         password=secrets.token_urlsafe()
         peer=Echo(password)
         self.addCleanup(peer.listener.close)

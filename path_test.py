@@ -9,7 +9,10 @@ import shlex
 import threading
 import server_access as ssh
 import links
-from inventory import TRIAL_MODES as MODES, TUNNEL_CATALOG, managed, direction as get_direction, profile as validate_profile
+import backpack_config
+import bp_assets
+import inventory
+from inventory import UDP_MODES, TRIAL_MODES as MODES, TUNNEL_CATALOG, managed, direction as get_direction, profile as validate_profile
 import re
 from adapters import Failure, check
 
@@ -31,7 +34,7 @@ if tun:
     if len(route)!=1 or route[0].get('dev')!=dev:
         sys.exit(1)
 def endpoint():
-    sock=socket.socket()
+    sock=socket.socket(socket.AF_INET6 if tun and ':' in local else socket.AF_INET)
     if tun:
         sock.setsockopt(socket.SOL_SOCKET,socket.SO_BINDTODEVICE,dev.encode()+b'\\0')
         sock.bind((local,0))
@@ -62,8 +65,22 @@ with endpoint() as listener:
             conn.sendall(payload)
 """
 CLIENT = COMMON + """
-with endpoint() as conn:
-    conn.connect((peer,addr[1]) if tun else addr)
+def connect_ready():
+    # The helper can start before its authenticated forward begins listening.
+    # Retry only local connection refusal, never replay a challenge or payload.
+    deadline=time.monotonic()+7
+    while True:
+        conn=endpoint()
+        try:
+            conn.connect((peer,addr[1]) if tun else addr)
+            return conn
+        except ConnectionRefusedError:
+            conn.close()
+            if not temporary or time.monotonic()>=deadline:
+                raise
+            time.sleep(.15)
+
+with connect_ready() as conn:
     if temporary:
         conn.sendall(b'L')
     stream = conn.makefile('rb')
@@ -103,6 +120,66 @@ if m: print(m[1].decode())
 """
 
 
+# UDP does not provide a stream. Verify the return path using a random challenge
+# before requesting bounded, numbered batches. Count only distinct valid packets.
+UDP_RECEIVER = COMMON + """
+with socket.socket(type=socket.SOCK_DGRAM) as sock:
+    sock.bind(addr)
+    sock.settimeout(8)
+    print('ready',flush=True)
+    data, remote = sock.recvfrom(128)
+    if data!=b'L':
+        sys.exit(1)
+    sock.sendto(challenge,remote)
+    sock.connect(remote)
+    payload=os.urandom(1000)
+    for i in range(5):
+        if sock.recv(128)!=challenge+b'?':
+            sys.exit(1)
+        sock.send(b'!')
+    for batch in range(32):
+        if sock.recv(128)!=challenge+bytes([batch]):
+            sys.exit(1)
+        for i in range(32):
+            sock.send(bytes([batch,i])+payload)
+"""
+UDP_CLIENT = COMMON + """
+with socket.socket(type=socket.SOCK_DGRAM) as sock:
+    sock.connect(addr)
+    sock.send(b'L')
+    if sock.recv(128)!=challenge:
+        sys.exit(1)
+    samples=[]
+    for i in range(5):
+        start=time.monotonic()
+        sock.send(challenge+b'?')
+        if sock.recv(128)!=b'!':
+            sys.exit(1)
+        samples.append((time.monotonic()-start)*1000)
+    start=time.monotonic()
+    received=set()
+    for batch in range(32):
+        sock.send(challenge+bytes([batch]))
+        deadline=time.monotonic()+max(.25,statistics.median(samples)/250)
+        while time.monotonic()<deadline:
+            sock.settimeout(max(.001,deadline-time.monotonic()))
+            try:
+                packet=sock.recv(1200)
+            except socket.timeout:
+                break
+            if len(packet)==1002 and packet[0]<=batch and packet[1]<32:
+                received.add(packet[:2])
+                if packet[:2]==bytes([batch,31]):
+                    break
+    if received:
+        print(json.dumps([round(statistics.median(samples),2),round(len(received)*.008/(time.monotonic()-start),2)]))
+"""
+
+
+def scripts(mode):
+    return (UDP_RECEIVER,UDP_CLIENT) if mode=='udp' else (RECEIVER,CLIENT)
+
+
 def start(transport, script, *args):
     channel = transport.open_session(timeout=5)
     channel.settimeout(18)
@@ -114,7 +191,7 @@ def line(channel):
     return channel.makefile('rb').readline(128).strip()
 
 
-WORKER = Path(__file__).with_name('bench_worker.py').read_text()
+WORKER = Path(bp_assets.__file__).read_text()+Path(__file__).with_name('bench_worker.py').read_text()
 
 
 def expect(stream,status):
@@ -134,8 +211,16 @@ def stage(stack,transport,name,config,guard):
         channel.sendall((str(len(payload))+'\n').encode())
         for offset in range(0,len(payload),65536):
             channel.sendall(payload[offset:offset+65536])
-        expect(stream,b'staged')
-    elif status!=b'staged':
+        status=stream.readline(64).strip()
+    if name=='backpack' and 'config.json' in config:
+        meta=json.loads(config['config.json'])
+        for helper in bp_assets.companions(meta.get('Helper'),meta.get('Side')):
+            if status==b'need:'+helper.encode():
+                payload=links.helper_bytes(helper)
+                for offset in range(0,len(payload),65536):
+                    channel.sendall(payload[offset:offset+65536])
+                status=stream.readline(64).strip()
+    if status!=b'staged':
         raise Failure('wrongEngine' if status==b'wrongEngine' else 'engineExit')
     return channel,stream
 
@@ -154,10 +239,12 @@ def engine(channel,stream):
             raise Failure('cleanup') from None
 
 
-def temporary(stack,src,dst,ip,port,name,mode,target,peer=None,test_port=46123,direction=None):
+def temporary(stack,src,dst,ip,port,name,mode,target,peer=None,test_port=46123,direction=None,domain=None):
     check(mode in MODES.get(name,()))
     kind=next(k for k,v in TUNNEL_CATALOG.items() if v['engine']==name)
     profile=dict(kind=kind,transport=mode,port=test_port,forward=port,target=target)
+    if mode=='vision':
+        profile['visionDomain']=domain
     if direction is not None:
         profile['direction']=direction
     listener=0 if get_direction(profile)=='reverse' else 1
@@ -169,7 +256,7 @@ def temporary(stack,src,dst,ip,port,name,mode,target,peer=None,test_port=46123,d
     for i in (listener,1-listener):
         guard=None
         if peer and i==listener:
-            guard=[addresses[i],addresses[1-i],test_port,'udp' if mode=='quic' else 'tcp']
+            guard=[addresses[i],addresses[1-i],test_port,'udp' if mode in UDP_MODES else 'tcp']
         staged.append(stage(stack,(src,dst)[i],name,files[i],guard))
     for channel,stream in staged:
         stack.enter_context(engine(channel,stream))
@@ -200,20 +287,28 @@ def measure(directory,state,tokens,data):
         check(mode in MODES.get(name,()))
         family=next(k for k,v in TUNNEL_CATALOG.items() if v['engine']==name)
         selected_direction=get_direction(dict(data,kind=family))
+        domain=inventory.vision_domain(data) if mode=='vision' else None
         test_port=selected_port(data)
         port=20000+secrets.randbelow(24000)
     profile = state['tunnels'][data['id']] if data.get('id') else None
-    tun=profile is not None and profile['kind']=='Lightnet' and profile.get('transport')=='tun'
+    tun=profile is not None and profile['kind'] in ('Lightnet','Backpack') and profile.get('transport')=='tun'
     if tun:
         check(re.fullmatch('[a-f0-9]{24}',data['id']) and profile['status']=='running')
         cfg=validate_profile(profile,servers)
-        check(cfg['kind']=='Lightnet' and cfg['transport']=='tun')
+        check(managed(cfg) and cfg['transport']=='tun')
         dev='ln'+(data['id'][:12] if cfg['ipxProfile'] in ('gre','ipip') else str(cfg['port']))
+        if cfg['kind']=='Backpack':
+            dev=backpack_config.device(data['id'],cfg['ipxProfile'])
         local,peer_ip=cfg['tunLocal'],cfg['tunRemote']
         port=0
     if profile is not None:
         check(profile['source']==a and profile['destination']==b)
-    if profile is not None and not tun:
+    active=profile is not None and profile['kind']=='Backpack' and profile.get('transport') in TUNNEL_CATALOG['Backpack']['activeOnly']
+    if active:
+        check(profile.get('status')=='running' and managed(profile))
+        cfg=validate_profile(profile,servers)
+        port=cfg['forward']
+    elif profile is not None and not tun:
         check(not managed(profile) and profile['kind'] in ('Backhaul','Backpack'))
         port = profile.get('forward')
         check(type(port) is int and 1024 <= port <= 65535)
@@ -232,13 +327,16 @@ def measure(directory,state,tokens,data):
                     return dict(ping=float(value) if value else None)
             nonce = secrets.token_hex(24)
             target=port if trial is None else 44000+secrets.randbelow(2000)
-            flags=('temporary',) if trial is not None else ()
+            if active:
+                target=cfg['target']
+            flags=('temporary',) if trial is not None or active else ()
             with ExitStack() as stack:
                 if trial is not None:
-                    temporary(stack,src,dst,str(addr),port,name,mode,target,str(peer),test_port,selected_direction)
+                    temporary(stack,src,dst,str(addr),port,name,mode,target,str(peer),test_port,selected_direction,domain)
                 dest_args=(peer_ip,local,dev) if tun else flags
                 src_args=(local,peer_ip,dev) if tun else flags
-                receiver=stack.enter_context(start(dst,RECEIVER,target,nonce,*dest_args))
+                receive,send=scripts(mode if trial is not None else None)
+                receiver=stack.enter_context(start(dst,receive,target,nonce,*dest_args))
                 ready=line(receiver)
                 client_port=port
                 if tun:
@@ -247,7 +345,7 @@ def measure(directory,state,tokens,data):
                     client_port=int(ready)
                 elif ready!=b'ready':
                     raise Failure('listener')
-                with start(src,CLIENT,client_port,nonce,*src_args) as client:
+                with start(src,send,client_port,nonce,*src_args) as client:
                     result = line(client)
                     if not result:
                         raise Failure('noPath')

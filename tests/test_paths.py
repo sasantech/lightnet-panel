@@ -58,9 +58,9 @@ class Paths(unittest.TestCase):
         import tomllib,inventory,links
         for kind,family in inventory.TUNNEL_CATALOG.items():
             name=family['engine']
-            self.assertEqual(set(probe.MODES[name]),set(family['modes'])-{'tun'})
+            self.assertEqual(set(probe.MODES[name]),set(family['modes'])-{'tun'}-set(family.get('activeOnly',[])))
             for mode in probe.MODES[name]:
-                data=dict(kind=kind,transport=mode,port=46123,forward=22001,target=45001)
+                data=dict(kind=kind,transport=mode,visionDomain="site.example",port=46123,forward=22001,target=45001)
                 server,client=links.credentials(data,['192.0.2.1','192.0.2.2'])
                 if kind=='Lightnet':
                     a,b=[json.loads(c['config.json']) for c in (server,client)]
@@ -70,6 +70,12 @@ class Paths(unittest.TestCase):
                     self.assertEqual(a['Mode'],mode)
                     continue
                 a,b=[tomllib.loads(c['backpack.toml']) for c in (server,client)]
+                if mode in ('native','xhttp','vision'):
+                    self.assertEqual(a['server']['transport'],'tcp')
+                    helper='naive' if mode=='native' else 'xray'
+                    self.assertEqual(a['server'][helper]['listen'],b['client'][helper]['server'])
+                    self.assertEqual(a['server']['bind_addr'],b['client']['remote_addr'])
+                    continue
                 self.assertEqual(a['server']['transport'],mode)
                 self.assertEqual(a['server']['ports'],['127.0.0.1:22001=45001'])
                 self.assertEqual(b['client']['remote_addr'],'192.0.2.1:46123')

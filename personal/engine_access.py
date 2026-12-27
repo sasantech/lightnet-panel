@@ -16,7 +16,7 @@ def prepare():
             raise SystemExit('Expected a root-owned engines directory')
         os.fchown(folder, -1, GROUP)
         os.fchmod(folder, 0o2710)
-        for name in ('backpack', 'lightnet-link'):
+        for name in ('backpack', 'backpack-2.1.0', 'bp210-sing-box', 'bp210-libcronet.so', 'bp210-naive', 'bp210-xray', 'lightnet-link'):
             try:
                 fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
             except FileNotFoundError:

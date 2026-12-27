@@ -12,7 +12,7 @@ import threading
 
 ENGINES = {
     'lightnet-link':'dcd13e222c67a2d7bb5fdb66d8b6d9c5dc6ff147256d830d97a406e77e97ad76',
-    'backpack':'46a7251c864e6b15021abe75255764ee07360d1b86af80e6b36b45b6aed176a8',
+    'backpack':'68d4fc3d64c43a7cf6fe4a0d071ebfc278cddbe960d03684a0f5aff6f5d2e239',
 }
 BIN = '/opt/lightnet/bin'
 
@@ -81,15 +81,17 @@ def peer_only(address,peer,port,proto):
 
 
 def prepare(folder,engine):
-    path=os.path.join(BIN,engine)
-    if os.path.isfile(path):
+    path=os.path.join(BIN,'backpack-2.1.0' if engine=='backpack' else engine)
+    if os.path.isfile(path) and os.access(path,os.X_OK):
         with open(path,'rb') as binary:
-            if hashlib.sha256(binary.read()).hexdigest()!=ENGINES[engine]:
+            if hashlib.sha256(binary.read()).hexdigest()==ENGINES[engine]:
+                return path
+            if engine!='backpack':
                 raise BenchError('wrongEngine')
-        return path
+    # A test never modifies a stale permanent engine.
     print('need',flush=True)
     size=int(sys.stdin.buffer.readline(16))
-    if not 0<size<=32000000:
+    if not 0<size<=(36535496 if engine=='backpack' else 32000000):
         raise BenchError('missingEngine')
     payload=sys.stdin.buffer.read(size)
     if len(payload)!=size or hashlib.sha256(payload).hexdigest()!=ENGINES[engine]:
@@ -111,7 +113,7 @@ def main():
     signal.signal(signal.SIGHUP, interrupt)
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGALRM, interrupt)
-    signal.alarm(45)
+    signal.alarm(150)
     engine,config,guard=json.loads(sys.stdin.buffer.readline(16384))
     if engine not in ENGINES:
         raise BenchError('wrongEngine')
@@ -122,6 +124,32 @@ def main():
         names=['config.json','ca.crt','host.crt','host.key']
         if engine=='backpack':
             names=['backpack.toml']
+            meta=json.loads(config['config.json'])
+            if meta.get('Helper'):
+                names.extend(n for n in ('ca.crt','host.crt','host.key') if n in config)
+                helpers=companions(meta['Helper'],meta['Side'])
+                installed=os.path.join(BIN,'bp210')
+                def current(name):
+                    part=os.path.join(installed,name)
+                    if not os.path.isfile(part) or not os.access(part,os.X_OK):
+                        return False
+                    with open(part,'rb') as binary:
+                        return hashlib.sha256(binary.read()).hexdigest()==HELPERS[name][1]
+                assets=installed
+                if not all(map(current,helpers)):
+                    assets=folder
+                    for name in helpers:
+                        size,digest=HELPERS[name]
+                        print('need:'+name,flush=True)
+                        data=sys.stdin.buffer.read(size)
+                        if len(data)!=size or hashlib.sha256(data).hexdigest()!=digest:
+                            raise BenchError('wrongEngine')
+                        part=os.path.join(folder,name)
+                        with open(part,'xb') as out:
+                            out.write(data)
+                        os.chmod(part,0o555)
+                        del data
+                config['backpack.toml']=config['backpack.toml'].replace('@BIN@',assets).replace('@CRED@',folder+'/')
             command+=['-c','backpack.toml']
         for name in names:
             with open(os.path.join(folder,name),'x') as out:
@@ -132,6 +160,10 @@ def main():
                 os.chown(os.path.join(folder,name),int(uid),0)
             os.chmod(folder,0o711)
             command=['/usr/bin/setpriv','--no-new-privs','--reuid',uid,'--regid',uid,'--clear-groups',*command]
+        scratch=os.path.join(folder,'scratch')
+        os.mkdir(scratch,0o700)
+        if os.geteuid()==0:
+            os.chown(scratch,int(uid),0)
         print('staged',flush=True)
         if sys.stdin.buffer.readline(8)!=b'run\n':
             return
@@ -141,7 +173,7 @@ def main():
                 stack.enter_context(peer_only(*guard))
             with subprocess.Popen(command,cwd=folder,stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-                                  start_new_session=True,env={'PATH':'/usr/bin:/bin','HOME':folder,'CREDENTIALS_DIRECTORY':folder}) as child:
+                                  start_new_session=True,env={'PATH':'/usr/bin:/bin','HOME':scratch,'TMPDIR':scratch,'CREDENTIALS_DIRECTORY':folder}) as child:
                 failures=[]
                 def drain():
                     # Only allowlisted codes cross SSH. Never persist engine output.
@@ -152,7 +184,7 @@ def main():
                 reader=threading.Thread(target=drain,daemon=True)
                 reader.start()
                 try:
-                    time.sleep(.45)
+                    time.sleep(1.7 if engine=='backpack' and meta.get('Helper') else .45)
                     if child.poll() is not None:
                         reader.join(1)
                         raise BenchError(failures[0] if failures else 'engineExit')
@@ -162,7 +194,11 @@ def main():
                     signal.alarm(0)
                     if child.poll() is None:
                         try:
-                            os.killpg(child.pid,signal.SIGKILL)
+                            os.killpg(child.pid,signal.SIGTERM)
+                            try:
+                                child.wait(timeout=2)
+                            except subprocess.TimeoutExpired:
+                                os.killpg(child.pid,signal.SIGKILL)
                         except ProcessLookupError:
                             pass
                     child.wait()

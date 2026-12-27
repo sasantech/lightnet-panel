@@ -32,8 +32,12 @@ def entry(line):
 def unit_name(key,v):
     check(re.fullmatch('[a-f0-9]{24}',key) and inventory.managed(v))
     family='backpack' if v['kind']=='Backpack' else 'link'
+    if family=='backpack' and v.get('transport') in inventory.TUNNEL_CATALOG['Backpack']['activeOnly']:
+        family='bpraw'
     if v.get('transport')=='tun':
         family='native' if v.get('ipxProfile') in ('gre','ipip') else 'tun'
+        if v['kind']=='Backpack':
+            family='bpl3' if v.get('ipxProfile') in ('xdi','sni') else 'bpnet'
     return f'lightnet-{family}@{key}.service'
 
 

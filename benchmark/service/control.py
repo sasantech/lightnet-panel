@@ -18,6 +18,8 @@ def control(request):
         family='link'
         if cfg.get('Mode')=='backpack':
             family='backpack'
+        if cfg.get('Mode') in ('bpnet','bpraw','bpl3'):
+            family=cfg['Mode']
         if cfg.get('Mode')=='tun':
             family='native' if cfg.get('IPX') in ('gre','ipip') else 'tun'
         return f'lightnet-{family}@{name}.service'
@@ -54,14 +56,28 @@ def control(request):
         return 'serviceFailed'
     unit=unit_for(cfg)
     required={'config.json'}
-    backpack=unit.startswith('lightnet-backpack@')
+    direct=unit.startswith(('lightnet-bpnet@','lightnet-bpl3@'))
+    backpack=direct or unit.startswith(('lightnet-bpraw@','lightnet-backpack@'))
+    if direct:
+        dev=cfg['Device']
+        if dev not in ('bp'+name[:9],'bpawg'+name[:9]) or (Path('/sys/class/net')/dev).exists():
+            return 'serviceFailed'
+        if cfg['Carrier'] in ('awg','masque','xdi','sni') and not Path('/dev/net/tun').exists():
+            return 'serviceFailed'
     if backpack != (op=='startBackpack'):
         return 'serviceFailed'
     if backpack:
-        binary=Path('/opt/lightnet/bin/backpack')
-        if not binary.is_file() or not os.access(binary,os.X_OK) or hashlib.sha256(binary.read_bytes()).hexdigest()!='46a7251c864e6b15021abe75255764ee07360d1b86af80e6b36b45b6aed176a8':
+        binary=Path('/opt/lightnet/bin/backpack-2.1.0')
+        if not binary.is_file() or not os.access(binary,os.X_OK) or hashlib.sha256(binary.read_bytes()).hexdigest()!='68d4fc3d64c43a7cf6fe4a0d071ebfc278cddbe960d03684a0f5aff6f5d2e239':
             return 'backpackMissing'
         required.add('backpack.toml')
+        if cfg.get('Helper'):
+            if cfg['Helper']!='vision':
+                required.update(('host.crt','host.key') if cfg['Side']==0 else ('ca.crt',))
+            text=request['files']['backpack.toml']
+            request['files']['backpack.toml']=text.replace('@CRED@',f'/run/credentials/{unit}/bp_').replace('@BIN@','/opt/lightnet/bin/bp210')
+        if direct and cfg['Carrier']=='masque':
+            required.update(('host.crt','host.key') if 'host.key' in request['files'] else ('ca.crt',))
     elif not unit.startswith('lightnet-native@'):
         required.update(('ca.crt','host.crt','host.key'))
     if set(request['files'])!=required:
@@ -72,7 +88,15 @@ def control(request):
         else:
             (folder/filename).write_text(request['files'][filename])
     system('enable','--now').check_returncode()
-    if backpack:
+    if direct:
+        for _ in range(24):
+            if (Path('/sys/class/net')/dev).exists():
+                break
+            time.sleep(.25)
+        else:
+            system('disable','--now')
+            return 'serviceFailed'
+    elif backpack:
         time.sleep(1)
     return state()
 

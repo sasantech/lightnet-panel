@@ -52,7 +52,7 @@ def cleanup(root,key,peers,apply):
                 if cfg.get('Peer') not in peers:
                     raise ValueError('peer mismatch')
     # Stop already disables the instance. Never disable a template or reload systemd.
-    units=[f'lightnet-{family}@{key}.service' for family in ('link','tun','native','backpack')]
+    units=[f'lightnet-{family}@{key}.service' for family in ('link','tun','native','backpack','bpnet','bpraw','bpl3')]
     failed=[unit for unit in units if inspect(unit)]
     if not apply:
         return

@@ -67,17 +67,9 @@ firewall changes.
 
 ## Backpack
 
-Automatic setup copies the approved Backpack executable to
-/opt/lightnet/bin/backpack on both machines. It must be executable by the
-dynamic service user, owned by root and protected from untrusted writes.
-Manual install.sh requires this binary to be supplied separately. The helper verifies
-its digest before enabling lightnet-backpack@PROFILE_ID.service. The service
-loads a private TOML credential, with a new shared token per start. No
-certificate or encryption guarantee is implied. Use a protected network.
-Restrict the source listener port to the destination IP in advance. The
-destination connects to that listener. The source forward binds to loopback.
-Stop disables both instances. Status reports process state only. Legacy
-records without a transport require explicit editing and confirmation.
+The panel installer caches verified [Backpack 2.1.0](https://github.com/AminMGMT/BackPack/releases/tag/v2.1.0) and its Linux amd64 companions. Start and Restart provision the versioned binary at `/opt/lightnet/bin/backpack-2.1.0` on both verified endpoints. Native and Xray dependencies are selected per role. The old binary remains available to pre-upgrade instances. The standalone service package contains templates and the launcher only.
+
+The default service runs as a dynamic user. Kernel and packet modes have separate units with restricted capabilities and need kernel support. PCK and SNI can manage firewall rules. GRE, IP6GRE, FOU-GRE, XGRE, GUE-IPIP, IPIP and SIT carry unencrypted traffic. Limit listeners to the peer. Status shows service state, not measured throughput. Undirected kernel links use host routes only. Test these links after starting, using an unused private address pair. A live PCK or reverse XDI probe needs the first mapped destination port to be free.
 
 ## Multiple forwards
 

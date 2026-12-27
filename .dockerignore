@@ -7,3 +7,4 @@
 !benchmark/service/control.py
 !benchmark/service/native.py
 !benchmark/service/*.service
+!benchmark/service/backpack_exec.py

@@ -7,6 +7,7 @@ from pathlib import Path
 import pycountry
 from cryptography.fernet import Fernet
 
+import backpack_config
 import adapters
 from adapters import Failure
 
@@ -99,15 +100,26 @@ TUNNEL_CATALOG = {
                             'ws':'WSS','ws-smux':'WSSMux','ws-yamux':'XWSMux','quic':'QUIC','tun':'TUN'},
                      ipx={'tcp':'TCP','udp':'UDP · QUIC','gre':'GRE','ipip':'IPIP'}),
     'Backpack': dict(title='Backpack',engine='backpack',directions=['reverse'],
-                     modes={'tcp':'TCP','tcpmux':'TCPMux','ws':'WS','wsmux':'WSMux','quic':'QUIC'}),
+                     version='2.1.0',activeOnly=['pck','xdi','pck-direct'],ipx=backpack_config.DIRECT, modes={'tcp':'TCP','tcpmux':'TCPMux','ws':'WS','wsmux':'WSMux','quic':'QUIC',
+                       'wss':'WSS','wssmux':'WSSMux','stealth':'Stealth','kcp':'KCP + FEC','udp':'UDP','native':'Native','xhttp':'XHTTP','vision':'Vision','pck':'PCK','xdi':'XDI','pck-direct':'PCK Direct','tun':'Direct · L3'}),
 }
 SERVICE_MODES=tuple(TUNNEL_CATALOG['Lightnet']['modes'])
-TRIAL_MODES={v['engine']:tuple(k for k in v['modes'] if k!='tun') for v in TUNNEL_CATALOG.values()}
+UDP_MODES=('quic','kcp','udp')
+TRIAL_MODES={v['engine']:tuple(k for k in v['modes'] if k!='tun' and k not in v.get('activeOnly',())) for v in TUNNEL_CATALOG.values()}
 LIGHTNET_MODES=TRIAL_MODES['lightnet-link']
+
+
+def vision_domain(data):
+    value=data.get('visionDomain','')
+    if not isinstance(value,str) or len(value)>253 or not re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}',value.lower()):
+        raise Failure('visionDomain')
+    return value.lower()
 
 
 def direction(data):
     choices=TUNNEL_CATALOG[data.get('kind','Lightnet')]['directions']
+    if data.get('kind')=='Backpack' and data.get('transport') in ('tun','pck-direct'):
+        choices=['direct']
     value=data.get('direction',choices[0])
     if value not in choices:
         raise Failure('badDirection')
@@ -115,7 +127,7 @@ def direction(data):
 
 
 def managed(v):
-    return v['kind']=='Lightnet' or (v['kind']=='Backpack' and 'transport' in v and 'target' in v)
+    return v['kind']=='Lightnet' or (v['kind']=='Backpack' and 'transport' in v and ('target' in v or v['transport']=='tun'))
 
 
 # Legacy records remain readable, but are never started implicitly.
@@ -216,7 +228,28 @@ def profile(data, servers):
         if 'transport' in data or 'target' in data or 'portForward' in data:
             mode=data.get('transport')
             adapters.check(isinstance(mode,str) and mode in TUNNEL_CATALOG[kind]['modes'])
-            config.update(transport=mode,direction=direction(data),**forward_config(data))
+            if mode=='tun':
+                ipx=data.get('ipxProfile')
+                adapters.check(isinstance(ipx,str) and ipx in backpack_config.DIRECT)
+                if ipx=='sni':
+                    config['visionDomain']=vision_domain(data)
+                if ipx=='sit':
+                    try:
+                        ips=[ipaddress.IPv6Address(data[k]) for k in ('tunLocal','tunRemote')]
+                    except (ValueError,TypeError,KeyError):
+                        raise Failure('bpAddress') from None
+                    if ips[0]==ips[1] or any(ip not in ipaddress.ip_network('fc00::/7') or ip.scope_id for ip in ips):
+                        raise Failure('bpAddress')
+                    options=dict(tunLocal=str(ips[0]),tunRemote=str(ips[1]),mtu=data.get('mtu',1360))
+                else:
+                    options=tun_settings({'mtu':1360,**data})
+                if type(options['mtu']) is not int or not 1280<=options['mtu']<=1380:
+                    raise Failure('bpMTU')
+                config.update(transport=mode,direction=direction(data),ipxProfile=ipx,**options)
+            else:
+                config.update(transport=mode,direction=direction(data),**forward_config(data))
+                if mode=='vision':
+                    config['visionDomain']=vision_domain(data)
         else:
             config.update(forward=port("forward"))
             adapters.check(config["forward"] != config["port"])

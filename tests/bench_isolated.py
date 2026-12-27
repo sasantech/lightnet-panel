@@ -50,18 +50,42 @@ class Local:
 engine = 'lightnet-link' if Path('/opt/lightnet/bin/lightnet-link').exists() else 'backpack'
 directions=next(f['directions'] for f in probe.TUNNEL_CATALOG.values() if f['engine']==engine)
 for i,(mode,direction) in enumerate((m,d) for m in probe.MODES[engine] for d in directions):
+    if mode=='vision':
+        # The test container has no uplink. Both the TLS site and the
+        # transport run on its loopback, with the name set by --add-host.
+        import ssl, threading, tempfile, links
+        assert socket.gethostbyname('lightnet.invalid')=='127.0.0.1'
+        def serve(listener,ctx):
+            while True:
+                conn,_=listener.accept()
+                with conn:
+                    conn.settimeout(1)
+                    try:
+                        with ctx.wrap_socket(conn,server_side=True) as tls:
+                            tls.sendall(bytes.fromhex('000000040000000000'))  # HTTP/2 SETTINGS
+                            tls.recv(200)
+                    except OSError:
+                        pass
+        with tempfile.TemporaryDirectory() as folder:
+            for filename,content in links.certificates(['127.0.0.1']*2,0,True)[0].items():
+                (Path(folder)/filename).write_text(content)
+            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(Path(folder)/'host.crt',Path(folder)/'host.key')
+            ctx.set_alpn_protocols(['h2'])
+        listener=socket.create_server(('127.0.0.1',443))
+        threading.Thread(target=serve,args=(listener,ctx),daemon=True).start()
     port = 31000+i
     with probe.ExitStack() as stack:
-        receiver = stack.enter_context(probe.start(Local(),probe.RECEIVER,port+100,'a'*48,'temporary'))
+        receiver = stack.enter_context(probe.start(Local(),probe.scripts(mode)[0],port+100,'a'*48,'temporary'))
         assert probe.line(receiver)==b'ready'
-        probe.temporary(stack,Local(),Local(),'127.0.0.1',port,engine,mode,port+100,direction=direction)
-        with probe.start(Local(),probe.CLIENT,port,'a'*48,'temporary') as client:
+        probe.temporary(stack,Local(),Local(),'127.0.0.1',port,engine,mode,port+100,direction=direction,domain='lightnet.invalid')
+        with probe.start(Local(),probe.scripts(mode)[1],port,'a'*48,'temporary') as client:
             assert json.loads(probe.line(client))[1]>0
     assert not glob.glob('/tmp/lightnet-*')
     for x in (46123,port,port+100):
         with socket.create_server(('127.0.0.1',x)):
             pass
-    if mode=='quic':
+    if mode in probe.UDP_MODES:
         with socket.socket(type=socket.SOCK_DGRAM) as udp:
             udp.bind(('127.0.0.1',46123))
     print(mode,direction,'OK',flush=True)

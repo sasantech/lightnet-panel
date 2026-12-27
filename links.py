@@ -17,40 +17,45 @@ from cryptography.x509.oid import ExtendedKeyUsageOID,NameOID
 
 from adapters import check,Failure
 import inventory
+import backpack_config
+import bp_assets
 import server_access as ssh
 
 
-def credentials(profile,addresses):
+def credentials(profile,addresses,key=None):
     pairs=inventory.forward_pairs(profile) if profile['transport']!='tun' else []
     reverse=inventory.direction(profile)=='reverse'
     if profile.get('kind')=='Backpack':
         mode=profile['transport']
         check(mode in inventory.TUNNEL_CATALOG['Backpack']['modes'])
+        if mode=='tun':
+            files=backpack_config.direct(profile,addresses,key)
+            if profile['ipxProfile']=='masque':
+                client,server=certificates(addresses,1)
+                files[0]['ca.crt']=client['ca.crt']
+                files[1].update({name:server[name] for name in ('host.crt','host.key')})
+            return files
+        if mode in ('native','xhttp','vision'):
+            return backpack_config.https(mode,addresses,profile['port'],pairs,certificates(addresses,0,True),
+                                         inventory.vision_domain(profile) if mode=='vision' else None)
         address=f"{addresses[0]}:{profile['port']}"
         token=secrets.token_hex(32)
-        common=f'transport="{mode}"\ntoken="{token}"\nlog_level="error"\n'
+        common=f'# Lightnet Backpack 2.1.0\npeer_auth="required"\nskip_optz=true\ntransport="{mode}"\ntoken="{token}"\nlog_level="error"\n'
         ports=json.dumps([f'127.0.0.1:{src}={dst}' for src,dst in pairs])
+        if mode=='pck-direct':
+            endpoint=f"{addresses[1]}:{profile['port']}"
+            return [{'config.json':json.dumps(dict(Mode='bpraw',Peer=addresses[1-i],Carrier=mode)),
+                     'backpack.toml':backpack_config.table('l3',carrier='pck',mode='listen' if i else 'dial',
+                          addr=endpoint,token=token,ports=[] if i else [f'127.0.0.1:{a}={b}' for a,b in pairs])}
+                    for i in (0,1)]
         server='[server]\n'+common+f'bind_addr="{address}"\nports={ports}\n'
         client='[client]\n'+common+f'remote_addr="{address}"\n'
-        return [{'config.json':json.dumps(dict(Mode='backpack',Peer=addresses[1-i])),
+        return [{'config.json':json.dumps(dict(Mode='bpraw' if mode in ('pck','xdi') else 'backpack',Peer=addresses[1-i],Carrier=mode)),
                  'backpack.toml':text} for i,text in enumerate((server,client))]
-    now=datetime.datetime.now(datetime.timezone.utc)
-    def subject(label):
-        return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,label)])
-    def cert(key,label):
-        return (x509.CertificateBuilder().subject_name(subject(label)).issuer_name(subject('Lightnet'))
-                .public_key(key.public_key()).serial_number(x509.random_serial_number())
-                .not_valid_before(now-datetime.timedelta(minutes=5)).not_valid_after(now+datetime.timedelta(days=365)))
-    ca=ed25519.Ed25519PrivateKey.generate()
-    root=cert(ca,'Lightnet').add_extension(x509.BasicConstraints(True,0),True).sign(ca,None)
     files=[]
     listener=0 if reverse else 1
+    tls=certificates(addresses,listener)
     for i in (0,1):
-        usage=ExtendedKeyUsageOID.SERVER_AUTH if i==listener else ExtendedKeyUsageOID.CLIENT_AUTH
-        key=ed25519.Ed25519PrivateKey.generate()
-        leaf=(cert(key,addresses[i]).add_extension(x509.ExtendedKeyUsage([usage]),True)
-              .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(addresses[i]))]),False)
-              .sign(ca,None))
         cfg=dict(Source=i!=listener,Reverse=reverse,Address=f"{addresses[listener]}:{profile['port']}",Peer=addresses[1-i],
                  Mode=profile['transport'])
         if profile['transport']=='tun':
@@ -64,7 +69,36 @@ def credentials(profile,addresses):
         if cfg.get('IPX') in ('gre','ipip'):
             files.append({'config.json':json.dumps(cfg)})
             continue
-        files.append({'config.json':json.dumps(cfg),'ca.crt':root.public_bytes(pem.Encoding.PEM).decode(),
+        files.append({'config.json':json.dumps(cfg),**tls[i]})
+    return files
+
+
+def certificates(addresses,listener,https=False):
+    now=datetime.datetime.now(datetime.timezone.utc)
+    def subject(label):
+        return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,label)])
+    def cert(key,label):
+        return (x509.CertificateBuilder().subject_name(subject(label)).issuer_name(subject('Lightnet'))
+                .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                .not_valid_before(now-datetime.timedelta(minutes=5)).not_valid_after(now+datetime.timedelta(days=365)))
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    def new_key():
+        return ec.generate_private_key(ec.SECP256R1()) if https else ed25519.Ed25519PrivateKey.generate()
+    algorithm=hashes.SHA256() if https else None
+    ca=new_key()
+    root=cert(ca,'Lightnet').add_extension(x509.BasicConstraints(True,0),True).sign(ca,algorithm)
+    files=[]
+    for i in (0,1):
+        usage=ExtendedKeyUsageOID.SERVER_AUTH if i==listener else ExtendedKeyUsageOID.CLIENT_AUTH
+        key=new_key()
+        names=[x509.IPAddress(ipaddress.ip_address(addresses[i]))]
+        if https:
+            names.append(x509.DNSName('lightnet.invalid'))
+        leaf=(cert(key,addresses[i]).add_extension(x509.ExtendedKeyUsage([usage]),True)
+              .add_extension(x509.SubjectAlternativeName(names),False)
+              .sign(ca,algorithm))
+        files.append({'ca.crt':root.public_bytes(pem.Encoding.PEM).decode(),
                       'host.crt':leaf.public_bytes(pem.Encoding.PEM).decode(),
                       'host.key':key.private_bytes(pem.Encoding.PEM,pem.PrivateFormat.PKCS8,pem.NoEncryption()).decode()})
     return files
@@ -72,7 +106,7 @@ def credentials(profile,addresses):
 
 def engine_bytes(name):
     check(name in ENGINES)
-    paths=[Path('/opt/lightnet/bin')/name]
+    paths=[Path('/opt/lightnet/bin')/('backpack-2.1.0' if name=='backpack' else name)]
     if name=='lightnet-link':
         # The image and a source checkout carry the same pinned binary.
         paths[:0]=[Path(__file__).with_name(name),Path(__file__).parent/'benchmark/service'/name]
@@ -89,16 +123,33 @@ def engine_bytes(name):
     raise Failure('missingEngine')
 
 
+def helper_bytes(name):
+    size,digest=bp_assets.HELPERS[name]
+    try:
+        data=(Path('/opt/lightnet/bin')/('bp210-'+name)).read_bytes()
+    except OSError:
+        raise Failure('missingHelper') from None
+    if len(data)!=size or engine_install.digest(data)!=digest:
+        raise Failure('wrongEngine')
+    return data
+
+
 def release(profile):
     folder=Path(__file__).parent/'benchmark/service'
     # The control helper queries the base template before the first start.
     names=['control.py','lightnet-link@.service']
     if profile['kind']=='Backpack':
-        names+=['lightnet-backpack@.service','backpack']
+        if profile['transport'] in inventory.TUNNEL_CATALOG['Backpack']['activeOnly']:
+            names+=['lightnet-bpraw@.service']
+        if profile['transport']=='tun':
+            names+=['lightnet-bpl3@.service' if profile.get('ipxProfile') in ('xdi','sni') else 'lightnet-bpnet@.service']
+        names+=['lightnet-backpack@.service','backpack_exec.py','backpack']
     elif profile.get('ipxProfile') in ('gre','ipip'):
         names+=['lightnet-native@.service','native.py']
     else:
         names+=['lightnet-link']
+        if profile['transport'] in inventory.TUNNEL_CATALOG['Backpack']['activeOnly']:
+            names+=['lightnet-bpraw@.service']
         if profile['transport']=='tun':
             names+=['lightnet-tun@.service']
     payload={}
@@ -179,7 +230,7 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve):
         if server.get('sample') or not server.get('sshChecked'):
             raise Failure('unverified')
         try:
-            ip=ipaddress.IPv4Address(addr)
+            ip=(ipaddress.IPv6Address if profile.get('ipxProfile')=='ip6gre' else ipaddress.IPv4Address)(addr)
         except ValueError:
             raise Failure('linkIP')
         if not ip.is_global or ip.is_multicast:
@@ -187,20 +238,30 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve):
     family=inventory.TUNNEL_CATALOG[profile['kind']]
     reverse=inventory.direction(profile)=='reverse'
     preview=dict(action=action,engine=family['title'],direction=inventory.direction(profile),listener='source' if reverse else 'destination',mode=family['modes'][profile['transport']],source=addresses[0],destination=addresses[1],
-                 port=profile['port'],protocol='UDP' if profile['transport']=='quic' else 'TCP')
+                 port=profile['port'],protocol='UDP' if profile['transport'] in inventory.UDP_MODES else 'TCP')
     if profile['transport']=='tun':
         ipx=profile.get('ipxProfile') or 'tcp'
         preview['ipx']=ipx.upper()
-        if ipx in ('gre','ipip'):
+        if profile['kind']=='Backpack':
+            preview.update(encrypted=ipx in ('awg','masque','sni','xdi'),protocol=backpack_config.DIRECT[ipx])
+            if ipx in backpack_config.PORTLESS:
+                for field in ('port','listener','direction'):
+                    preview.pop(field)
+        elif ipx in ('gre','ipip'):
             for field in ('port','listener','direction'):
                 preview.pop(field)
             preview.update(protocol='GRE (47)' if ipx=='gre' else 'IPIP (4)',encrypted=False)
         elif ipx=='udp':
             preview.update(protocol='QUIC (UDP)')
-        preview.update(localIPv4=profile['tunLocal'],peerIPv4=profile['tunRemote'],mtu=profile['mtu'],
+        if ipx=='sit':
+            preview.update(localIPv6=profile['tunLocal'],peerIPv6=profile['tunRemote'],mtu=profile['mtu'],route='peer /128 only')
+        else:
+            preview.update(localIPv4=profile['tunLocal'],peerIPv4=profile['tunRemote'],mtu=profile['mtu'],
                        route='peer /32 only')
     else:
         preview.update(portForward=profile['portForward'])
+        if profile['transport']=='xdi':
+            preview.update(protocol='ICMP')
     if action in ('start','restart'):
         preview['automaticInstall']=True
     if action!='status' and not confirm([key,tunnel,preview]):
@@ -222,10 +283,16 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve):
     failure=''
     try:
         if action in ('start','restart'):
+            files=credentials(profile,addresses,key)
             payload=release(profile)
             for op in ('check','install'):
                 for i in (0,1):
-                    call(i,op,payload)
+                    side=payload
+                    if profile['kind']=='Backpack':
+                        side=dict(payload)
+                        for helper in bp_assets.companions(profile['transport'],i):
+                            side[helper]=helper_bytes(helper)
+                    call(i,op,side)
         status='unknown'
         if action in ('restart','stop'):
             stop()
@@ -233,7 +300,6 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve):
         if action in ('start','restart'):
             if any(call(i,'status')!='stopped' for i in (0,1)):
                 raise Failure('busy')
-            files=credentials(profile,addresses)
             try:
                 for i in ((0,1) if reverse else (1,0)):
                     if call(i,'start',files[i])!='running':
@@ -243,6 +309,8 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve):
                 status='stopped'
                 raise
             status='running'
+            if profile['kind']=='Backpack':
+                tunnel['lastEngineVersion']=family['version']
         elif action=='status':
             states=[call(i,'status') for i in (0,1)]
             status=states[0] if states[0]==states[1] else 'partial'
@@ -284,7 +352,7 @@ def remove_instances(directory,servers,tokens,key,hosts):
     for sid,host in hosts.items():
         server=servers[sid]
         if (server.get('sample') or not server.get('sshChecked') or server['address']!=host['address']
-                or not ipaddress.IPv4Address(host['address']).is_global):
+                or not ipaddress.ip_address(host['address']).is_global):
             raise Failure('cleanupAccess')
     with ThreadPoolExecutor(max_workers=4) as pool:
         for apply in (False,True):
