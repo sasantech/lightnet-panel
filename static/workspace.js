@@ -2156,7 +2156,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   })
   const testPort=add(add(modal,'label',t('Connection port (optional)','پورت اتصال (اختیاری)')),'input','')
   Object.assign(testPort,{name:'testPort',type:'number',min:1024,max:65535,step:1,placeholder:'46123',dir:'ltr'})
-  add(modal,'p',t('Direct listens on the destination. Reverse listens on the source. Only the peer IP is allowed during each test. Default port 46123, UDP for QUIC, KCP and UDP modes, TCP otherwise. Rules are removed afterwards. Requires verified SSH and iptables. Ranked by download and RTT. UDP uses datagrams.','در Direct پورت روی مقصد و در Reverse روی مبدأ باز می‌شود. فقط IP طرف مقابل حین تست مجاز است. پورت پیش‌فرض ۴۶۱۲۳ است. QUIC، KCP و UDP از UDP و بقیه از TCP استفاده می‌کنند. قوانین در پایان حذف می‌شوند. SSH تأییدشده و iptables لازم است. رتبه‌بندی براساس دانلود و تأخیر است. UDP با دیتاگرام سنجیده می‌شود.'))
+  add(modal,'p',t('Verified engine files stay on both hosts for reuse. Direct listens on the destination. Reverse listens on the source. Only the peer IP is allowed during each test. Default port 46123, UDP for QUIC, KCP and UDP modes, TCP otherwise. Rules are removed afterwards. Requires verified SSH and iptables. Ranked by download and RTT. UDP uses datagrams.','فایل‌های تأییدشدهٔ موتور برای تست بعدی روی هر دو سرور می‌مانند. در Direct پورت روی مقصد و در Reverse روی مبدأ باز می‌شود. فقط IP طرف مقابل حین تست مجاز است. پورت پیش‌فرض ۴۶۱۲۳ است. QUIC، KCP و UDP از UDP و بقیه از TCP استفاده می‌کنند. قوانین در پایان حذف می‌شوند. SSH تأییدشده و iptables لازم است. رتبه‌بندی براساس دانلود و تأخیر است. UDP با دیتاگرام سنجیده می‌شود.'))
   if(!s.trialsEnabled)add(modal,'aside',t('Temporary starts are disabled. Existing forwards can still be tested.','اجرای موقت غیرفعال است. تست مسیرهای موجود همچنان امکان‌پذیر است.'))
   const domain=add(add(modal,'label',t('Your HTTPS domain for Vision','دامنه HTTPS متعلق به شما برای Vision')),'input','')
   domain.dir='ltr'
@@ -2836,6 +2836,7 @@ Object.assign(messages,{
  testsOff:t('Temporary tests disabled','تست موقت غیرفعال است'),
  engineAccess:t('Panel cannot read the engine file. Check permissions on the engines directory and file.','پنل نمی‌تواند فایل موتور را بخواند. مجوزهای پوشهٔ engines و فایل موتور را بررسی کنید.'),
  missingEngine:t('Engine missing. Run the panel updater to download the verified release.','فایل موتور موجود نیست. برای دریافت نسخهٔ تأییدشده به‌روزرسانی را اجرا کنید.'),
+ engineCache:t('Cannot update the test engine cache. Check directory ownership, permissions and free space.','ذخیرهٔ موتور تست ممکن نیست. مالکیت، مجوز پوشه و فضای آزاد سرور را بررسی کنید.'),
  wrongEngine:t('Engine checksum mismatch','نسخه فایل اجرایی تأیید نشد'),
  firewall:t('Cannot enforce peer-only access. Check iptables privileges.','محدودیت IP اعمال نشد. دسترسی iptables سرور شنونده را بررسی کنید.'),
  portBusy:t('Listener IP or port unavailable. Choose another port.','آدرس یا پورت سرور شنونده در دسترس نیست. پورت دیگری وارد کنید.'),

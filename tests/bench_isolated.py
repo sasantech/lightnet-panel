@@ -50,7 +50,7 @@ class Local:
 engine = 'lightnet-link' if Path('/opt/lightnet/bin/lightnet-link').exists() else 'backpack'
 directions=next(f['directions'] for f in probe.TUNNEL_CATALOG.values() if f['engine']==engine)
 for i,(mode,direction) in enumerate((m,d) for m in probe.MODES[engine] for d in directions):
-    if mode=='vision':
+    if mode=='vision' and not globals().get('tls_ready'):
         # The test container has no uplink. Both the TLS site and the
         # transport run on its loopback, with the name set by --add-host.
         import ssl, threading, tempfile, links

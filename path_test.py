@@ -221,7 +221,7 @@ def stage(stack,transport,name,config,guard):
                     channel.sendall(payload[offset:offset+65536])
                 status=stream.readline(64).strip()
     if status!=b'staged':
-        raise Failure('wrongEngine' if status==b'wrongEngine' else 'engineExit')
+        raise Failure(status.decode() if status in (b'wrongEngine',b'engineCache',b'missingEngine') else 'engineExit')
     return channel,stream
 
 

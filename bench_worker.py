@@ -1,4 +1,6 @@
 """One-shot remote supervisor. Input and shutdown travel over the SSH channel."""
+import fcntl
+import stat
 import hashlib
 import json
 import os
@@ -80,27 +82,110 @@ def peer_only(address,peer,port,proto):
             raise BenchError('cleanup')
 
 
-def prepare(folder,engine):
-    path=os.path.join(BIN,'backpack-2.1.0' if engine=='backpack' else engine)
-    if os.path.isfile(path) and os.access(path,os.X_OK):
+# Keep probes independent of files used by running systemd instances.
+CACHE = '/opt/lightnet-test-engines' if os.geteuid()==0 else os.path.expanduser('~/.lightnet-test-engines')
+SERVICE_LINK = '/usr/local/libexec/lightnet-link'
+
+
+def verified(path,digest):
+    try:
+        info=os.lstat(path)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0,os.geteuid())
+                or info.st_mode & 0o022 or info.st_mode & 0o005 != 0o005):
+            return False
         with open(path,'rb') as binary:
-            if hashlib.sha256(binary.read()).hexdigest()==ENGINES[engine]:
-                return path
-            if engine!='backpack':
-                raise BenchError('wrongEngine')
-    # A test never modifies a stale permanent engine.
-    print('need',flush=True)
-    size=int(sys.stdin.buffer.readline(16))
-    if not 0<size<=(36535496 if engine=='backpack' else 32000000):
-        raise BenchError('missingEngine')
-    payload=sys.stdin.buffer.read(size)
-    if len(payload)!=size or hashlib.sha256(payload).hexdigest()!=ENGINES[engine]:
-        raise BenchError('wrongEngine')
-    path=os.path.join(folder,engine)
-    with open(path,'xb') as f:
-        f.write(payload)
-    os.chmod(path,0o555)
-    return path
+            h=hashlib.sha256()
+            for chunk in iter(lambda:binary.read(256*1024),b''):
+                h.update(chunk)
+            return h.hexdigest()==digest
+    except OSError:
+        return False
+
+
+@contextmanager
+def locked_cache():
+    # One writer per host, including when several panels test at the same time.
+    try:
+        try:
+            os.mkdir(CACHE,0o711)
+            created=True
+        except FileExistsError:
+            created=False
+        fd=os.open(CACHE,os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY)
+        try:
+            info=os.fstat(fd)
+            if info.st_uid!=os.geteuid() or info.st_mode & 0o022:
+                raise BenchError('engineCache')
+            fcntl.flock(fd,fcntl.LOCK_EX)
+            # The root supervisor drops privileges before starting the engine.
+            if created and os.geteuid()==0:
+                os.fchmod(fd,0o711)
+            yield
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        raise BenchError('engineCache') from exc
+
+
+def cache_file(name,digest,size=None,source=None):
+    target=os.path.join(CACHE,name)
+    if verified(target,digest):
+        return target
+    with ExitStack() as stack:
+        if source:
+            stream=stack.enter_context(open(source,'rb'))
+        else:
+            stream=sys.stdin.buffer
+            if size is None:
+                print('need',flush=True)
+                size=int(stream.readline(16))
+                if not 0<size<=(36535496 if name=='backpack' else 32000000):
+                    raise BenchError('missingEngine')
+            else:
+                print('need:'+name,flush=True)
+        with tempfile.TemporaryDirectory(dir=CACHE) as staging:
+            new=os.path.join(staging,name)
+            h=hashlib.sha256()
+            with open(new,'xb') as output:
+                while size:
+                    chunk=stream.read(min(size,256*1024))
+                    if not chunk:
+                        raise BenchError('wrongEngine')
+                    output.write(chunk)
+                    h.update(chunk)
+                    size-=len(chunk)
+                if h.hexdigest()!=digest:
+                    raise BenchError('wrongEngine')
+                os.fchmod(output.fileno(),0o555)
+                os.fsync(output.fileno())
+            os.replace(new,target)
+    return target
+
+
+def prepare(engine):
+    digest=ENGINES[engine]
+    candidates=([os.path.join(BIN,'backpack-2.1.0')] if engine=='backpack'
+                else [SERVICE_LINK,os.path.join(BIN,engine)])
+    for path in candidates:
+        if verified(path,digest):
+            return path
+    with locked_cache():
+        return cache_file(engine,digest)
+
+
+def prepare_helpers(helpers):
+    installed=os.path.join(BIN,'bp210')
+    current={name:os.path.join(installed,name) for name in helpers
+             if verified(os.path.join(installed,name),HELPERS[name][1])}
+    if len(current)==len(helpers):
+        return installed
+    # sing-box and its library must share a directory. Copy a matching
+    # installed component locally when only its companion is missing.
+    with locked_cache():
+        for name in helpers:
+            size,digest=HELPERS[name]
+            cache_file(name,digest,size,current.get(name))
+    return CACHE
 
 
 def diagnostic(data):
@@ -119,7 +204,7 @@ def main():
         raise BenchError('wrongEngine')
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix='lightnet-') as folder:
-        path=prepare(folder,engine)
+        path=prepare(engine)
         command=['/usr/bin/timeout','-k','1','25',path]
         names=['config.json','ca.crt','host.crt','host.key']
         if engine=='backpack':
@@ -128,27 +213,7 @@ def main():
             if meta.get('Helper'):
                 names.extend(n for n in ('ca.crt','host.crt','host.key') if n in config)
                 helpers=companions(meta['Helper'],meta['Side'])
-                installed=os.path.join(BIN,'bp210')
-                def current(name):
-                    part=os.path.join(installed,name)
-                    if not os.path.isfile(part) or not os.access(part,os.X_OK):
-                        return False
-                    with open(part,'rb') as binary:
-                        return hashlib.sha256(binary.read()).hexdigest()==HELPERS[name][1]
-                assets=installed
-                if not all(map(current,helpers)):
-                    assets=folder
-                    for name in helpers:
-                        size,digest=HELPERS[name]
-                        print('need:'+name,flush=True)
-                        data=sys.stdin.buffer.read(size)
-                        if len(data)!=size or hashlib.sha256(data).hexdigest()!=digest:
-                            raise BenchError('wrongEngine')
-                        part=os.path.join(folder,name)
-                        with open(part,'xb') as out:
-                            out.write(data)
-                        os.chmod(part,0o555)
-                        del data
+                assets=prepare_helpers(helpers)
                 config['backpack.toml']=config['backpack.toml'].replace('@BIN@',assets).replace('@CRED@',folder+'/')
             command+=['-c','backpack.toml']
         for name in names:
