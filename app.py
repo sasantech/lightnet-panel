@@ -724,7 +724,7 @@ def workspace_state(d):
 
 @app.post("/api/<op>")
 def handle(op):
-    if op not in {"panelUpdate","sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
+    if op not in {"installEngine","panelUpdate","sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
                   "zones","records","dns","note","export","restore","tunnel"}:
         return {"error":"unknown"},404
     if not session.get("csrf") or request.headers.get("X-CSRF") != session["csrf"]:
@@ -748,17 +748,19 @@ def handle(op):
             state,tokens=provision.load(db)
         provision.resume(connect,app.config,state,tokens)
         return jsonify(data=list(provision.pending(state,tokens)))
-    if op == "pathTest":
+    if op in ("pathTest","installEngine"):
         if not app.config["SSH_ENABLED"]:
             return {"error":"sshOffline"},403
         with connect() as db:
             cfg = dict(db.execute("select k,v from config where k in ('state','tokens')"))
         try:
+            if op=="installEngine":
+                return jsonify(data=links.install_engine(app.config["DATA"],json.loads(cfg["state"]),json.loads(cfg["tokens"]),d))
             return jsonify(data=path_test.measure(app.config["DATA"],json.loads(cfg["state"]),json.loads(cfg["tokens"]),d))
         except Failure as exc:
             return {"error":str(exc)},400
         except Exception:
-            return {"error":"probeFailed"},400
+            return {"error":"installFailed" if op=="installEngine" else "probeFailed"},400
     if op == "tunnelLogs":
         if not app.config["SSH_ENABLED"]:
             return {"error":"sshOffline"},403

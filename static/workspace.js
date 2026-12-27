@@ -1490,6 +1490,47 @@ function moreMenu(cell){
  }
  return menu
 }
+function installEngine(id,v){
+ modal.replaceChildren()
+ add(modal,'h2',t('Install tunnel engine','نصب هسته تونل'))
+ add(modal,'p',serverName(v)+' · '+v.address)
+ const form=add(modal,'form','')
+ const engine=select(add(form,'label',t('Engine','هسته')),{'lightnet-link':'Backhaul',backpack:'Backpack 2.1.0'})
+ const source=select(add(form,'label',t('Install from','روش نصب')),{
+  panel:t('Panel via SSH','انتقال مستقیم از پنل با SSH'),
+  github:t('GitHub · direct download','دانلود مستقیم از GitHub'),
+  url:t('Custom HTTPS link','لینک مستقیم دلخواه')
+ })
+ const link=add(add(form,'label',t('Direct HTTPS link','لینک مستقیم HTTPS')),'input','')
+ Object.assign(link,{type:'url',dir:'ltr',placeholder:'https://…',pattern:'https://.+',maxLength:2048,autocomplete:'off'})
+ const hint=add(form,'small','')
+ source.onchange=engine.onchange=()=>{
+  link.disabled=link.parentElement.hidden=source.value!=='url'
+  link.required=!link.disabled
+  hint.textContent=source.value==='panel'?t('Transfer over verified SSH. No GitHub access needed on the server.','فایل با SSH تأییدشده منتقل می‌شود. سرور نیازی به دسترسی به گیت‌هاب ندارد.'):
+   source.value==='github'?t('The server downloads the pinned release directly from GitHub.','سرور نسخهٔ تأییدشده را مستقیماً از گیت‌هاب می‌گیرد.'):
+   t('Public HTTPS file on port 443, not a script. Only the matching file is accepted.','لینک عمومی HTTPS روی پورت ۴۴۳ به فایل منطبق با نسخهٔ پنل بدهید. اسکریپت پذیرفته نمی‌شود.')+' '+(engine.value==='backpack'?'backpack / backpack_linux_amd64.tar.gz':'lightnet-link')
+ }
+ source.onchange()
+ add(form,'p',t('Requires root SSH, systemd and Linux x86-64. Installs the engine only. No tunnel is started or restarted.','نیازمند SSH روت، systemd و لینوکس x86-64 است. فقط هسته نصب می‌شود و هیچ تونلی اجرا یا ری‌استارت نمی‌شود.'))
+ const submit=add(form,'button',t('Install or update','نصب یا به‌روزرسانی'))
+ submit.type='submit'
+ action(form,t('Cancel','انصراف'),()=>modal.close())
+ form.onsubmit=async e=>{
+  e.preventDefault()
+  const data={id,engine:engine.value,source:source.value,confirm:true}
+  if(!link.disabled)data.url=link.value.trim()
+  form.inert=true
+  submit.textContent=t('Installing…','در حال نصب…')
+  const result=await api('installEngine',data)
+  form.inert=false
+  submit.textContent=t('Install or update','نصب یا به‌روزرسانی')
+  if(!result)return
+  if(form.isConnected)modal.close()
+  notify(serverName(v)+' · '+(result.status==='current'?t('Already up to date','هسته به‌روز است'):t('Engine installed','هسته نصب شد')))
+ }
+ modal.showModal()
+}
 function serverPage(s,monitor,signal,filtersState){
  const root=sections.servers
  const tools=box(root,'tools')
@@ -1637,6 +1678,9 @@ function serverPage(s,monitor,signal,filtersState){
      action(menu,edit,()=>serverForm(monitor,s.sshIdentities||{},id,v)).disabled=!!v.pendingSince
      const reboot=action(menu,t('Reboot','ریبوت'),()=>commit('reboot',{id},()=>notify(t('Reboot requested. Check live status and uptime to verify recovery.','درخواست ریبوت پذیرفته شد. وضعیت و آپ‌تایم را برای بررسی بازگشت سرور ببینید.'))))
      reboot.disabled=!s.sshEnabled||v.sample||!v.sshSaved||!v.sshChecked
+     const installer=action(menu,t('Install tunnel engine','نصب هسته تونل'),()=>installEngine(id,v))
+     installer.disabled=reboot.disabled||!!v.pendingSince
+     if(installer.disabled)installer.title=t('Verify SSH first','ابتدا SSH را تأیید کنید')
      if(reboot.disabled)reboot.title=t('Requires verified SSH on a real server','نیازمند SSH تأییدشده روی سرور واقعی')
      action(menu,t('Delete','حذف'),()=>commit('removeServer',{id},()=>notify(t('Removed from inventory','از فهرست سرورها حذف شد')))).className='danger'
     }]
@@ -2864,6 +2908,7 @@ Object.assign(messages,{
  backpackMissing:t('The verified Backpack executable is required on both hosts.','فایل اجرایی تأییدشده Backpack روی هر دو سرور لازم است.'),
  installHost:t('Both hosts need root SSH, x86-64 Linux and systemd.','هر دو سرور باید SSH با دسترسی root و لینوکس x86-64 با systemd داشته باشند.'),
  installTun:t('Check iproute2 and /dev/net/tun on both hosts.','iproute2 و دسترسی به /dev/net/tun را روی هر دو سرور بررسی کنید.'),
+ engineDownload:t('Check the HTTPS link, server internet access and file version, or transfer from the panel.','لینک HTTPS، اینترنت سرور و نسخهٔ فایل را بررسی کنید یا انتقال از پنل را انتخاب کنید.'),
  installFailed:t('Installation failed. Check Python 3, permissions, free space and systemd.','نصب ناموفق بود. پایتون ۳، دسترسی، فضای آزاد و systemd را بررسی کنید.'),
  helperMissing:t('Install the Lightnet service helper on both servers.','سرویس مدیریتی Lightnet را روی هر دو سرور نصب کنید.'),
  serviceFailed:t('Check the service, local ports and systemd permissions.','سرویس، پورت‌ها و دسترسی systemd را بررسی کنید.'),

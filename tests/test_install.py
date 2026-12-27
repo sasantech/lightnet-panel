@@ -57,3 +57,42 @@ class Install(unittest.TestCase):
         self.assertEqual(links.provision(channel,'install',{'control.py':b'new','lightnet-link':b'current'}),'installed')
         self.assertEqual(channel.sendall.call_count,2)
         channel.sendall.assert_called_with(b'new')
+
+    def test_core_only(self):
+        import json
+        def request(data,url=''):
+            header=['lightnet-link',len(data),inst.digest(data),url]
+            return BytesIO(json.dumps(header).encode()+b'\n'+data)
+        with TemporaryDirectory() as d,patch('builtins.print'),patch.object(inst,'fetch_binary') as fetch:
+            root=Path(d)
+            self.assertEqual(inst.install_core(root,request(b'old')),'installed')
+            self.assertEqual(inst.install_core(root,request(b'old','https://example.org/bin')),'current')
+            fetch.assert_not_called()
+            fetch.side_effect=ValueError()
+            self.assertEqual(inst.install_core(root,request(b'new','https://example.org/bin')),'engineDownload')
+            target=root/inst.FILES['lightnet-link'][0]
+            self.assertEqual(target.read_bytes(),b'old')
+            fetch.side_effect=None
+            fetch.return_value=BytesIO(b'new')
+            self.assertEqual(inst.install_core(root,request(b'new','https://example.org/bin')),'installed')
+            self.assertEqual(target.read_bytes(),b'new')
+            self.assertFalse((root/'etc').exists())
+
+    def test_core_invalid_source(self):
+        with patch('socket.create_connection') as connect:
+            for url in ['http://example.org/file','https://127.0.0.1/x','https://169.254.169.254/x','https://10.0.0.1/x','https://example.org:8080/x']:
+                with self.assertRaises(ValueError):
+                    inst.fetch_binary(url,3,'bad')
+            connect.assert_not_called()
+
+    def test_core_permissions(self):
+        data=dict(id='id',engine='backpack',confirm=True,source='panel')
+        host={'sshChecked':True}
+        state={'servers':{'id':host}}
+        with patch.object(links.ssh,'open_session') as session:
+            for fields in [dict(confirm=False),dict(engine='control.py'),dict(source='url',url='file:///tmp/x')]:
+                with self.assertRaises(Failure):
+                    links.install_engine('.',state,{'ssh:id':'token'},dict(data,**fields))
+            with self.assertRaises(Failure):
+                links.install_engine('.',state,{},data)
+            session.assert_not_called()

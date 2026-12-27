@@ -94,12 +94,92 @@ def reload_units():
     subprocess.run(['/usr/bin/systemctl','daemon-reload'],check=True,capture_output=True,timeout=12)
 
 
+
+def fetch_binary(url,size,checksum):
+    import http.client
+    import ipaddress
+    import socket
+    import ssl
+    import tarfile
+    import io
+    import time
+    from urllib.parse import urljoin,urlsplit
+    deadline=time.monotonic()+70
+    limit=max(size,40000000 if size==36535496 else size)
+    for _ in range(5):
+        parsed=urlsplit(url)
+        if (parsed.scheme!='https' or not parsed.hostname or parsed.username is not None
+                or parsed.port not in (443,None) or parsed.fragment or '%' in parsed.hostname):
+            raise ValueError()
+        # Validate each hop and connect to that exact address, retaining TLS hostname checks.
+        addresses=socket.getaddrinfo(parsed.hostname,443,socket.AF_INET,socket.SOCK_STREAM)
+        addr=addresses[0][4][0]
+        if not ipaddress.ip_address(addr).is_global or ipaddress.ip_address(addr).is_multicast:
+            raise ValueError()
+        ctx=ssl.create_default_context()
+        conn=http.client.HTTPSConnection(parsed.hostname,timeout=15,context=ctx)
+        try:
+            with socket.create_connection((addr,443),timeout=15) as raw:
+                conn.sock=ctx.wrap_socket(raw,server_hostname=parsed.hostname)
+                conn.request('GET',parsed._replace(scheme='',netloc='').geturl() or '/',
+                             headers={'User-Agent':'Lightnet-Installer'})
+                response=conn.getresponse()
+                if response.status in (301,302,303,307,308):
+                    url=urljoin(url,response.getheader('Location'))
+                    continue
+                if response.status!=200:
+                    raise ValueError()
+                data=bytearray()
+                while len(data)<=limit:
+                    if time.monotonic()>deadline:
+                        raise ValueError()
+                    part=response.read1(min(131072,limit+1-len(data)))
+                    if not part:
+                        break
+                    data.extend(part)
+        finally:
+            conn.close()
+        if digest(data)=='40085b14211e496b8f54888d17414544af3ee45e5bf95bef5dcbb858af7c7a38':
+            with tarfile.open(fileobj=io.BytesIO(data),mode='r:gz') as archive:
+                item=archive.getmember('backpack')
+                if not item.isfile() or item.size!=size:
+                    raise ValueError()
+                data=archive.extractfile(item).read()
+        if len(data)!=size or digest(data)!=checksum:
+            raise ValueError()
+        return io.BytesIO(data)
+    raise ValueError()
+
+
+def install_core(root,stream):
+    name,size,checksum,url=json.loads(stream.readline(4096))
+    if name not in ('lightnet-link','backpack'):
+        raise ValueError()
+    manifest={name:(size,checksum)}
+    names=needed(root,manifest)
+    if not names:
+        return 'current'
+    if url:
+        try:
+            stream=fetch_binary(url,size,checksum)
+        except Exception:
+            return 'engineDownload'
+    else:
+        print('need',flush=True)
+    apply(root,manifest,names,stream,lambda:None)
+    return 'installed'
+
+
 def main():
     if os.geteuid()!=0 or platform.machine() not in ('x86_64','amd64') or not Path('/run/systemd/system').is_dir():
         return 'installHost'
     os.umask(0o022)
     stream=sys.stdin.buffer
     op,manifest=json.loads(stream.readline(8192))
+    if op=='core':
+        with open('/run/lightnet-install.lock','a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            return install_core(Path('/'),stream)
     if 'lightnet-bpl3@.service' in manifest or 'lightnet-bpnet@.service' in manifest or 'native.py' in manifest or 'lightnet-tun@.service' in manifest:
         if not shutil.which('ip') or ('lightnet-tun@.service' in manifest and not Path('/dev/net/tun').exists()):
             return 'installTun'

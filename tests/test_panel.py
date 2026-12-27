@@ -801,7 +801,7 @@ class TestPanel(unittest.TestCase):
                     more=page.locator(".server-more").first
                     more.click()
                     menu=page.locator(".server-menu:visible")
-                    self.assertEqual(menu.locator("button").count(),4)
+                    self.assertEqual(menu.locator("button").count(),5)
                     self.assertTrue(menu.evaluate("el=>{const r=el.getBoundingClientRect();return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight}"))
                     page.keyboard.press("Escape")
                     self.assertEqual(menu.count(),0)
@@ -1051,6 +1051,19 @@ class TestPanel(unittest.TestCase):
             recovery=secrets.token_urlsafe()
             self.assertNotIn(password,str(pack(self.post("export",password=recovery)["file"],recovery,True)))
             row.locator(".signal.online").wait_for()
+            row.locator(".server-more").click()
+            click("Install tunnel engine")
+            fields=page.locator("#modal form select")
+            fields.first.select_option("backpack")
+            fields.last.select_option("url")
+            self.assertTrue(page.is_visible('#modal input[type=url]'))
+            fields.last.select_option("github")
+            self.assertFalse(page.is_visible('#modal input[type=url]'))
+            fields.last.select_option("panel")
+            with patch("links.install_engine",return_value={"status":"installed"}) as installer:
+                click("Install or update")
+                page.wait_for_selector("#modal",state="hidden")
+                self.assertEqual(installer.call_args.args[-1],dict(id=sid,engine="backpack",source="panel",confirm=True))
             with patch.object(ssh,"reboot",return_value={"accepted":True}) as reboot:
                 row.locator(".server-more").click()
                 row.get_by_text("Reboot",exact=True).click()

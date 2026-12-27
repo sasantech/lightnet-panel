@@ -360,3 +360,43 @@ def remove_instances(directory,servers,tokens,key,hosts):
                      for sid,host in hosts.items()]
             if any(f.exception() is not None for f in futures):
                 raise Failure('cleanupIncomplete' if apply else 'cleanupUnsafe')
+
+
+def install_engine(directory,state,tokens,d):
+    from version import VERSION
+    sid,name,source=d.get('id'),d.get('engine'),d.get('source')
+    check(d.get('confirm') is True and name in ('lightnet-link','backpack'))
+    check(source in ('panel','github','url'))
+    host=state['servers'].get(sid)
+    check(host and not host.get('sample') and not host.get('pendingSince'))
+    if not host.get('sshChecked') or 'ssh:'+sid not in tokens:
+        raise Failure('unverified')
+    url=''
+    if source=='github':
+        url=('https://github.com/AminMGMT/BackPack/releases/download/v2.1.0/backpack_linux_amd64.tar.gz'
+             if name=='backpack' else
+             f'https://raw.githubusercontent.com/sasantech/lightnet-panel/v{VERSION}/benchmark/service/lightnet-link')
+    elif source=='url':
+        url=d.get('url')
+        if not isinstance(url,str) or not re.fullmatch(r'https://[^\s#@]{1,2048}',url) or not url.isascii():
+            raise Failure('engineDownload')
+    size=36535496 if name=='backpack' else 8474808
+
+    def send(transport,sock):
+        with transport.open_session(timeout=5) as channel:
+            channel.settimeout(85)
+            channel.exec_command(shlex.join(['python3','-I','-c',Path(engine_install.__file__).read_text()]))
+            channel.sendall((json.dumps(['core',{}])+'\n'+json.dumps([name,size,ENGINES[name],url])+'\n').encode())
+            stream=channel.makefile('rb')
+            status=stream.readline(64).strip()
+            if status==b'need' and not url:
+                data=engine_bytes(name)
+                for offset in range(0,len(data),65536):
+                    channel.sendall(data[offset:offset+65536])
+                status=stream.readline(64).strip()
+            if status in (b'engineDownload',b'installHost'):
+                raise Failure(status.decode())
+            if status not in (b'current',b'installed'):
+                raise Failure('installFailed')
+            return {'status':status.decode()}
+    return ssh.open_session(directory,sid,host,tokens,None,False,lambda _:False,monitor=send)
