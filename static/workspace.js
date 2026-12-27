@@ -2153,6 +2153,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    const selected=new Set([...choices.querySelectorAll('input[data-trial]:checked')].map(el=>el.value))
    from.onchange()
    for(const el of choices.querySelectorAll('input[data-trial]'))el.checked=!el.disabled&&selected.has(el.value)
+   syncSelection()
   })
   const testPort=add(add(modal,'label',t('Connection port (optional)','پورت اتصال (اختیاری)')),'input','')
   Object.assign(testPort,{name:'testPort',type:'number',min:1024,max:65535,step:1,placeholder:'46123',dir:'ltr'})
@@ -2162,6 +2163,38 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   domain.dir='ltr'
   domain.parentElement.hidden=true
   const choices=box(modal,'choices'),error=box(modal,'error'),results=box(modal,'results')
+  const available=root=>[...root.querySelectorAll('input[type=checkbox]:enabled')]
+  function selectionBar(root){
+   const bar=box(root,'test-selection')
+   action(bar,'',()=>{
+    const inputs=available(root),next=inputs.some(el=>!el.checked)
+    for(const input of inputs)input.checked=next
+    syncSelection()
+   })
+   add(bar,'small','')
+  }
+  function section(title){
+   const details=add(choices,'details','')
+   details.className='test-section'
+   const summary=add(details,'summary',title)
+   add(summary,'small','')
+   const body=box(details,'test-body')
+   selectionBar(body)
+   return body
+  }
+  function syncSelection(){
+   domain.parentElement.hidden=!choices.querySelector('input[value="backpack:vision"]:checked')
+   for(const bar of choices.querySelectorAll('.test-selection')){
+    const inputs=available(bar.parentElement),n=inputs.filter(el=>el.checked).length
+    bar.hidden=!inputs.length
+    bar.querySelector('button').textContent=n===inputs.length?t('Clear selection','لغو انتخاب'):t('Select all','انتخاب همه')
+    const count=n+' / '+inputs.length
+    bar.querySelector('small').textContent=count
+    const badge=bar.closest('details')?.querySelector('summary small')
+    if(badge)badge.textContent=inputs.length?count:''
+   }
+  }
+  choices.onchange=syncSelection
   const run=action(modal,t('Run selected tests','اجرای تست‌های انتخابی'),async()=>{
    const selected=[...choices.querySelectorAll('input:checked')]
    if(!testPort.reportValidity())return
@@ -2223,57 +2256,59 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    domain.parentElement.hidden=true
    run.disabled=from.value===to.value
    if(run.disabled){add(choices,'p',messages.endpoints);return}
-   add(choices,'strong',t('Automatic temporary tests','تست موقت خودکار'))
+   selectionBar(choices)
+   const sections={}
    for(const [kind,family] of entries(catalog)){
+    const body=sections[kind]=section(family.title)
     const supported=family.directions.includes(directionChoice)
     if(supported){
-     add(choices,'p',family.title+' · '+directionText(directionChoice,from.value,to.value))
-     add(choices,'small',t('Temporary port on ','پورت موقت روی ')+endpoints[directionChoice==='reverse'?from.value:to.value])
-    }else add(choices,'p',t('Backpack Direct links are tested below once active.','تست حالت‌های Direct بک‌پک در پایین، پس از شروع انجام می‌شود.'))
-    const group=box(choices,'trial-options')
+     add(body,'p',family.title+' · '+directionText(directionChoice,from.value,to.value))
+     add(body,'small',t('Temporary port on ','پورت موقت روی ')+endpoints[directionChoice==='reverse'?from.value:to.value])
+    }else add(body,'p',t('Backpack Direct links are tested below once active.','تست حالت‌های Direct بک‌پک در پایین، پس از شروع انجام می‌شود.'))
+    const group=box(body,'trial-options')
     for(const [value,item] of trials){
      if(item.kind!==kind)continue
      const label=add(group,'label',item.name)
      const check=add(label,'input','')
-     if(value==='backpack:vision')check.onchange=()=>{domain.parentElement.hidden=!check.checked}
      check.type='checkbox';check.dataset.trial='1';check.value=value;check.disabled=!supported||!s.trialsEnabled
     }
    }
-   add(choices,'strong',t('TUN · test active links','TUN · تست تونل‌های فعال'))
-   add(choices,'p',t('Start a link first to test its private route. No temporary routes or firewall changes.','برای تست مسیر خصوصی، ابتدا تونل را فعال کنید. مسیر موقت یا تغییر فایروال ایجاد نمی‌شود.'))
-   add(choices,'strong',t('Backpack · test active forwards','Backpack · تست فورواردهای فعال'))
-   add(choices,'p',t('The first target port must be unused. No service is stopped.','اولین پورت مقصد باید آزاد باشد. هیچ سرویسی متوقف نمی‌شود.'))
+   const bp=sections.Backpack
+   add(bp,'strong',t('Backpack · test active forwards','Backpack · تست فورواردهای فعال'))
+   add(bp,'p',t('The first target port must be unused. No service is stopped.','اولین پورت مقصد باید آزاد باشد. هیچ سرویسی متوقف نمی‌شود.'))
    for(const transport of catalog.Backpack.activeOnly){
-    action(choices,'Backpack / '+catalog.Backpack.modes[transport]+' · '+t('Create','ساخت'),()=>profile('',{kind:'Backpack',transport,source:from.value,destination:to.value}))
+    action(bp,'Backpack / '+catalog.Backpack.modes[transport]+' · '+t('Create','ساخت'),()=>profile('',{kind:'Backpack',transport,source:from.value,destination:to.value}))
    }
    for(const [id,v] of entries(s.tunnels)){
     if(v.kind!=='Backpack'||!catalog.Backpack.activeOnly.includes(v.transport)||v.status!=='running'||v.source!==from.value||v.destination!==to.value)continue
-    const input=add(add(choices,'label',mode(v)+' · '+v.forward+' → '+v.target),'input','')
+    const input=add(add(bp,'label',mode(v)+' · '+v.forward+' → '+v.target),'input','')
     input.type='checkbox';input.value=id
    }
-   add(choices,'strong','Backpack '+catalog.Backpack.version+' · Direct')
-   for(const [ipx,label] of entries(catalog.Backpack.ipx)){
-    action(choices,'Backpack / '+label+' · '+t('Create','ساخت'),()=>profile('',{kind:'Backpack',transport:'tun',ipxProfile:ipx,direction:'direct',managed:true,source:from.value,destination:to.value}))
-   }
-   add(choices,'strong','backhaul')
-   for(const [ipx,label] of entries(catalog.Lightnet.ipx)){
-    action(choices,'TUN / '+label+' · '+t('Create','ساخت'),()=>profile('',{kind:'Lightnet',transport:'tun',ipxProfile:ipx,direction:directionChoice,managed:true,source:from.value,destination:to.value}))
+   const tun={}
+   for(const kind of ['Lightnet','Backpack']){
+    const body=tun[kind]=section('TUN · '+catalog[kind].title)
+    add(body,'p',t('Only running links can be tested.','فقط تونل‌های فعال قابل تست هستند.'))
+    const grid=box(body,'test-create')
+    for(const [ipx,label] of entries(catalog[kind].ipx)){
+     action(grid,label+' · '+t('Create','ساخت'),()=>profile('',{kind,transport:'tun',ipxProfile:ipx,direction:kind==='Backpack'?'direct':directionChoice,managed:true,source:from.value,destination:to.value}))
+    }
    }
    for(const [id,v] of entries(s.tunnels)){
     if(!catalog[v.kind]||v.transport!=='tun'||v.status!=='running'||v.source!==from.value||v.destination!==to.value)continue
-    const label=add(choices,'label',mode(v)+' · '+v.tunLocal+' → '+v.tunRemote)
+    const label=add(tun[v.kind],'label',mode(v)+' · '+v.tunLocal+' → '+v.tunRemote)
     const check=add(label,'input','')
     check.type='checkbox';check.value=id
    }
-   add(choices,'strong',t('Existing localhost forwards','مسیرهای لوکال‌هاست موجود'))
+   const existing=section(t('Existing localhost forwards','مسیرهای لوکال‌هاست موجود'))
    const paths=entries(s.tunnels).filter(([,v])=>v.source===from.value&&v.destination===to.value&&!v.managed&&v.forward&&['Backhaul','Backpack'].includes(v.kind))
-   if(!paths.length)add(choices,'p',t('No existing profiles for this pair.','پروفایلی در این جهت نیست.'))
+   if(!paths.length)add(existing,'p',t('No existing profiles for this pair.','پروفایلی در این جهت نیست.'))
    for(const [id,v] of paths){
     const same=paths.filter(([,x])=>x.forward===v.forward).length>1
-    const label=add(choices,'label',mode(v)+' · '+(v.forward||t('No TCP forward','بدون پورت انتقال TCP'))+(same&&v.forward?t(' · Assign distinct ports',' · پورت مجزا انتخاب کنید'):''))
+    const label=add(existing,'label',mode(v)+' · '+(v.forward||t('No TCP forward','بدون پورت انتقال TCP'))+(same&&v.forward?t(' · Assign distinct ports',' · پورت مجزا انتخاب کنید'):''))
     const check=add(label,'input','')
     check.type='checkbox';check.value=id;check.disabled=!v.forward||same
    }
+   syncSelection()
   }
   from.onchange()
   modal.showModal()

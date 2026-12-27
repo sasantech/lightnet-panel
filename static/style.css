@@ -718,3 +718,13 @@ td .copy-address svg{width:16px;height:16px}
 .server-identity .server-label strong{margin:0 6px 0 0}
 
 .cdn-addresses{display:flex;flex-direction:column;align-items:flex-start;direction:ltr;gap:4px;min-width:0}
+.test-section{border:1px solid var(--line);border-radius:9px;margin-block:7px;overflow:hidden}
+.test-section summary{cursor:pointer;padding:11px 13px;font-weight:600}
+.test-section summary::marker{color:var(--accent)}
+.test-section summary small{float:inline-end}
+.test-section summary small,.test-selection small{direction:ltr;unicode-bidi:isolate;color:var(--muted);font-variant-numeric:tabular-nums}
+.test-section[open] summary{border-bottom:1px solid var(--line)}
+.test-body{padding:10px 12px}
+.test-selection:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:8px}
+.test-create{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:5px}
+#modal .test-selection button,#modal .test-create button{margin:0;padding:5px 10px;font-size:12px}
