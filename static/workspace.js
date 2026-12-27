@@ -1504,6 +1504,7 @@ function installEngine(id,v){
  const actions={missing:t('Install','نصب'),update:t('Update','به‌روزرسانی'),current:labels.current,repair:t('Repair','ترمیم'),unknown:t('Replace with panel version','جایگزینی با نسخه پنل'),alternate:t('Install for services','نصب برای سرویس‌ها')}
  function sync(){
   const item=info?.[engine.value]
+  remove.hidden=!item?.removal
   submit.disabled=!item||item.status==='current'
   submit.textContent=item?actions[item.status]:t('Install','نصب')
   source.parentElement.hidden=hint.hidden=submit.disabled
@@ -1553,6 +1554,22 @@ function installEngine(id,v){
  add(form,'p',t('Requires root SSH, systemd and Linux x86-64. Installs the engine only. No tunnel is started or restarted.','نیازمند SSH روت، systemd و لینوکس x86-64 است. فقط هسته نصب می‌شود و هیچ تونلی اجرا یا ری‌استارت نمی‌شود.'))
  const submit=add(form,'button','')
  const retry=action(form,t('Refresh','به‌روزرسانی وضعیت'),refresh)
+ const remove=action(form,t('Remove engine','حذف هسته'),async()=>{
+  const key=engine.value,item=info?.[key]
+  if(!item?.removal||form.inert)return
+  const name=key==='backpack'?'Backpack':'Backhaul'
+  const accepted=await askPanel(t('Remove tunnel engine?','هسته تونل حذف شود؟'),
+   t('Only the selected executable will be removed. Profiles and test caches stay in place. Starting a tunnel may reinstall the engine.','فقط فایل اجرایی انتخاب‌شده حذف می‌شود. پروفایل‌ها و فایل‌های تست باقی می‌مانند. شروع دوبارهٔ تونل ممکن است هسته را مجدداً نصب کند.'),
+   t('Confirm removal','تأیید حذف'),[[t('Server','سرور'),serverName(v)],[t('Address','نشانی'),v.address],[t('Engine','هسته'),name+' · '+item.installed]],true)
+  if(!accepted||!form.isConnected)return
+  form.inert=true
+  feedback.textContent=t('Checking active tunnels…','در حال بررسی تونل‌های فعال…')
+  const result=await api('removeEngine',{id,engine:key,...item.removal,confirm:true})
+  form.inert=false
+  if(result)notify(serverName(v)+' · '+name+' · '+t('Engine removed','هسته حذف شد'))
+  if(form.isConnected)refresh()
+ })
+ remove.className='danger'
  submit.type='submit'
  action(form,t('Cancel','انصراف'),()=>modal.close())
  form.onsubmit=async e=>{
@@ -2948,6 +2965,9 @@ Object.assign(messages,{
  backpackMissing:t('The verified Backpack executable is required on both hosts.','فایل اجرایی تأییدشده Backpack روی هر دو سرور لازم است.'),
  installHost:t('Both hosts need root SSH, x86-64 Linux and systemd.','هر دو سرور باید SSH با دسترسی root و لینوکس x86-64 با systemd داشته باشند.'),
  installTun:t('Check iproute2 and /dev/net/tun on both hosts.','iproute2 و دسترسی به /dev/net/tun را روی هر دو سرور بررسی کنید.'),
+ engineBusy:t('Engine in use. Stop the active tunnel or wait for the test to finish.','هسته در حال استفاده است. ابتدا تونل فعال را متوقف کنید یا تا پایان تست صبر کنید.'),
+ engineChanged:t('The engine file changed. Check its version again.','فایل هسته تغییر کرده است. نسخه را دوباره بررسی کنید.'),
+ engineRemovalFailed:t('Could not safely remove the engine. Check systemd, permissions and server connectivity.','حذف امن هسته امکان‌پذیر نبود. وضعیت systemd، دسترسی و اتصال سرور را بررسی کنید.'),
  engineInspect:t('Could not check engines. Verify root SSH and Python 3, then refresh.','بررسی هسته‌ها ناموفق بود. SSH روت و پایتون ۳ را بررسی و دوباره تلاش کنید.'),
  engineDownload:t('Check the HTTPS link, server internet access and file version, or transfer from the panel.','لینک HTTPS، اینترنت سرور و نسخهٔ فایل را بررسی کنید یا انتقال از پنل را انتخاب کنید.'),
  installFailed:t('Installation failed. Check Python 3, permissions, free space and systemd.','نصب ناموفق بود. پایتون ۳، دسترسی، فضای آزاد و systemd را بررسی کنید.'),

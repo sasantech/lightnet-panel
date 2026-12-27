@@ -131,3 +131,65 @@ class Install(unittest.TestCase):
         files['backpack']=[links.ENGINES['backpack'],True]
         pack=links.core_status(files)['backpack']
         self.assertEqual((pack['status'],pack['installed']),('current','2.1.0'))
+
+    def test_remove_busy_or_uncertain(self):
+        with TemporaryDirectory() as d,patch.object(inst.subprocess,'run') as command:
+            root=Path(d)
+            for name in ('lightnet-link','backpack'):
+                target=root/inst.FILES[name][0]
+                target.parent.mkdir(parents=True,exist_ok=True)
+                target.write_bytes(b'engine')
+                request=[name,name,inst.digest(b'engine')]
+                for state in (b'active',b'activating',b'deactivating',b'reloading'):
+                    command.return_value.stdout=b'unit loaded '+state+b' running'
+                    self.assertEqual(inst.remove_core(root,request),'engineBusy')
+                    self.assertTrue(target.exists())
+                command.side_effect=OSError()
+                with self.assertRaises(OSError):
+                    inst.remove_core(root,request)
+                command.side_effect=None
+                self.assertTrue(target.exists())
+
+    def test_remove_only_selected(self):
+        with TemporaryDirectory() as d,patch.object(inst.subprocess,'run') as command:
+            root=Path(d)
+            command.return_value.stdout=b'unit loaded inactive dead'
+            paths=[root/inst.FILES[k][0] for k in ('lightnet-link','backpack','control.py')]
+            paths.extend([root/'etc/lightnet-links/test/config.json',root/'opt/lightnet-test-engines/lightnet-link'])
+            for path in paths:
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_bytes(b'engine')
+            request=['lightnet-link','lightnet-link',inst.digest(b'previous')]
+            self.assertEqual(inst.remove_core(root,request),'engineChanged')
+            request[2]=inst.digest(b'engine')
+            self.assertEqual(inst.remove_core(root,request),'removed')
+            self.assertFalse(paths[0].exists())
+            for path in paths[1:]:
+                self.assertEqual(path.read_bytes(),b'engine')
+
+    def test_kernel_blocks_running_executable(self):
+        import subprocess
+        import shutil
+        with TemporaryDirectory() as d,patch.object(inst,'core_busy',return_value=False):
+            root=Path(d)
+            target=root/inst.FILES['backpack'][0]
+            target.parent.mkdir(parents=True)
+            shutil.copy('/bin/sleep',target)
+            request=['backpack','backpack',inst.digest(target.read_bytes())]
+            with subprocess.Popen([str(target),'15']) as child:
+                try:
+                    self.assertEqual(inst.remove_core(root,request),'engineBusy')
+                    self.assertTrue(target.exists())
+                finally:
+                    child.terminate()
+            self.assertEqual(inst.remove_core(root,request),'removed')
+
+    def test_reject_unconfirmed_or_unknown_removal(self):
+        state={'servers':{'s':{'sshChecked':True}}}
+        with patch.object(links.ssh,'open_session') as session:
+            for fields in [dict(confirm=False),dict(key='control.py'),dict(digest='0'*64)]:
+                data=dict(id='s',engine='backpack',key='backpack',confirm=True,digest=links.ENGINES['backpack'])
+                data.update(fields)
+                with self.assertRaises(Failure):
+                    links.remove_engine('.',state,{'ssh:s':'token'},data)
+            session.assert_not_called()

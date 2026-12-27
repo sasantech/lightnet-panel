@@ -395,7 +395,8 @@ def core_status(files):
         else:
             status='unknown'
         result[name]=dict(status=status,installed=version(digest),target=version(expected),
-                          cached=version(cached) if ready else '')
+                          cached=version(cached) if ready else '',
+                          removal=dict(key=key,digest=digest) if digest in history or digest==expected else None)
     return result
 
 
@@ -459,3 +460,24 @@ def install_engine(directory,state,tokens,d):
                 raise Failure('installFailed')
             return {'status':status.decode()}
     return ssh.open_session(directory,sid,host,tokens,None,False,lambda _:False,monitor=send)
+
+
+def remove_engine(directory,state,tokens,d):
+    sid,name=d.get('id'),d.get('engine')
+    host=engine_host(state,tokens,sid)
+    check(d.get('confirm') is True and name in CORE_HISTORY)
+    key,checksum=d.get('key'),d.get('digest')
+    check(key in (name,'alternate' if name=='lightnet-link' else 'legacy'))
+    check(checksum in CORE_HISTORY[name] or checksum==ENGINES[name])
+    def remove(transport,sock):
+        with transport.open_session(timeout=5) as channel:
+            channel.settimeout(20)
+            channel.exec_command(shlex.join(['python3','-I','-c',Path(engine_install.__file__).read_text()]))
+            channel.sendall((json.dumps(['removeCore',[name,key,checksum]])+'\n').encode())
+            result=channel.makefile('rb').readline(64).strip()
+            if result in (b'engineBusy',b'engineChanged',b'installHost'):
+                raise Failure(result.decode())
+            if result!=b'removed':
+                raise Failure('engineRemovalFailed')
+            return {'status':'removed'}
+    return ssh.open_session(directory,sid,host,tokens,None,False,None,monitor=remove)

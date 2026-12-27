@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Root-owned helper for one fixed systemd template. Receives JSON only on stdin."""
+import fcntl
 import hashlib
 import time
 import json
@@ -104,6 +105,12 @@ def control(request):
 if __name__=='__main__':
     os.umask(0o077)
     try:
-        print(control(json.loads(sys.stdin.buffer.readline(32768))))
+        request=json.loads(sys.stdin.buffer.readline(32768))
+        if request['action'].startswith('start'):
+            with open('/run/lightnet-install.lock','a') as lock:
+                fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
+                print(control(request))
+        else:
+            print(control(request))
     except Exception:
         print('serviceFailed')

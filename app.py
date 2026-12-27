@@ -724,7 +724,7 @@ def workspace_state(d):
 
 @app.post("/api/<op>")
 def handle(op):
-    if op not in {"engineStatus","installEngine","panelUpdate","sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
+    if op not in {"removeEngine","engineStatus","installEngine","panelUpdate","sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
                   "zones","records","dns","note","export","restore","tunnel"}:
         return {"error":"unknown"},404
     if not session.get("csrf") or request.headers.get("X-CSRF") != session["csrf"]:
@@ -748,12 +748,14 @@ def handle(op):
             state,tokens=provision.load(db)
         provision.resume(connect,app.config,state,tokens)
         return jsonify(data=list(provision.pending(state,tokens)))
-    if op in ("pathTest","installEngine","engineStatus"):
+    if op in ("pathTest","installEngine","engineStatus","removeEngine"):
         if not app.config["SSH_ENABLED"]:
             return {"error":"sshOffline"},403
         with connect() as db:
             cfg = dict(db.execute("select k,v from config where k in ('state','tokens')"))
         try:
+            if op=="removeEngine":
+                return jsonify(data=links.remove_engine(app.config["DATA"],json.loads(cfg["state"]),json.loads(cfg["tokens"]),d))
             if op=="engineStatus":
                 return jsonify(data=links.engine_status(app.config["DATA"],json.loads(cfg["state"]),json.loads(cfg["tokens"]),d))
             if op=="installEngine":
@@ -762,7 +764,7 @@ def handle(op):
         except Failure as exc:
             return {"error":str(exc)},400
         except Exception:
-            return {"error":{"engineStatus":"engineInspect","installEngine":"installFailed"}.get(op,"probeFailed")},400
+            return {"error":{"engineStatus":"engineInspect","installEngine":"installFailed","removeEngine":"engineRemovalFailed"}.get(op,"probeFailed")},400
     if op == "tunnelLogs":
         if not app.config["SSH_ENABLED"]:
             return {"error":"sshOffline"},403

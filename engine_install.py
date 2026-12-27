@@ -170,9 +170,9 @@ def install_core(root,stream):
     return 'installed'
 
 
-def inspect_cores(root):
+def inspect_cores(root,paths=None):
     import stat
-    paths = {
+    paths = paths or {
         'lightnet-link': FILES['lightnet-link'][0],
         'backpack': FILES['backpack'][0],
         'legacy': 'opt/lightnet/bin/backpack',
@@ -203,6 +203,55 @@ def inspect_cores(root):
     return found
 
 
+def core_busy(name):
+    families={'lightnet-link':('link','tun'),'backpack':('backpack','bpnet','bpraw','bpl3')}[name]
+    units=['lightnet-'+family+'@*.service' for family in families]
+    result=subprocess.run(['/usr/bin/systemctl','list-units','--all','--plain','--no-legend',
+                           '--no-pager',*units],capture_output=True,timeout=8,check=True,
+                          env={'LC_ALL':'C','SYSTEMD_COLORS':'0'})
+    for line in result.stdout.splitlines():
+        fields=line.split()
+        if fields and (len(fields)<4 or fields[2] not in (b'inactive',b'failed')):
+            return True
+    return False
+
+
+def remove_core(root,request):
+    import errno
+    name,key,expected=request
+    paths={'lightnet-link':{'lightnet-link':FILES['lightnet-link'][0],'alternate':'opt/lightnet/bin/lightnet-link'},
+           'backpack':{'backpack':FILES['backpack'][0],'legacy':'opt/lightnet/bin/backpack'}}
+    relative=paths[name][key]
+    path=root/relative
+    for parent in path.parents:
+        if parent==root:
+            break
+        if parent.is_symlink() or parent.stat().st_uid!=os.geteuid() or parent.stat().st_mode&0o022:
+            raise ValueError()
+    current=inspect_cores(root,{key:relative})
+    if not expected or current.get(key,[None])[0]!=expected:
+        return 'engineChanged'
+    if core_busy(name):
+        return 'engineBusy'
+    # Linux refuses a writable descriptor for a running executable (ETXTBSY).
+    # Hold it without writing or truncating so exec cannot race the unlink.
+    try:
+        fd=os.open(path,os.O_WRONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno==errno.ETXTBSY:
+            return 'engineBusy'
+        raise
+    try:
+        info=os.fstat(fd)
+        if (info.st_uid!=os.geteuid() or info.st_nlink!=1 or
+                not os.path.samestat(info,path.lstat()) or digest(path.read_bytes())!=expected):
+            return 'engineChanged'
+        path.unlink()
+        return 'removed'
+    finally:
+        os.close(fd)
+
+
 def main():
     if os.geteuid()!=0 or platform.machine() not in ('x86_64','amd64') or not Path('/run/systemd/system').is_dir():
         return 'installHost'
@@ -211,9 +260,11 @@ def main():
     op,manifest=json.loads(stream.readline(8192))
     if op=='inspectCores':
         return json.dumps(inspect_cores(Path('/')))
-    if op=='core':
+    if op in ('core','removeCore'):
         with open('/run/lightnet-install.lock','a') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            if op=='removeCore':
+                return remove_core(Path('/'),manifest)
             return install_core(Path('/'),stream)
     if 'lightnet-bpl3@.service' in manifest or 'lightnet-bpnet@.service' in manifest or 'native.py' in manifest or 'lightnet-tun@.service' in manifest:
         if not shutil.which('ip') or ('lightnet-tun@.service' in manifest and not Path('/dev/net/tun').exists()):
