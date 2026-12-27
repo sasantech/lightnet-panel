@@ -728,3 +728,7 @@ td .copy-address svg{width:16px;height:16px}
 .test-selection:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:8px}
 .test-create{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:5px}
 #modal .test-selection button,#modal .test-create button{margin:0;padding:5px 10px;font-size:12px}
+.engine-cards label{min-width:0;overflow-wrap:anywhere}
+.engine-cards .engine-current{color:var(--good,var(--accent));font-weight:600}
+.engine-cards .engine-update{color:var(--accent);font-weight:600}
+@media(max-width:440px){.engine-cards:not([hidden]){grid-template-columns:1fr}}

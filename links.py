@@ -362,15 +362,74 @@ def remove_instances(directory,servers,tokens,key,hosts):
                 raise Failure('cleanupIncomplete' if apply else 'cleanupUnsafe')
 
 
+# Retain known fingerprints when upgrading a bundled engine. Never execute
+# a remote binary to identify its version.
+CORE_HISTORY={
+    'lightnet-link':{'dcd13e222c67a2d7bb5fdb66d8b6d9c5dc6ff147256d830d97a406e77e97ad76':'build dcd13e22'},
+    'backpack':{'46a7251c864e6b15021abe75255764ee07360d1b86af80e6b36b45b6aed176a8':'build 46a7251c',
+                '68d4fc3d64c43a7cf6fe4a0d071ebfc278cddbe960d03684a0f5aff6f5d2e239':'2.1.0'},
+}
+
+
+def core_status(files):
+    result={}
+    for name,other,cache in [('lightnet-link','alternate','testLink'),('backpack','legacy','testPack')]:
+        history=CORE_HISTORY[name]
+        expected=ENGINES[name]
+        def version(digest):
+            if not digest:
+                return ''
+            check(re.fullmatch('[a-f0-9]{64}',digest))
+            return history.get(digest,'SHA256 '+digest[:10])
+        key=name if name in files else other
+        digest,usable=files.get(key,('',False))
+        cached,ready=files.get(cache,('',False))
+        if key not in files:
+            status='missing'
+        elif not usable:
+            status='repair'
+        elif digest==expected:
+            status='current' if key==name else 'alternate'
+        elif digest in history:
+            status='update'
+        else:
+            status='unknown'
+        result[name]=dict(status=status,installed=version(digest),target=version(expected),
+                          cached=version(cached) if ready else '')
+    return result
+
+
+def engine_host(state,tokens,sid):
+    host=state['servers'].get(sid)
+    check(host and not host.get('sample') and not host.get('pendingSince'))
+    if not host.get('sshChecked') or 'ssh:'+sid not in tokens:
+        raise Failure('unverified')
+    return host
+
+
+def engine_status(directory,state,tokens,d):
+    sid=d.get('id')
+    host=engine_host(state,tokens,sid)
+    def inspect(transport,sock):
+        with transport.open_session(timeout=5) as channel:
+            channel.settimeout(20)
+            channel.exec_command(shlex.join(['python3','-I','-c',Path(engine_install.__file__).read_text()]))
+            channel.sendall(b'["inspectCores",{}]\n')
+            raw=channel.makefile('rb').readline(2048).strip()
+            if raw==b'installHost':
+                raise Failure('installHost')
+            if not raw.startswith(b'{'):
+                raise Failure('engineInspect')
+            return core_status(json.loads(raw))
+    return ssh.open_session(directory,sid,host,tokens,None,False,None,monitor=inspect)
+
+
 def install_engine(directory,state,tokens,d):
     from version import VERSION
     sid,name,source=d.get('id'),d.get('engine'),d.get('source')
     check(d.get('confirm') is True and name in ('lightnet-link','backpack'))
     check(source in ('panel','github','url'))
-    host=state['servers'].get(sid)
-    check(host and not host.get('sample') and not host.get('pendingSince'))
-    if not host.get('sshChecked') or 'ssh:'+sid not in tokens:
-        raise Failure('unverified')
+    host=engine_host(state,tokens,sid)
     url=''
     if source=='github':
         url=('https://github.com/AminMGMT/BackPack/releases/download/v2.1.0/backpack_linux_amd64.tar.gz'

@@ -96,3 +96,38 @@ class Install(unittest.TestCase):
             with self.assertRaises(Failure):
                 links.install_engine('.',state,{},data)
             session.assert_not_called()
+
+    def test_core_inventory(self):
+        with TemporaryDirectory() as d:
+            root=Path(d)
+            self.assertEqual(inst.inspect_cores(root),{})
+            target=root/inst.FILES['lightnet-link'][0]
+            target.parent.mkdir(parents=True)
+            binary=links.engine_bytes('lightnet-link')
+            target.write_bytes(binary)
+            target.chmod(0o755)
+            cache=root/'opt/lightnet-test-engines/backpack'
+            cache.parent.mkdir(parents=True)
+            cache.write_bytes(b'cache')
+            cache.chmod(0o555)
+            def status():
+                return links.core_status(inst.inspect_cores(root))
+            self.assertEqual(status()['lightnet-link']['status'],'current')
+            self.assertEqual(status()['backpack']['status'],'missing')
+            self.assertTrue(status()['backpack']['cached'])
+            target.chmod(0o644)
+            self.assertEqual(status()['lightnet-link']['status'],'repair')
+            target.unlink()
+            target.symlink_to(cache)
+            with self.assertRaises(ValueError):
+                inst.inspect_cores(root)
+
+    def test_version_selection(self):
+        legacy='46a7251c864e6b15021abe75255764ee07360d1b86af80e6b36b45b6aed176a8'
+        files={'legacy':[legacy,True]}
+        self.assertEqual(links.core_status(files)['backpack']['status'],'update')
+        files['backpack']=['a'*64,True]
+        self.assertEqual(links.core_status(files)['backpack']['status'],'unknown')
+        files['backpack']=[links.ENGINES['backpack'],True]
+        pack=links.core_status(files)['backpack']
+        self.assertEqual((pack['status'],pack['installed']),('current','2.1.0'))

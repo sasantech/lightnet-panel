@@ -170,12 +170,47 @@ def install_core(root,stream):
     return 'installed'
 
 
+def inspect_cores(root):
+    import stat
+    paths = {
+        'lightnet-link': FILES['lightnet-link'][0],
+        'backpack': FILES['backpack'][0],
+        'legacy': 'opt/lightnet/bin/backpack',
+        'alternate': 'opt/lightnet/bin/lightnet-link',
+        'testLink': 'opt/lightnet-test-engines/lightnet-link',
+        'testPack': 'opt/lightnet-test-engines/backpack',
+    }
+    found = {}
+    for key,relative in paths.items():
+        path=root/relative
+        try:
+            if any(parent.is_symlink() for parent in path.parents if parent!=root):
+                raise ValueError()
+            info=path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError()
+        if info.st_size>64000000:
+            found[key]=['',False]
+            continue
+        h=hashlib.sha256()
+        with path.open('rb') as binary:
+            for chunk in iter(lambda:binary.read(262144),b''):
+                h.update(chunk)
+        found[key]=[h.hexdigest(),info.st_uid==os.geteuid() and stat.S_IMODE(info.st_mode) in
+                    ((0o555,0o755) if key.startswith('test') else (0o755,))]
+    return found
+
+
 def main():
     if os.geteuid()!=0 or platform.machine() not in ('x86_64','amd64') or not Path('/run/systemd/system').is_dir():
         return 'installHost'
     os.umask(0o022)
     stream=sys.stdin.buffer
     op,manifest=json.loads(stream.readline(8192))
+    if op=='inspectCores':
+        return json.dumps(inspect_cores(Path('/')))
     if op=='core':
         with open('/run/lightnet-install.lock','a') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)

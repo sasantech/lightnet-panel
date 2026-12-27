@@ -1495,7 +1495,45 @@ function installEngine(id,v){
  add(modal,'h2',t('Install tunnel engine','نصب هسته تونل'))
  add(modal,'p',serverName(v)+' · '+v.address)
  const form=add(modal,'form','')
- const engine=select(add(form,'label',t('Engine','هسته')),{'lightnet-link':'Backhaul',backpack:'Backpack 2.1.0'})
+ const feedback=add(form,'small','')
+ feedback.setAttribute('role','status')
+ const cards=box(form,'direction-cards engine-cards')
+ const engine={value:'lightnet-link'}
+ let info
+ const labels={current:t('Up to date','به‌روز است'),missing:t('Not installed','نصب نشده'),update:t('Update available','به‌روزرسانی موجود است'),unknown:t('Unknown version','نسخه ناشناخته'),repair:t('Needs repair','نیاز به ترمیم'),alternate:t('Outside service path','خارج از مسیر سرویس')}
+ const actions={missing:t('Install','نصب'),update:t('Update','به‌روزرسانی'),current:labels.current,repair:t('Repair','ترمیم'),unknown:t('Replace with panel version','جایگزینی با نسخه پنل'),alternate:t('Install for services','نصب برای سرویس‌ها')}
+ function sync(){
+  const item=info?.[engine.value]
+  submit.disabled=!item||item.status==='current'
+  submit.textContent=item?actions[item.status]:t('Install','نصب')
+  source.parentElement.hidden=hint.hidden=submit.disabled
+  source.onchange()
+ }
+ async function refresh(){
+  info=null
+  cards.replaceChildren()
+  feedback.textContent=t('Checking installed engines…','در حال بررسی هسته‌ها…')
+  retry.disabled=true
+  sync()
+  const data=await api('engineStatus',{id})
+  if(!form.isConnected)return
+  retry.disabled=false
+  if(!data){feedback.textContent=messages.engineInspect;return}
+  feedback.textContent=t('Available versions are bundled with this panel.','نسخه‌های در دسترس همراه پنل ارائه می‌شوند.')
+  info=data
+  for(const [key,title] of entries({'lightnet-link':'Backhaul',backpack:'Backpack'})){
+   const item=data[key],label=add(cards,'label','')
+   const radio=add(label,'input','')
+   Object.assign(radio,{type:'radio',name:'engine',value:key,checked:key===engine.value})
+   radio.onchange=()=>{engine.value=key;sync()}
+   add(label,'strong',title)
+   add(label,'span',labels[item.status]).className='engine-'+item.status
+   if(item.installed)add(label,'span',t('Installed','نصب‌شده')+' · '+item.installed).dir='auto'
+   add(label,'span',t('Available','در دسترس')+' · '+item.target).dir='auto'
+   if(item.cached)add(label,'span',t('Test cache','ذخیرهٔ تست')+' · '+item.cached)
+  }
+  sync()
+ }
  const source=select(add(form,'label',t('Install from','روش نصب')),{
   panel:t('Panel via SSH','انتقال مستقیم از پنل با SSH'),
   github:t('GitHub · direct download','دانلود مستقیم از GitHub'),
@@ -1504,8 +1542,8 @@ function installEngine(id,v){
  const link=add(add(form,'label',t('Direct HTTPS link','لینک مستقیم HTTPS')),'input','')
  Object.assign(link,{type:'url',dir:'ltr',placeholder:'https://…',pattern:'https://.+',maxLength:2048,autocomplete:'off'})
  const hint=add(form,'small','')
- source.onchange=engine.onchange=()=>{
-  link.disabled=link.parentElement.hidden=source.value!=='url'
+ source.onchange=()=>{
+  link.disabled=link.parentElement.hidden=source.parentElement.hidden||source.value!=='url'
   link.required=!link.disabled
   hint.textContent=source.value==='panel'?t('Transfer over verified SSH. No GitHub access needed on the server.','فایل با SSH تأییدشده منتقل می‌شود. سرور نیازی به دسترسی به گیت‌هاب ندارد.'):
    source.value==='github'?t('The server downloads the pinned release directly from GitHub.','سرور نسخهٔ تأییدشده را مستقیماً از گیت‌هاب می‌گیرد.'):
@@ -1513,23 +1551,25 @@ function installEngine(id,v){
  }
  source.onchange()
  add(form,'p',t('Requires root SSH, systemd and Linux x86-64. Installs the engine only. No tunnel is started or restarted.','نیازمند SSH روت، systemd و لینوکس x86-64 است. فقط هسته نصب می‌شود و هیچ تونلی اجرا یا ری‌استارت نمی‌شود.'))
- const submit=add(form,'button',t('Install or update','نصب یا به‌روزرسانی'))
+ const submit=add(form,'button','')
+ const retry=action(form,t('Refresh','به‌روزرسانی وضعیت'),refresh)
  submit.type='submit'
  action(form,t('Cancel','انصراف'),()=>modal.close())
  form.onsubmit=async e=>{
   e.preventDefault()
+  if(submit.disabled||form.inert)return
   const data={id,engine:engine.value,source:source.value,confirm:true}
   if(!link.disabled)data.url=link.value.trim()
   form.inert=true
   submit.textContent=t('Installing…','در حال نصب…')
   const result=await api('installEngine',data)
   form.inert=false
-  submit.textContent=t('Install or update','نصب یا به‌روزرسانی')
-  if(!result)return
-  if(form.isConnected)modal.close()
+  if(!result){sync();return}
+  if(form.isConnected)refresh()
   notify(serverName(v)+' · '+(result.status==='current'?t('Already up to date','هسته به‌روز است'):t('Engine installed','هسته نصب شد')))
  }
  modal.showModal()
+ refresh()
 }
 function serverPage(s,monitor,signal,filtersState){
  const root=sections.servers
@@ -2908,6 +2948,7 @@ Object.assign(messages,{
  backpackMissing:t('The verified Backpack executable is required on both hosts.','فایل اجرایی تأییدشده Backpack روی هر دو سرور لازم است.'),
  installHost:t('Both hosts need root SSH, x86-64 Linux and systemd.','هر دو سرور باید SSH با دسترسی root و لینوکس x86-64 با systemd داشته باشند.'),
  installTun:t('Check iproute2 and /dev/net/tun on both hosts.','iproute2 و دسترسی به /dev/net/tun را روی هر دو سرور بررسی کنید.'),
+ engineInspect:t('Could not check engines. Verify root SSH and Python 3, then refresh.','بررسی هسته‌ها ناموفق بود. SSH روت و پایتون ۳ را بررسی و دوباره تلاش کنید.'),
  engineDownload:t('Check the HTTPS link, server internet access and file version, or transfer from the panel.','لینک HTTPS، اینترنت سرور و نسخهٔ فایل را بررسی کنید یا انتقال از پنل را انتخاب کنید.'),
  installFailed:t('Installation failed. Check Python 3, permissions, free space and systemd.','نصب ناموفق بود. پایتون ۳، دسترسی، فضای آزاد و systemd را بررسی کنید.'),
  helperMissing:t('Install the Lightnet service helper on both servers.','سرویس مدیریتی Lightnet را روی هر دو سرور نصب کنید.'),
