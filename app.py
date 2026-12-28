@@ -747,7 +747,7 @@ def workspace_state(d):
 
 @app.post("/api/<op>")
 def handle(op):
-    if op not in {"telegram","telegramTest","recoveryDefaults","autoRecovery","removeEngine","engineStatus","installEngine","panelUpdate","sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
+    if op not in {"stopPathTest","telegram","telegramTest","recoveryDefaults","autoRecovery","removeEngine","engineStatus","installEngine","panelUpdate","sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
                   "zones","records","dns","note","export","restore","tunnel"}:
         return {"error":"unknown"},404
     if not session.get("csrf") or request.headers.get("X-CSRF") != session["csrf"]:
@@ -761,6 +761,11 @@ def handle(op):
         return {}
     if op != "login" and not session.get("admin"):
         return {"error":"login"},401
+    if op=="stopPathTest":
+        try:
+            return jsonify(data=dict(accepted=path_test.cancel(session["csrf"],d.get("requestId"))))
+        except Failure:
+            return {"error":"invalid"},400
     if op=="telegramTest":
         with connect() as db:
             cfg=telegram_alerts.load(db)
@@ -792,7 +797,7 @@ def handle(op):
                 return jsonify(data=links.engine_status(app.config["DATA"],json.loads(cfg["state"]),json.loads(cfg["tokens"]),d))
             if op=="installEngine":
                 return jsonify(data=links.install_engine(app.config["DATA"],json.loads(cfg["state"]),json.loads(cfg["tokens"]),d))
-            return jsonify(data=path_test.measure(app.config["DATA"],json.loads(cfg["state"]),json.loads(cfg["tokens"]),d))
+            return jsonify(data=path_test.run(app.config["DATA"],json.loads(cfg["state"]),json.loads(cfg["tokens"]),d,session["csrf"]))
         except Failure as exc:
             return {"error":str(exc)},400
         except Exception:

@@ -166,7 +166,7 @@ function askPanel(title,message,accept='',fields=[],danger=false){
  }
  return new Promise(resolve=>{
   dialog.onclose=()=>{dialog.remove();resolve(dialog.returnValue==='yes')}
-  dialog.showModal()
+  openWindow(dialog)
   cancel.focus()
  })
 }
@@ -236,4 +236,56 @@ if ($('#backup')) $('#backup').onsubmit = async e => {
     t('Restore backup','بازیابی پشتیبان'),fields,true)) {
     if (await api('restore',{...payload,confirm:preview.confirm})) location.reload()
   }
+}
+
+// Keep controls inside their original form so native validation and Enter still work.
+function dialogFooter(parent,buttons){
+ const row=add(parent,'div','')
+ row.className='window-actions'
+ row.append(...buttons)
+ return row
+}
+async function dismissWindow(dialog){
+ if(dialog.dataset.checking||dialog.querySelector('[aria-busy=true]:not([data-test-run])'))return
+ if(dialog.stopTest){
+  dialog.stopTest()
+  return
+ }
+ const changed=dialog.querySelector('[data-edited]')
+ if(changed){
+  dialog.dataset.checking='1'
+  const discard=await askPanel(t('Discard changes?','تغییرات کنار گذاشته شود؟'),
+   t('Your changes have not been saved.','تغییرات شما ذخیره نشده است.'),t('Discard','کنار گذاشتن'),[],true)
+  delete dialog.dataset.checking
+  if(!discard||!dialog.contains(changed))return
+ }
+ dialog.close()
+}
+function openWindow(dialog){
+ const title=dialog.querySelector('h2')
+ if(title&&!title.closest('.window-title')){
+  const bar=document.createElement('div')
+  bar.className='window-title'
+  title.before(bar)
+  bar.append(title)
+  const close=add(bar,'button','×')
+  close.type='button'
+  close.setAttribute('aria-label',dialog.classList.contains('cloud-dialog')?t('Close','بستن'):t('Close window','بستن پنجره'))
+  close.onclick=()=>dismissWindow(dialog)
+  dialog.setAttribute('aria-label',title.textContent)
+ }
+ dialog.classList.toggle('large-window',!!dialog.querySelector('form,.choices,.cloud-body,.sheet,pre,.screen,.pulse-detail'))
+ dialog.oncancel=e=>{e.preventDefault();dismissWindow(dialog)}
+ dialog.oninput=e=>{
+  if(!dialog.querySelector('.cloud-review')&&e.target.closest('form:not(.engine-form),.cloud-body')&&!e.target.readOnly)
+   e.target.dataset.edited='1'
+ }
+ if(!dialog.open)dialog.showModal()
+ dialog.scrollTop=0
+}
+async function busyAction(button,callback,event){
+ if(button.getAttribute('aria-busy')==='true')return
+ button.setAttribute('aria-busy','true')
+ try{return await callback(event)}
+ finally{button.removeAttribute('aria-busy')}
 }

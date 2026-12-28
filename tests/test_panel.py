@@ -51,6 +51,14 @@ class TestPanel(unittest.TestCase):
         self.assertEqual(response.status_code,expected)
         return response.json.get("data")
 
+    def test_stop_path_authorization(self):
+        rid='1'*32
+        self.assertEqual(self.client.post('/api/stopPathTest',json={'requestId':rid}).status_code,403)
+        self.post('stopPathTest',expected=400,requestId='bad')
+        self.assertEqual(self.post('stopPathTest',requestId=rid),{'accepted':False})
+        self.post('logout')
+        self.post('stopPathTest',expected=401,requestId=rid)
+
     def test_saved_logins(self):
         from app import connect
         password=secrets.token_urlsafe()
@@ -412,6 +420,32 @@ class TestPanel(unittest.TestCase):
             self.assertEqual(page.inner_text("h1"),"Servers")
             self.assertEqual(page.locator("#users,#node,#user,nav a[href='#nodes'],nav a[href='#users']").count(),0)
             click("Add server")
+            for width in (360,1280):
+                page.set_viewport_size(dict(width=width,height=480))
+                page.wait_for_timeout(180)
+                metrics=page.eval_on_selector('#modal',"""d=>{
+                    const rect=sel=>d.querySelector(sel).getBoundingClientRect()
+                    const pos=()=>[rect('.window-title').top,rect('.window-actions').bottom]
+                    d.scrollTop=0
+                    const start=pos()
+                    d.scrollTop=9999
+                    return [start,pos(),d.scrollTop,d.scrollWidth-d.clientWidth,
+                        getComputedStyle(document.documentElement).overflow]
+                }""")
+                self.assertGreater(metrics[2],0)
+                self.assertLessEqual(metrics[3],1)
+                self.assertEqual(metrics[4],'hidden')
+                for first,last in zip(*metrics[:2]):
+                    self.assertAlmostEqual(first,last,delta=1)
+            page.set_viewport_size(dict(width=1280,height=820))
+            fields(label="Unsaved")
+            page.keyboard.press("Escape")
+            page.locator(".panel-question .confirm-actions button").first.click()
+            self.assertEqual(page.input_value("#modal [name=label]"),"Unsaved")
+            page.locator('#modal .window-title button').click()
+            click("Discard")
+            page.wait_for_selector('#modal',state='hidden')
+            click("Add server")
             page.evaluate("window.inventoryDocument=true")
             fields(label="Berlin",address="bad host",country="de",region="Berlin",provider="Private",notes="test")
             self.assertEqual(page.input_value("#modal [name=country]"),"DE")
@@ -585,6 +619,27 @@ class TestPanel(unittest.TestCase):
             previous=[el.input_value() for el in selectors.all()]
             self.assertEqual(page.get_by_role("button",name="Swap source and destination").count(),0)
             self.assertEqual(page.locator("input[data-trial]:checked").count(),4)
+            page.evaluate("""()=>{
+                const original=window.fetch
+                window.fetch=(url,options)=>{
+                    if(url==='/api/pathTest'){
+                        window.pendingId=JSON.parse(options.body).requestId
+                        return new Promise(resolve=>window.finishTest=()=>resolve(Response.json({data:{stopped:true}})))
+                    }
+                    if(url==='/api/stopPathTest'){
+                        window.stopId=JSON.parse(options.body).requestId
+                        window.fetch=original
+                        window.finishTest()
+                        return Promise.resolve(Response.json({data:{accepted:true}}))
+                    }
+                    return original(url,options)
+                }
+            }""")
+            click("Run selected tests")
+            click("Stop test")
+            page.wait_for_selector('#modal .results p:text("Stopped")')
+            self.assertTrue(page.evaluate("!!window.pendingId && window.pendingId===window.stopId"))
+            self.assertFalse(calls)
             click("Run selected tests")
             page.wait_for_selector(".ranking tbody tr:nth-child(4)")
             self.assertCountEqual(calls,[None,"lightnet-link:ws-smux","backpack:tcp","backpack:ws","backpack:quic"])
@@ -1243,7 +1298,7 @@ class TestPanel(unittest.TestCase):
             row.get_by_role("button",name="Edit",exact=True).click()
             page.check("#modal [name=manage]")
             with page.expect_navigation():
-                page.click("#modal form button")
+                page.click("#modal form .window-actions button.primary")
             page.click('.provider-switch [aria-label=Hetzner]')
             row=page.locator(f'.provider-line[data-account="{aid}"]')
             self.assertEqual(row.locator('.provider-controls button').all_text_contents(),['Create Server','SSH keys'])
@@ -1642,7 +1697,7 @@ class TestPanel(unittest.TestCase):
             page.fill('#modal [name=label]','Test Browser')
             page.fill('#modal [name=token]',secrets.token_urlsafe())
             with page.expect_navigation():
-                page.click('#modal form button')
+                page.click('#modal form .window-actions button.primary')
             account=page.locator('.cdn-content tr').filter(has_text='Test Browser')
             self.assertEqual(account.locator('button').all_text_contents(),['Edit','Disconnect','Test connection'])
             for width in (360,1280):
@@ -2133,6 +2188,7 @@ class TestPanel(unittest.TestCase):
             reader.wait_for_timeout(1750)
             self.assertEqual(reader.input_value('#modal [name=label]'),'unfinished')
             reader.keyboard.press('Escape')
+            reader.locator('.panel-question .remove-entry').click()
             reader.locator('[data-view=servers] tbody').get_by_text('sync-renamed',exact=True).first.wait_for()
             navigate(reader,"nav a[href='#notes']")
             reader.fill('#note textarea','unsaved')

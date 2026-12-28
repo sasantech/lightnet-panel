@@ -103,7 +103,7 @@ class StatusTests(unittest.TestCase):
                     page.click('[data-view=automation] button')
                     page.check('#modal [name=enabled]')
                     page.fill('#modal [name=limit]','4')
-                    page.click('#modal form button')
+                    page.click('#modal form .window-actions button.primary')
                     page.wait_for_selector('[data-view=automation] bdi:text("0 / 4")')
                     self.assertFalse(errors,errors)
                     browser.close()

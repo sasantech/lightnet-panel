@@ -6,7 +6,7 @@ const pages={
 }
 const entries=Object.entries, keys=Object.keys, count=o=>keys(o).length
 const box=(p,c)=>{const el=add(p,'div','');el.className=c;return el}
-const action=(p,label,fn)=>{const b=add(p,'button',label);b.type='button';b.onclick=fn;return b}
+const action=(p,label,fn)=>{const b=add(p,'button',label);b.type='button';b.onclick=e=>b.closest('dialog')&&fn.constructor.name==='AsyncFunction'?busyAction(b,fn,e):fn(e);return b}
 const edit=t('Edit','ویرایش'),save=t('Save','ذخیره'),empty=t('Nothing to display','موردی برای نمایش وجود ندارد')
 const fmt=n=>n.toLocaleString(fa?'fa-IR':'en')
 const date=ts=>ts?new Date(ts*1000).toLocaleString(fa?'fa-IR':'en-GB',{dateStyle:'short',timeStyle:'short'}):'—'
@@ -139,6 +139,7 @@ action($('header'),'◐',()=>{localStorage.theme=localStorage.theme==='dark'?'li
 const jump=add(document.body,'dialog','')
 jump.className='quick-nav'
 const jumpTitle=t('Find a page','جستجوی صفحه')
+add(jump,'h2',jumpTitle)
 const input=add(jump,'input','')
 input.type='search'
 input.placeholder=jumpTitle
@@ -158,7 +159,7 @@ function openJump(){
  if(document.querySelector('dialog[open]'))return
  input.value=''
  input.oninput()
- jump.showModal()
+ openWindow(jump)
  input.focus()
 }
 const finder=action($('header'),t('Find a page','جستجوی صفحه'),openJump)
@@ -371,7 +372,7 @@ function retryForm(s,id,v,done){
  const help=add(f,'small',id?t('Two failed service checks trigger a start of the affected side only. Manual Stop pauses recovery until Start. Attempts reset after one healthy minute.',
  'پس از دو بررسی ناموفق سرویس، فقط سمت متوقف‌شده شروع می‌شود. توقف دستی، بازیابی را تا شروع مجدد متوقف می‌کند. پس از یک دقیقه پایداری، شمارنده صفر می‌شود.'):
  t('Applies to new policies. Recovery stays off until enabled per tunnel.','فقط برای تنظیمات جدید است. بازیابی باید برای هر تونل جداگانه فعال شود.'))
- f.querySelector('button').before(help)
+ f.querySelector('.window-actions').before(help)
 }
 const quantity=(n,unit)=>Number.isFinite(n)?Number(n.toFixed(2))+' '+unit:'—'
 const traffic=v=>v.rate?'↓ '+quantity(v.rate[0],'')+' ↑ '+quantity(v.rate[1],''):'—'
@@ -801,7 +802,7 @@ function serverConfirmation(kind,info,accept){
   try{await accept()}finally{apply.disabled=cancel.disabled=false}
  })
  apply.className=deleting?'remove-entry':'primary'
- if(!modal.open)modal.showModal()
+ openWindow(modal)
  cancel.focus()
 }
 async function commit(op,data,done=()=>location.reload()){
@@ -857,13 +858,13 @@ async function commit(op,data,done=()=>location.reload()){
    apply.disabled=cancel.disabled=false
   })
   apply.className=data.record?'primary':'remove-entry'
-  if(!modal.open)modal.showModal()
+  openWindow(modal)
   cancel.focus()
  }else{modal.close();done(result.data)}
 }
 function form(op,title,fields,base={},prepare=d=>d,done){
  modal.replaceChildren()
- action(modal,'×',()=>modal.close())
+
  const f=add(modal,'form','')
  add(f,'h2',title);box(f,'error').hidden=true
  for(const [key,[title,value='',type='text',optional=false]] of entries(fields)){
@@ -878,15 +879,18 @@ function form(op,title,fields,base={},prepare=d=>d,done){
   }
   if(type==='password')el.autocomplete='new-password'
  }
- add(f,'button',op==='dns'?labels.preview:save)
+ const saveButton=add(f,'button',op==='dns'?labels.preview:save)
+ saveButton.className='primary'
+ const cancelButton=action(f,t('Cancel','انصراف'),()=>dismissWindow(modal))
+ dialogFooter(f,[saveButton,cancelButton])
  f.onsubmit=e=>{
   e.preventDefault()
   const data={...base}
   for(const el of f.elements)if(el.name&&(el.type!=='radio'||el.checked))data[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value
   const submit=f.querySelector('button:not([type=button])');submit.disabled=true
-  commit(op,prepare(data),done).finally(()=>submit.disabled=false)
+  busyAction(submit,()=>commit(op,prepare(data),done)).finally(()=>submit.disabled=false)
  }
- modal.showModal()
+ openWindow(modal)
  return f
 }
 function securityPage(root,s){
@@ -938,7 +942,7 @@ function panelSettings(s){
   f.elements.chat.placeholder='-100…'
   const help=add(f,'small',t('Use a token from @BotFather. Start a chat with the bot or give it permission to post. Save first, then send a test message.',
    'توکن را از @BotFather بگیرید. ربات را در گفتگو Start کنید یا مجوز ارسال بدهید. بعد از ذخیره، پیام آزمایشی بفرستید.'))
-  f.querySelector('button').before(help)
+  f.querySelector('.window-actions').before(help)
   modal.addEventListener('close',()=>{f.elements.botToken.value=''},{once:true})
  }).disabled=!s.telegramAvailable
  if(cfg.configured){
@@ -1392,7 +1396,7 @@ function identityPicker(f,items,onChange){
   const feedback=box(form,'identity-error')
   feedback.setAttribute('role','alert')
   const footer=box(form,'identity-actions')
-  const cancel=action(footer,t('Cancel','انصراف'),()=>dialog.close())
+  const cancel=action(footer,t('Cancel','انصراف'),()=>dismissWindow(dialog))
   const submit=add(footer,'button',t('Save login','ذخیره دسترسی'))
   submit.className='primary'
   form.onsubmit=async e=>{
@@ -1406,8 +1410,10 @@ function identityPicker(f,items,onChange){
    dialog.close()
    notify(t('Login saved','دسترسی ذخیره شد'))
   }
+  const saveIdentity=form.onsubmit
+  form.onsubmit=e=>{e.preventDefault();busyAction(submit,saveIdentity,e)}
   dialog.onclose=()=>{password.value='';dialog.remove()}
-  dialog.showModal()
+  openWindow(dialog)
  }
  render(items,'')
  return picker
@@ -1776,7 +1782,8 @@ function manageEngines(id,v){
  })
  remove.className='danger'
  submit.type='submit'
- action(form,t('Cancel','انصراف'),()=>modal.close())
+ form.className='engine-form'
+ dialogFooter(form,[submit,retry,remove,action(form,t('Cancel','انصراف'),()=>dismissWindow(modal))])
  form.onsubmit=async e=>{
   e.preventDefault()
   if(submit.disabled||form.inert)return
@@ -1791,7 +1798,9 @@ function manageEngines(id,v){
   if(form.isConnected)refresh()
   notify(serverName(v)+' · '+(result.status==='current'?t('Already up to date','هسته به‌روز است'):t('Engine installed','هسته نصب شد')))
  }
- modal.showModal()
+ const install=form.onsubmit
+ form.onsubmit=e=>{e.preventDefault();busyAction(submit,install,e)}
+ openWindow(modal)
  refresh()
 }
 function serverPage(s,monitor,signal,filtersState){
@@ -2227,7 +2236,7 @@ function showSelection(id,a,preview,sshEnabled,onImported,selectedId){
  add(modal,'h2',a.label+' · '+t('Import','وارد کردن'))
  box(modal,'error').hidden=true
  importSelection(modal,id,a,preview,sshEnabled,onImported,()=>modal.close(),selectedId)
- modal.showModal()
+ openWindow(modal)
 }
 function importSelection(parent,id,a,preview,sshEnabled,onImported,cancel,selectedId){
  const rows=entries(preview.data)
@@ -2255,7 +2264,51 @@ function importSelection(parent,id,a,preview,sshEnabled,onImported,cancel,select
  const validate=()=>apply.disabled=!parent.querySelector('table input:checked')
  for(const input of parent.querySelectorAll('table input'))input.onchange=validate
  validate()
- action(parent,t('Cancel','انصراف'),cancel)
+ dialogFooter(parent,[apply,action(parent,t('Cancel','انصراف'),cancel)])
+}
+
+function testSession(footer){
+ const state={stopping:false}
+ const status=add(footer,'small',t('Testing…','در حال تست…'))
+ state.progress=text=>{status.textContent=text}
+ footer.classList.add('testing')
+ status.setAttribute('role','status')
+ const stop=action(footer,t('Stop test','توقف تست'),async()=>{
+  state.stopping=true
+  stop.disabled=true
+  status.textContent=t('Stopping and cleaning up…','در حال توقف و پاک‌سازی…')
+  const id=state.id
+  // A fast click can reach the worker before the measurement registers.
+  for(let n=0;id&&state.id===id&&n<5;n++){
+   const reply=await api('stopPathTest',{requestId:id},false,true)
+   if(reply?.accepted||state.id!==id)return
+   await new Promise(resolve=>setTimeout(resolve,250))
+  }
+  if(id&&state.id===id){
+   status.textContent=t('Queue stopped. Waiting for current test…','صف متوقف شد. در انتظار پایان تست فعلی…')
+   stop.disabled=false
+  }
+ })
+ stop.className='danger'
+ modal.stopTest=()=>stop.click()
+ state.measure=async data=>{
+  state.id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')
+  try{
+   const result=await api('pathTest',{...data,requestId:state.id})
+   if(result?.stopped)state.stopping=true
+   state.failed=!result
+   return result
+  }finally{state.id=null}
+ }
+ state.finish=()=>{
+  footer.classList.remove('testing')
+  delete modal.stopTest
+  stop.remove()
+  status.remove()
+  modal.querySelectorAll('.ranking button').forEach(button=>button.disabled=false)
+  if(state.stopping)notify(state.failed?t('Queue stopped. Check the last test error.','صف متوقف شد. خطای آخرین تست را بررسی کنید.'):t('Tests stopped','تست‌ها متوقف شدند'),state.failed?'failure':'info')
+ }
+ return state
 }
 
 function tunnelsPage(s,signal,focused,runningOnly,onTopology){
@@ -2395,6 +2448,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    add(f,'small',mode(v)+' · '+t('Legacy record. Choose a supported mode and confirm to convert it.','رکورد قدیمی است. برای تبدیل، روش قابل اجرا را انتخاب و تأیید کنید.'))
   }
   const hint=add(f,'small','')
+  f.append(f.querySelector('.window-actions'))
   protocol.onchange=()=>{
    if(!catalog[protocol.value].directions.includes(dir.value))dir.value=catalog[protocol.value].directions[0]
    f.elements.ipxProfile.replaceChildren(...entries(catalog[protocol.value].ipx).map(([key,label])=>new Option(label,key)))
@@ -2514,12 +2568,14 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    error.hidden=true
    results.replaceChildren()
    const progress=add(results,'p',t('Measuring ping…','در حال اندازه‌گیری پینگ…'))
-   const controls=[from,to,testPort,run,...cards.querySelectorAll("input"),...choices.querySelectorAll("button"),...choices.querySelectorAll('input:not(:disabled)')]
+   const controls=[from,to,testPort,domain,run,...cards.querySelectorAll("input"),...choices.querySelectorAll("button"),...choices.querySelectorAll('input:not(:disabled)')]
    const pickers=modal.querySelectorAll('.endpoint-picker details')
    pickers.forEach(el=>{el.open=false;el.inert=true})
    controls.forEach(el=>el.disabled=true)
+   const session=testSession(footer)
    try{
-    const direct=await api('pathTest',pair)
+    const direct=await session.measure(pair)
+    if(session.stopping){progress.textContent=labels.stopped;return}
     progress.textContent=t('Direct ping (ICMP)','پینگ مستقیم (ICMP)')+' · '+(direct?.ping!=null?direct.ping+' ms':t('Unavailable','در دسترس نیست'))
     if(!direct)return
     const ranked=[],failed=[]
@@ -2530,8 +2586,10 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
      const direction=family?directionChoice:undefined
      const name=input.parentElement.textContent+(direction?' · '+directionNames[direction]:'')
      current.textContent=t('Testing','در حال تست')+' · '+name
+     session.progress(current.textContent)
      error.hidden=true
-     const result=await api('pathTest',{...pair,direction,[input.dataset.trial?'trial':'id']:input.value})
+     const result=await session.measure({...pair,direction,[input.dataset.trial?'trial':'id']:input.value})
+     if(session.stopping){current.textContent=session.failed?error.textContent:labels.stopped;return}
      if(result)ranked.push({...result,name,direction,trial:input.dataset.trial?input.value:''})
      else{
       const noResponse=error.textContent===messages.noPath&&input.dataset.trial
@@ -2543,19 +2601,23 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
      table(board,['#',kind,t('Download','دانلود'),'RTT',''],[
       ...ranked.map((r,i)=>[i+1,r.name,r.mbps+' Mbps',r.ms+' ms'+(r.ping!=null?' · ICMP '+r.ping+' ms':''),cell=>{
        if(trials.has(r.trial))action(cell,t('Create tunnel','ساخت تونل'),()=>{
+        if(modal.stopTest)return
         modal.close()
         profile('',{...pair,...trials.get(r.trial),direction:r.direction,port:pair.testPort||46123})
        })
       }]),...failed])
+     board.querySelectorAll('button').forEach(button=>button.disabled=true)
      const stop=!result&&error.textContent===messages.cleanup
      error.hidden=true
-     if(stop)break
+     if(stop){current.textContent=messages.cleanup;return}
     }
     if(ranked.length)notify(t('Tunnel tests complete','آزمون تونل‌ها تمام شد'))
     current.textContent=ranked.length?t('Best measured','بهترین نتیجه')+' · '+ranked[0].name:''
-   }finally{controls.forEach(el=>el.disabled=false);pickers.forEach(el=>el.inert=false)}
+   }finally{session.finish();controls.forEach(el=>el.disabled=false);pickers.forEach(el=>el.inert=false)}
   })
-  action(modal,t('Close','بستن'),()=>modal.close())
+  run.dataset.testRun='1'
+  run.className='primary'
+  const footer=dialogFooter(modal,[run,action(modal,t('Close','بستن'),()=>dismissWindow(modal))])
   from.onchange=to.onchange=()=>{
    error.hidden=true
    results.replaceChildren()
@@ -2618,7 +2680,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    syncSelection()
   }
   from.onchange()
-  modal.showModal()
+  openWindow(modal)
  }
  action(root,t('New profile','پروفایل جدید'),()=>profile()).className='primary'
  action(root,t('Test tunnels','تست تونل‌ها'),compare)
@@ -2687,8 +2749,8 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   detailBody(el,v)
   add(modal,'small',t('Up to 30 recent samples. Availability uses known checks in the last day. Loss requires ICMP. Counters start with the source service or interface.',
    'حداکثر ۳۰ نمونهٔ اخیر. پایداری از بررسی‌های معتبر روز گذشته محاسبه می‌شود. اتلاف فقط برای ICMP است. شمارنده‌ها مربوط به سرویس یا رابط فعلی مبدأ هستند.'))
-  action(modal,t('Close','بستن'),()=>modal.close())
-  modal.showModal()
+  dialogFooter(modal,[action(modal,t('Close','بستن'),()=>dismissWindow(modal))])
+  openWindow(modal)
  }
  add(monitoring,'h2',quality)
  add(monitoring,'aside',t('Source service or interface rates. A dash means no reading. Service counters require systemd IP accounting and a compatible kernel.','سرعت سرویس یا رابط مبدأ. خط تیره یعنی داده موجود نیست. شمارنده‌های سرویس به IP accounting در systemd و کرنل سازگار نیاز دارند.'))
@@ -3096,7 +3158,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    modal.classList.remove('log-dialog')
   },{once:true})
   document.addEventListener('visibilitychange',poll)
-  modal.showModal()
+  openWindow(modal)
   poll()
  }
  const tunnelRows=new Map()
@@ -3131,8 +3193,8 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
      ...(v.kind==='Backpack'?[[t('Available engine','موتور در دسترس'),catalog.Backpack.version],[t('Last successful start','نسخه در آخرین شروع موفق'),v.lastEngineVersion||'—']]:[]),
      [t('Last check','آخرین بررسی'),date(v.checked)],[lastError,v.error||'—']]
     for(const [k,val] of details)add(modal,'p',k+' · '+val)
-    action(modal,t('Close','بستن'),()=>modal.close())
-    modal.showModal()
+    dialogFooter(modal,[action(modal,t('Close','بستن'),()=>dismissWindow(modal))])
+    openWindow(modal)
    })
    const feedback=box(cell,'tunnel-feedback')
    feedback.hidden=true
@@ -3189,10 +3251,11 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
      add(modal,'h2',mode(v))
      box(modal,'error').hidden=true
      const out=add(modal,'p',t('Measuring 1 MiB download and RTT…','در حال اندازه‌گیری دانلود ۱ مگابایت و تأخیر رفت‌وبرگشت…'))
-     action(modal,t('Close','بستن'),()=>modal.close())
-     modal.showModal()
-     const r=await api('pathTest',{id,source:v.source,destination:v.destination})
-     out.textContent=r?r.mbps+' Mbps · RTT '+r.ms+' ms · ICMP '+(r.ping==null?t('Unavailable','در دسترس نیست'):r.ping+' ms'):''
+     const footer=dialogFooter(modal,[action(modal,t('Close','بستن'),()=>dismissWindow(modal))])
+     openWindow(modal)
+     const session=testSession(footer)
+     const r=await session.measure({id,source:v.source,destination:v.destination}).finally(session.finish)
+     out.textContent=session.stopping?labels.stopped:r?r.mbps+' Mbps · RTT '+r.ms+' ms · ICMP '+(r.ping==null?t('Unavailable','در دسترس نیست'):r.ping+' ms'):''
     })
     action(menu,t('Check status','بررسی وضعیت'),()=>manage('status'))
    }
@@ -3303,12 +3366,14 @@ function access(id,terminal,onConnected){
 function shell(ticket){
  const dialog=add(document.body,'dialog','')
  dialog.className='terminal'
+ add(dialog,'h2',t('Terminal','ترمینال'))
  const controls=box(dialog,'tools')
  action(controls,t('Close terminal','بستن ترمینال'),()=>dialog.close())
  box(dialog,'error').hidden=true
  const screen=box(dialog,'screen')
+ dialog.append(controls);controls.classList.add('window-actions')
  screen.dir='ltr'
- dialog.showModal()
+ openWindow(dialog)
  const term=new Terminal({fontSize:14,scrollback:1500,cursorBlink:true,allowProposedApi:false})
  const fit=new FitAddon.FitAddon()
  term.loadAddon(fit)
@@ -3397,8 +3462,8 @@ function monitorInventory(root,sync,onMetrics,background){
   body=box(dialog,'health')
   if(v.status!=='unknown')add(dialog,'p',t('Inventory status','وضعیت ثبت‌شده')+' · '+(labels[v.status]||v.status))
   if(v.notes)add(dialog,'p',v.notes).dir='auto'
-  action(dialog,t('Close','بستن'),()=>dialog.close())
-  dialog.showModal()
+  dialogFooter(dialog,[action(dialog,t('Close','بستن'),()=>dialog.close())])
+  openWindow(dialog)
   update(id)
  }
  function draw(el,data){
@@ -3486,7 +3551,7 @@ function cloudConsole(id,account,sshEnabled,onImported){
   powerOn:t('Power on','روشن کردن'),resize:t('Resize','تغییر پلن'),snapshot:t('Create snapshot','ساخت اسنپ‌شات'),
   copies:snapshotsOnly?t('Snapshots','اسنپ‌شات‌ها'):t('Backups & snapshots','بکاپ و اسنپ‌شات'),enableBackup:t('Enable backups','فعال‌سازی بکاپ'),
   disableBackup:t('Cancel backups','لغو بکاپ'),rebuild:t('Reinstall OS','نصب مجدد سیستم‌عامل')}
- const name=t('Name','نام'),close=t('Close','بستن'),cancel=t('Cancel','انصراف')
+ const name=t('Name','نام'),cancel=t('Cancel','انصراف')
  function amount(value){
   const text=String(value??'').trim().replace(/(\.\d*?[1-9])0+$|\.0+$/,'$1')
   if(!manageIt)return text
@@ -3515,11 +3580,11 @@ function cloudConsole(id,account,sshEnabled,onImported){
   }
   version++
   modal.replaceChildren()
-  action(modal,'×',()=>modal.close()).setAttribute('aria-label',close)
+
   add(modal,'h2',account.label+' · '+title)
   box(modal,'error').hidden=true
   body=box(modal,'cloud-body')
-  if(!modal.open)modal.showModal()
+  openWindow(modal)
   modal.scrollTop=0
  }
  async function get(operation){
@@ -3630,7 +3695,7 @@ function cloudConsole(id,account,sshEnabled,onImported){
     submit.disabled=true
     typed.oninput=()=>submit.disabled=typed.value!==details.target
    }
-   tools.prepend(action(tools,cancel,()=>modal.close()))
+   tools.prepend(action(tools,cancel,()=>dismissWindow(modal)))
   })
   if(['delete','deleteKey','rebuild'].includes(cmd))button.className='danger'
   return button
@@ -3675,6 +3740,7 @@ function cloudConsole(id,account,sshEnabled,onImported){
   image.add(new Option(t('Select an image','سیستم‌عامل را انتخاب کنید'),''),0)
   image.value=''
   const submit=write(body,'rebuild',()=>({...server,image:image.value}))
+  dialogFooter(body,[submit])
   submit.disabled=true
   image.onchange=()=>submit.disabled=!image.value
  }
@@ -3688,6 +3754,7 @@ function cloudConsole(id,account,sshEnabled,onImported){
    const pub=field(body,t('OpenSSH public key only','فقط کلید عمومی OpenSSH'))
    pub.dir='ltr'
    const saveKey=write(body,'addKey',()=>({name:label.value.trim(),public:pub.value.trim()}))
+   dialogFooter(body,[saveKey])
    const validate=()=>saveKey.disabled=!label.value.trim()||!/^ssh-(ed25519|rsa) [A-Za-z0-9+/]+=*( .*)?$/.test(pub.value.trim())
    label.oninput=pub.oninput=validate
    validate()
@@ -3770,6 +3837,7 @@ function cloudConsole(id,account,sshEnabled,onImported){
   }
   const button=write(parent,'create',()=>({autoSSH:auto?.checked,name:label.value.trim(),project:project?.value,region:plan.region,plan:plan.id,image:image.value,
       imageName:image.selectedOptions[0].text}))
+  dialogFooter(parent,[button])
   label.oninput=()=>button.disabled=(manageIt&&label.value.trim().length<6)||!/^[A-Za-z0-9][A-Za-z0-9-]{1,61}[A-Za-z0-9]$/.test(label.value.trim())
   label.oninput()
  }

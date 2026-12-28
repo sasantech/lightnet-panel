@@ -174,3 +174,49 @@ class Paths(unittest.TestCase):
         for bad in ('','0','65536','8080,','8080=','8081-8080','8000-8003=9000','8080,8079-8081','2000-4000','8080=9090=9999'):
             with self.assertRaises(probe.Failure):
                 parse(bad)
+
+    def test_stop_scoped_and_cleanup(self):
+        import io
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import Mock
+        started=threading.Event()
+        client=Mock(closed=False,eof_received=False)
+        client.recv_ready.return_value=False
+        workers=[Mock(),Mock()]
+        def measure(*args):
+            with probe.ExitStack() as stack:
+                for worker in workers:
+                    stack.enter_context(probe.engine(worker,io.BytesIO(b'ready\nclean\n')))
+                started.set()
+                probe.line(client)
+        rid='1'*32
+        with patch.object(probe,'measure',measure),ThreadPoolExecutor(1) as pool:
+            result=pool.submit(probe.run,'',{}, {},dict(requestId=rid),'mine')
+            self.assertTrue(started.wait(2))
+            self.assertFalse(probe.cancel('other',rid))
+            self.assertFalse(probe.cancel('mine','2'*32))
+            self.assertTrue(probe.cancel('mine',rid))
+            self.assertEqual(result.result(timeout=2),dict(stopped=True))
+            self.assertFalse(probe.cancel('mine',rid))
+        for worker in workers:
+            worker.shutdown_write.assert_called_once()
+
+    def test_stop_preserves_cleanup_error(self):
+        from unittest.mock import Mock
+        import io
+        rid='a'*32
+        def measure(*args):
+            with probe.engine(Mock(),io.BytesIO(b'ready\nfailed\n')):
+                probe.cancel('mine',rid)
+                probe.checkpoint()
+        with patch.object(probe,'measure',measure),self.assertRaisesRegex(probe.Failure,'cleanup'):
+            probe.run('',{},{},dict(requestId=rid),'mine')
+        self.assertFalse(probe.cancel('mine',rid))
+
+    def test_probe_exits_on_control_eof(self):
+        with subprocess.Popen([sys.executable,'-c',probe.WATCH+probe.RECEIVER,'0','a'*48],
+                              stdin=subprocess.PIPE,stdout=subprocess.PIPE) as receiver:
+            self.assertEqual(receiver.stdout.readline(),b'ready\n')
+            receiver.stdin.close()
+            self.assertEqual(receiver.wait(timeout=2),0)

@@ -98,7 +98,7 @@ class Alerts(unittest.TestCase):
             page.click('.telegram-card button')
             page.fill('[name=botToken]',self.token)
             page.fill('#modal [name=chat]',self.cfg['chat'])
-            page.click('#modal form button')
+            page.click('#modal form .window-actions button.primary')
             page.wait_for_selector('.telegram-card bdi')
             send.assert_not_called()
             self.assertNotIn(self.token,page.content())

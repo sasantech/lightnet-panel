@@ -756,3 +756,49 @@ td .copy-address svg{width:16px;height:16px}
 .telegram-card{margin-block:18px;max-width:640px}
 .telegram-card .tools{margin:12px 0 0;flex-wrap:wrap}
 .telegram-card h2 small{font-weight:500}
+
+/* Shared dialog chrome. Keep native form ownership and a single scrollport. */
+html:has(dialog[open]),body:has(dialog[open]){overflow:hidden;overscroll-behavior:none}
+html{scrollbar-gutter:stable}
+dialog[open]:not(.drawer),#modal[open]:has(.server-confirm){
+ --pad:20px;padding:0 var(--pad);overscroll-behavior:contain;
+ overflow:auto;scroll-padding-block:78px 92px;max-height:92dvh;
+}
+dialog[open] form{max-width:none}
+.window-title,dialog :is(.window-actions,.confirm-actions),.identity-editor form>.identity-actions,
+.log-dialog>.tools,.cloud-body>.tools:last-child{
+ position:sticky;z-index:6;background:var(--surface);display:flex;align-items:center;gap:8px;
+ margin:0 calc(-1 * var(--pad));padding:12px var(--pad)
+}
+.window-title{top:0;border-bottom:1px solid var(--line);margin-bottom:14px;z-index:7}
+.window-title h2,.server-confirm .window-title h2{margin:0;flex:1;font-size:17px;overflow-wrap:anywhere}
+dialog .window-title h2::before{content:"";display:inline-block;width:16px;height:16px;margin-inline-end:9px;vertical-align:-2px;background:url('/static/lightnet.svg') center/contain no-repeat}
+dialog .window-title button[type=button]{margin:0;color:var(--muted);background:transparent;border:0;font:22px/1 system-ui;padding:6px;min-width:34px}
+dialog .window-title button:hover{background:var(--tint);color:var(--accent)}
+dialog :is(.window-actions,.confirm-actions),.identity-editor form>.identity-actions,.log-dialog>.tools,.cloud-body>.tools:last-child{
+ bottom:0;justify-content:flex-end;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:16px;
+ padding-bottom:max(12px,env(safe-area-inset-bottom))
+}
+dialog .window-actions button,dialog .confirm-actions button{margin:0}
+dialog form .window-actions button[type=button]:not(.danger,.primary){background:transparent;color:var(--text);border-color:var(--line)}
+dialog button[aria-busy=true]{cursor:progress;pointer-events:none}
+dialog button[aria-busy=true]::before{content:"";display:inline-block;width:.85em;height:.85em;border:2px solid currentColor;border-inline-end-color:transparent;border-radius:50%;margin-inline-end:7px;animation:window-spin .8s linear infinite}
+@keyframes window-spin{to{transform:rotate(360deg)}}
+@keyframes window-in{from{opacity:0;transform:translateY(6px)}}
+@media(prefers-reduced-motion:no-preference){dialog[open]:not(.drawer){animation:window-in .14s ease-out}}
+.cloud-body,.quick-nav{padding-bottom:12px}
+@media(max-width:680px){
+ dialog[open]:not(.drawer){--pad:14px}
+ dialog[open].large-window:not(.drawer){width:100%;max-width:100%;height:100dvh;max-height:100dvh;border:0;border-radius:0;margin:0}
+ dialog[open].large-window form:not(.engine-form),dialog[open].large-window:not(:has(>form:not(.engine-form))){display:flex;flex-direction:column;min-height:100%}
+ dialog.large-window>*,dialog.large-window form>*{flex-shrink:0;min-width:0}
+ dialog.large-window form:not(.engine-form){min-height:100dvh}
+ dialog.large-window .window-actions,.identity-editor form>.identity-actions,.log-dialog>.tools{margin-top:auto}
+ dialog.large-window .window-title{padding-top:max(10px,env(safe-area-inset-top))}
+ dialog.large-window .window-actions button{min-height:40px}
+ dialog.large-window :is(input,textarea,select){font-size:16px}
+}
+.window-actions.testing button:not(.danger){display:none}
+.window-actions.testing small{flex:1}
+dialog.large-window .cloud-body:has(>.window-actions,>.confirm-actions){display:flex;flex-direction:column;flex:1;gap:8px;padding-bottom:0}
+dialog.large-window .cloud-body>.confirm-actions{margin-top:auto}

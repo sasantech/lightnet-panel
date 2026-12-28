@@ -7,6 +7,8 @@ import json
 import secrets
 import shlex
 import threading
+from contextvars import ContextVar
+import time
 import server_access as ssh
 import links
 import backpack_config
@@ -17,6 +19,67 @@ import re
 from adapters import Failure, check
 
 _lock = threading.Lock()
+# The threaded web worker already serializes benchmarks with _lock.
+# A stop is scoped to the requesting session and one measurement only.
+_jobs = {}
+_jobs_lock = threading.Lock()
+_stop = ContextVar('path_stop', default=None)
+
+
+def cancel(owner, request_id):
+    check(isinstance(request_id,str) and re.fullmatch('[a-f0-9]{32}',request_id))
+    with _jobs_lock:
+        event = _jobs.get((owner,request_id))
+        if event:
+            event.set()
+        return bool(event)
+
+
+def run(directory,state,tokens,data,owner):
+    if 'requestId' not in data:
+        return measure(directory,state,tokens,data)
+    request_id=data['requestId']
+    check(isinstance(request_id,str) and re.fullmatch('[a-f0-9]{32}',request_id))
+    key=owner,request_id
+    event=threading.Event()
+    with _jobs_lock:
+        check(key not in _jobs)
+        _jobs[key]=event
+    token=_stop.set(event)
+    try:
+        try:
+            result=measure(directory,state,tokens,data)
+        except Failure as exc:
+            if str(exc)!='testStopped':
+                raise
+            return dict(stopped=True)
+        return dict(stopped=True) if event.is_set() else result
+    finally:
+        _stop.reset(token)
+        with _jobs_lock:
+            del _jobs[key]
+
+
+def checkpoint():
+    event=_stop.get()
+    if event and event.is_set():
+        raise Failure('testStopped')
+
+
+# Closing the SSH channel signals EOF to these short-lived probe processes.
+# Engine workers have their own shutdown and cleanup acknowledgement protocol.
+WATCH = """
+import os, threading, signal, sys
+def stop_probe(*args):
+    sys.exit(0)
+signal.signal(signal.SIGTERM,stop_probe)
+def watch():
+    os.read(0,1)
+    os.kill(os.getpid(),signal.SIGTERM)
+threading.Thread(target=watch,daemon=True).start()
+"""
+
+
 # The source sends nothing until it receives the random destination challenge.
 COMMON = """
 import socket, sys, time, signal, json, os, statistics
@@ -181,6 +244,9 @@ def scripts(mode):
 
 
 def start(transport, script, *args):
+    checkpoint()
+    if _stop.get() and script != WORKER:
+        script = WATCH + script
     channel = transport.open_session(timeout=5)
     channel.settimeout(18)
     channel.exec_command(shlex.join(['python3','-c',script,*map(str,args)]))
@@ -188,7 +254,27 @@ def start(transport, script, *args):
 
 
 def line(channel):
-    return channel.makefile('rb').readline(128).strip()
+    event=_stop.get()
+    if not event:
+        return channel.makefile('rb').readline(128).strip()
+    deadline=time.monotonic()+18
+    buf=bytearray()
+    while len(buf)<128:
+        checkpoint()
+        if channel.recv_ready():
+            part=channel.recv(128-len(buf))
+            if not part:
+                break
+            buf.extend(part)
+            if b'\n' in buf:
+                break
+        elif channel.closed or channel.eof_received:
+            break
+        elif time.monotonic()>=deadline:
+            raise TimeoutError
+        else:
+            event.wait(.05)
+    return bytes(buf).strip()
 
 
 WORKER = Path(bp_assets.__file__).read_text()+Path(__file__).with_name('bench_worker.py').read_text()
@@ -210,6 +296,7 @@ def stage(stack,transport,name,config,guard):
         payload=links.engine_bytes(name)
         channel.sendall((str(len(payload))+'\n').encode())
         for offset in range(0,len(payload),65536):
+            checkpoint()
             channel.sendall(payload[offset:offset+65536])
         status=stream.readline(64).strip()
     if name=='backpack' and 'config.json' in config:
@@ -218,6 +305,7 @@ def stage(stack,transport,name,config,guard):
             if status==b'need:'+helper.encode():
                 payload=links.helper_bytes(helper)
                 for offset in range(0,len(payload),65536):
+                    checkpoint()
                     channel.sendall(payload[offset:offset+65536])
                 status=stream.readline(64).strip()
     if status!=b'staged':
@@ -227,6 +315,7 @@ def stage(stack,transport,name,config,guard):
 
 @contextmanager
 def engine(channel,stream):
+    checkpoint()
     channel.sendall(b'run\n')
     expect(stream,b'ready')
     try:
@@ -313,6 +402,7 @@ def measure(directory,state,tokens,data):
         port = profile.get('forward')
         check(type(port) is int and 1024 <= port <= 65535)
     def visit(sid, callback):
+        checkpoint()
         return ssh.open_session(directory,sid,servers[sid],tokens,None,False,None,monitor=callback)
     def source(src,source_sock):
         def destination(dst,sock):
