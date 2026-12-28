@@ -21,6 +21,7 @@ import adapters as api
 import inventory
 import monitoring
 import live_status
+import telegram_alerts
 import tunnel_recovery as recovery
 import topology
 import tunnel_logs
@@ -44,6 +45,7 @@ def connect():
 def init():
     with connect() as db:
         db.executescript("""
+        create table if not exists telegram_queue(id integer primary key autoincrement,body text,tries integer,due integer);
         create table if not exists config(k text primary key,v text);
         create table if not exists audit(ts integer,actor text,action text,target text,result text);
         """)
@@ -306,6 +308,10 @@ def dispatch(op, d, state, tokens, db):
             result['tracking']=provision.track_delete(connect,app.config,key,provider,tokens[key],
                                                         rid,summary['inventoryId'])
         return result
+    if op=="telegram":
+        if d.get('disconnect') is not True and not (app.config.get('PROVIDER_SOCKET') and app.config['SSH_ENABLED']):
+            raise Failure('telegramOffline')
+        return telegram_alerts.configure(db,app.config['DATA'],dict(d,language=request.cookies.get('lang','fa')))
     if op=="recoveryDefaults":
         limit,delay=d.get("limit"),d.get("delay")
         check(type(limit) is int and 1<=limit<=10 and type(delay) is int and 30<=delay<=3600)
@@ -378,6 +384,7 @@ def dispatch(op, d, state, tokens, db):
         check(all(t["status"] == "stopped" for t in tunnels.values()))
         if confirm([d["file"], state]):
             ssh.disconnect()
+            telegram_alerts.clear(db)
             state.update(restored)
             tokens.clear()
             return {}
@@ -708,7 +715,8 @@ def workspace_state(d):
     with connect() as db:
         db.execute("begin")
         cfg=dict(db.execute("select k,v from config where k in ('state','tokens','admin_name','ssh_identities')"))
-        revision=hmac.new(app.secret_key.encode(),(cfg['state']+'\0'+cfg['tokens']+'\0'+cfg.get('admin_name','admin')+'\0'+cfg.get('ssh_identities','{}')).encode(),'sha256').hexdigest()
+        telegram=telegram_alerts.load(db)
+        revision=hmac.new(app.secret_key.encode(),(telegram.get('revision','')+cfg['state']+'\0'+cfg['tokens']+'\0'+cfg.get('admin_name','admin')+'\0'+cfg.get('ssh_identities','{}')).encode(),'sha256').hexdigest()
         audit_revision=db.execute("select coalesce(max(rowid),0) from audit").fetchone()[0]
         same=d.get('revision')==revision
         if same and d.get('auditRevision')==audit_revision:
@@ -730,7 +738,7 @@ def workspace_state(d):
         live=app.extensions.get('live_status')
         if live:
             view['liveFrame']=live.view(live_status.identities(state,tokens))
-        return dict(**view,sshIdentities=identity_list(json.loads(cfg.get("ssh_identities","{}"))),adminName=cfg.get('admin_name','admin'),revision=revision,auditRevision=audit_revision, tunnelCatalog=[dict(v,kind=k,modes=list(v['modes'].items()),ipx=list(v.get('ipx',{}).items())) for k,v in inventory.TUNNEL_CATALOG.items()], trialsEnabled=os.getenv("LIGHTNET_TEMP_TESTS")=="1",
+        return dict(**view,telegram=telegram_alerts.public(telegram),telegramAvailable=bool(app.config.get('PROVIDER_SOCKET') and app.config['SSH_ENABLED']),sshIdentities=identity_list(json.loads(cfg.get("ssh_identities","{}"))),adminName=cfg.get('admin_name','admin'),revision=revision,auditRevision=audit_revision, tunnelCatalog=[dict(v,kind=k,modes=list(v['modes'].items()),ipx=list(v.get('ipx',{}).items())) for k,v in inventory.TUNNEL_CATALOG.items()], trialsEnabled=os.getenv("LIGHTNET_TEMP_TESTS")=="1",
                     cdnEnabled=bool(app.config.get("CDN_ENABLED")),
                     providersEnabled=bool(app.config.get("PROVIDER_SOCKET")) or not app.config.get("LOCAL_DNS"),
                     sshEnabled=app.config["SSH_ENABLED"], backhaul=inventory.BACKHAUL, providers=list(api.providers), offline=bool(app.config.get("LOCAL_DNS")),
@@ -739,7 +747,7 @@ def workspace_state(d):
 
 @app.post("/api/<op>")
 def handle(op):
-    if op not in {"recoveryDefaults","autoRecovery","removeEngine","engineStatus","installEngine","panelUpdate","sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
+    if op not in {"telegram","telegramTest","recoveryDefaults","autoRecovery","removeEngine","engineStatus","installEngine","panelUpdate","sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
                   "zones","records","dns","note","export","restore","tunnel"}:
         return {"error":"unknown"},404
     if not session.get("csrf") or request.headers.get("X-CSRF") != session["csrf"]:
@@ -753,6 +761,15 @@ def handle(op):
         return {}
     if op != "login" and not session.get("admin"):
         return {"error":"login"},401
+    if op=="telegramTest":
+        with connect() as db:
+            cfg=telegram_alerts.load(db)
+        try:
+            telegram_alerts.deliver(app.config['DATA'],app.config.get('PROVIDER_SOCKET'),cfg,
+                                    'Lightnet · ✅ Telegram Alerts · Test / پیام آزمایشی')
+            return jsonify(data=True)
+        except Failure:
+            return {"error":"telegramFailed"},400
     if op=="panelUpdate":
         import panel_update
         return jsonify(data=panel_update.request(d))

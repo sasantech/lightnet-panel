@@ -753,3 +753,6 @@ td .copy-address svg{width:16px;height:16px}
 .recovery-badge{display:inline-block;font-size:12px;padding:2px 6px;border-radius:6px;color:var(--muted);background:var(--tint)}
 .recovery-badge.enabled{color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent)}
 .traffic-overview>bdi,.pulse-chart small,[data-view=monitoring] td>bdi{unicode-bidi:isolate}
+.telegram-card{margin-block:18px;max-width:640px}
+.telegram-card .tools{margin:12px 0 0;flex-wrap:wrap}
+.telegram-card h2 small{font-weight:500}

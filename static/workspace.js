@@ -10,12 +10,17 @@ const action=(p,label,fn)=>{const b=add(p,'button',label);b.type='button';b.oncl
 const edit=t('Edit','ویرایش'),save=t('Save','ذخیره'),empty=t('Nothing to display','موردی برای نمایش وجود ندارد')
 const fmt=n=>n.toLocaleString(fa?'fa-IR':'en')
 const date=ts=>ts?new Date(ts*1000).toLocaleString(fa?'fa-IR':'en-GB',{dateStyle:'short',timeStyle:'short'}):'—'
-const labels={...messages,autoRecovery:t('Auto Recovery','بازیابی خودکار'),recoveryDefaults:t('Recovery defaults','پیش‌فرض بازیابی'),queued:t('Start requested','درخواست شروع'),skipped:t('Already active','از قبل فعال'),ok:t('Success','موفق'),preview:t('Preview','پیش‌نمایش'),stopped:t('Stopped','متوقف'),
+const labels={...messages,telegram:'Telegram Alerts',telegramAlert:t('Telegram notification','اعلان تلگرام'),telegramFailed:t('Delivery failed','ارسال ناموفق'),autoRecovery:t('Auto Recovery','بازیابی خودکار'),recoveryDefaults:t('Recovery defaults','پیش‌فرض بازیابی'),queued:t('Start requested','درخواست شروع'),skipped:t('Already active','از قبل فعال'),ok:t('Success','موفق'),preview:t('Preview','پیش‌نمایش'),stopped:t('Stopped','متوقف'),
  stale:t('Stale','نیاز به تازه‌سازی'),running:t('Running','در حال اجرا'),unknown:t('Unknown','نامشخص'),
  setup:t('Admin setup','ساخت مدیر'),login:t('Sign in','ورود'),server:pages.servers,
  note:pages.notes,tunnel:pages.tunnels,settings:pages.settings,account:pages.accounts,
  export:t('Export','خروجی پشتیبان'),restore:t('Restore','بازیابی'),import:t('Import','درون‌ریزی')}
 Object.assign(messages,{
+ telegramFailed:t('Telegram delivery failed. Check the bot token, chat ID, permissions and network access.','ارسال به تلگرام ناموفق بود. توکن، شناسه گفتگو، مجوز ربات و دسترسی اینترنت را بررسی کنید.'),
+ telegramToken:t('Enter a valid bot token.','توکن معتبر ربات را وارد کنید.'),
+ telegramChat:t('Enter a numeric chat ID or @channel.','شناسه عددی گفتگو یا نام کانال با @ را وارد کنید.'),
+ telegramEvents:t('Select at least one alert type.','حداقل یک نوع اعلان انتخاب کنید.'),
+ telegramOffline:t('Telegram requires the outbound service and monitoring.','تلگرام به سرویس ارتباط خروجی و مانیتورینگ نیاز دارد.'),
  expiredReboot:t('Confirmation expired. Request reboot again.','مهلت تأیید تمام شد. دوباره درخواست ریبوت بدهید.'),
  rebootDenied:t('Check systemd and root or passwordless sudo permissions.','systemd و مجوز root یا sudo بدون رمز را بررسی کنید.'),
  rebootUnknown:t('No acknowledgement. Check uptime before retrying.','پاسخ قطعی نرسید. پیش از تلاش دوباره آپ‌تایم را بررسی کنید.'),
@@ -687,7 +692,7 @@ function workspace(s){
    replace('dns',signal=>cdn(sections.dns,next,signal,account))
   }
   if(changed('adminName'))replace('security',()=>securityPage(sections.security,next))
-  if(changed('settings')){
+  if(changed('settings')||changed('telegram')){
    $('nav b').textContent=next.settings.title||'Lightnet'
    document.title=$('h1').textContent+' · '+$('nav b').textContent
    replace('settings',()=>panelSettings(next))
@@ -911,6 +916,44 @@ function panelSettings(s){
  action(settings,t('Edit panel title & language','ویرایش عنوان و زبان پنل'),()=>form('settings',pages.settings,{
   title:[nameLabel,s.settings.title||'Lightnet'],language:[t('Language','زبان'),fa?'fa':'en',{fa:'فارسی',en:'English'}]
  },{},d=>d,()=>{document.cookie='lang='+$('#modal select').value+'; Path=/; Max-Age=31536000; SameSite=Strict';location.reload()}))
+ const cfg=s.telegram||{}
+ const card=box(settings,'overview-panel telegram-card')
+ const heading=add(card,'h2',t('Telegram Alerts','اعلان‌های تلگرام'))
+ add(heading,'small',cfg.enabled?t('Enabled','فعال'):t('Off','خاموش')).className=cfg.enabled?'good':''
+ if(!s.telegramAvailable)add(card,'p',messages.telegramOffline)
+ else add(card,'p',t('Get server and tunnel status changes and recovery attempts, even with the browser closed.',
+  'اعلان تغییر وضعیت سرورها، تونل‌ها و تلاش‌های بازیابی را حتی با مرورگر بسته دریافت کنید.'))
+ if(cfg.configured)add(card,'bdi',cfg.chat)
+ const buttons=box(card,'tools')
+ action(buttons,cfg.configured?edit:t('Set up Telegram','تنظیم تلگرام'),()=>{
+  const f=form('telegram',t('Telegram Alerts','اعلان‌های تلگرام'),{
+   botToken:[cfg.configured?t('Bot token · leave blank to keep','توکن ربات · برای حفظ آن خالی بگذارید'):t('Bot token','توکن ربات'),'','password',cfg.configured],
+   chat:[t('Chat ID or @channel','شناسه گفتگو یا @channel'),cfg.chat||''],
+   enabled:[t('Enable alerts','فعال‌سازی اعلان‌ها'),cfg.configured?cfg.enabled:true,'checkbox'],
+   servers:[t('Servers · offline and back online','سرورها · قطع و اتصال مجدد'),cfg.servers!==false,'checkbox'],
+   tunnels:[t('Tunnels · down and connected','تونل‌ها · قطع و اتصال مجدد'),cfg.tunnels!==false,'checkbox'],
+   recovery:[t('Auto Recovery · start requested or failed','بازیابی خودکار · درخواست شروع یا خطا'),cfg.recovery!==false,'checkbox']
+  },{},d=>d,()=>notify(t('Telegram settings saved','تنظیمات تلگرام ذخیره شد')))
+  f.elements.chat.dir=f.elements.botToken.dir='ltr'
+  f.elements.chat.placeholder='-100…'
+  const help=add(f,'small',t('Use a token from @BotFather. Start a chat with the bot or give it permission to post. Save first, then send a test message.',
+   'توکن را از @BotFather بگیرید. ربات را در گفتگو Start کنید یا مجوز ارسال بدهید. بعد از ذخیره، پیام آزمایشی بفرستید.'))
+  f.querySelector('button').before(help)
+  modal.addEventListener('close',()=>{f.elements.botToken.value=''},{once:true})
+ }).disabled=!s.telegramAvailable
+ if(cfg.configured){
+  const test=action(buttons,t('Send test message','ارسال پیام آزمایشی'),async()=>{
+   test.disabled=true
+   if(await api('telegramTest'))notify(t('Test message sent','پیام آزمایشی ارسال شد'))
+   test.disabled=false
+  })
+  test.disabled=!s.telegramAvailable
+  action(buttons,t('Disconnect','قطع اتصال'),async()=>{
+   if(await askPanel(t('Disconnect Telegram?','اتصال تلگرام قطع شود؟'),t('Remove the saved token and pending messages.','توکن ذخیره‌شده و پیام‌های در صف حذف می‌شوند.'),t('Disconnect','قطع اتصال'),[],true))
+    await api('telegram',{disconnect:true})
+  }).className='danger'
+ }
+
 }
 const networks={Cloudflare:'Cloudflare',ArvanCloud:t('ArvanCloud','ابر آروان')}
 function cdn(root,s,signal,previousAccount){

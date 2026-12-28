@@ -11,6 +11,7 @@ import time
 
 from adapters import check
 import inventory
+import telegram_alerts
 import server_access as ssh
 
 
@@ -152,5 +153,6 @@ class Recovery:
                         result='failed'
                     with self.connect() as db:
                         db.execute("insert into audit values(unixepoch(),'system','autoRecovery',?,?)",(key,result))
+                        telegram_alerts.recovery_event(db,state,key,result,index)
         finally:
             self.pending.discard(key)

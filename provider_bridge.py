@@ -3,6 +3,8 @@ import json
 import os
 import socket
 import socketserver
+import re
+import requests
 import threading
 import time
 
@@ -31,6 +33,19 @@ def fetch(path,provider,token,operation=None):
         raise adapters.Failure('cloudUncertain' if operation and operation.get('cmd') in cloud_ops.WRITES|{'apply'} else 'remote') from None
 
 
+def telegram(token,operation):
+    adapters.check(re.fullmatch(r'[0-9]{5,16}:[a-zA-Z0-9_-]{25,100}',token))
+    text,chat=operation['text'],operation['chat']
+    adapters.check(isinstance(text,str) and 0<len(text)<=1024 and isinstance(chat,str) and len(chat)<=40)
+    with requests.Session() as session:
+        session.trust_env=False
+        result=session.post('https://api.telegram.org/bot'+token+'/sendMessage',
+                            json={'chat_id':chat,'text':text,'link_preview_options':{'is_disabled':True}},
+                            timeout=(4,9),allow_redirects=False)
+        adapters.check(result.status_code==200 and result.json().get('ok') is True)
+    return True
+
+
 class Handler(socketserver.StreamRequestHandler):
     timeout=8
 
@@ -39,7 +54,9 @@ class Handler(socketserver.StreamRequestHandler):
             provider,token,operation=json.loads(self.rfile.readline(32768))
             adapters.check(isinstance(token,str) and token)
             deadline=time.monotonic()+26
-            if provider in adapters.cdn_providers:
+            if provider=='telegram':
+                rows=telegram(token,operation)
+            elif provider in adapters.cdn_providers:
                 rows=cdn_ops.request(provider,token,operation,deadline)
             else:
                 adapters.check(provider in adapters.providers)

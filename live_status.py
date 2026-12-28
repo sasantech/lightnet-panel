@@ -11,6 +11,7 @@ import time
 
 import tunnel_recovery as recovery
 import monitoring
+import telegram_alerts
 import topology
 import server_access as ssh
 
@@ -41,6 +42,7 @@ class LiveStatus:
         self.directory=directory
         self.connect=connect
         self.recovery=recovery.Recovery(directory,connect)
+        self.alerts=telegram_alerts.Sender(directory,connect,os.getenv('LIGHTNET_PROVIDER_SOCKET'))
         self.path=Path(directory)/'monitor-status.json'
         self.changed=threading.Condition()
         self.slots=threading.BoundedSemaphore(2)
@@ -150,7 +152,7 @@ class LiveStatus:
 
     def tick(self):
         with self.connect() as db:
-            cfg=dict(db.execute("select k,v from config where k in ('state','tokens')"))
+            cfg=dict(db.execute("select k,v from config where k in ('state','tokens','telegram')"))
         state,tokens=json.loads(cfg['state']),json.loads(cfg['tokens'])
         keys=identities(state,tokens)
         servers=monitoring.snapshot(self.directory,state,tokens,True)
@@ -160,6 +162,11 @@ class LiveStatus:
         except Exception as exc:
             log.warning('Recovery scheduler unavailable (%s)',type(exc).__name__)
         self.merge(keys,servers,graph['links'])
+        if self.alerts.path and json.loads(cfg.get('telegram','{}')).get('enabled'):
+            try:
+                self.alerts.tick(state,self.view(keys))
+            except Exception:
+                log.warning('Telegram status check unavailable')
         if self.dirty and time.monotonic()-self.last_save>=5:
             self.last_save=time.monotonic()
             self.save()
