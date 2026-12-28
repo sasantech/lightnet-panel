@@ -12,13 +12,15 @@ import monitoring
 WATCH = r'''
 import concurrent.futures, re, json, pathlib, socket, subprocess, sys, time
 
-def inspect(job):
+def inspect(job, meta):
     key, family, peer, port, probe = job
     unit = 'lightnet-'+family+'@'+key+'.service'
     try:
         state = subprocess.check_output(
             ['systemctl','show','--property=ActiveState','--value',unit],
             timeout=2,stderr=subprocess.DEVNULL).strip()
+        if state in (b'inactive',b'failed'):
+            meta['failed']=True
         if state in (b'inactive', b'failed', b'deactivating'):
             return 'down'
         if state == b'activating':
@@ -36,11 +38,18 @@ def inspect(job):
                     return 'unknown'
             if not (pathlib.Path('/sys/class/net')/dev).exists():
                 return 'down'
+            try:
+                base=pathlib.Path('/sys/class/net')/dev/'statistics'
+                meta['bytes']=[int((base/(k+'_bytes')).read_text()) for k in ('rx','tx')]
+            except (OSError,ValueError):
+                pass
             if probe:
                 if cfg.get('Other')!=probe:
                     return 'unknown'
                 result = subprocess.run(['ping','-n','-I',dev,'-c','1','-W','1',probe],
                      stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=2)
+                if result.returncode in (0,1):
+                    meta['lost']=result.returncode
                 match=re.search(rb'time=([0-9.]+)\s*ms',result.stdout)
                 if result.returncode==0 and match:
                     return ['up','ICMP',float(match[1])]
@@ -73,10 +82,39 @@ def inspect(job):
     except Exception:
         return 'unknown'
 
+previous={}
+def sample(job):
+    meta={}
+    status=inspect(job,meta)
+    key,family=job[:2]
+    if family in ('link','backpack','bpraw') and (status=='up' or isinstance(status,list)):
+        try:
+            unit='lightnet-'+family+'@'+key+'.service'
+            data=subprocess.check_output(['systemctl','show','-p','IPAccounting,IPIngressBytes,IPEgressBytes,InvocationID',unit],
+                                         timeout=2,stderr=subprocess.DEVNULL)
+            fields=dict(line.split('=',1) for line in data.decode().splitlines())
+            if fields.get('IPAccounting')=='yes':
+                meta['bytes']=[int(fields[k]) for k in ('IPIngressBytes','IPEgressBytes')]
+                meta['generation']=fields.get('InvocationID')
+        except Exception:
+            pass
+    values=meta.pop('bytes',None)
+    generation=meta.pop('generation',None)
+    if values and all(0<=n<2**63 for n in values):
+        now=time.monotonic()
+        old=previous.get(key)
+        if old and old[2]==generation and 0.5<now-old[0]<35 and all(a>=b for a,b in zip(values,old[1])):
+            meta['rate']=[round((a-b)*8/(now-old[0])/1000000,5) for a,b in zip(values,old[1])]
+        previous[key]=(now,values,generation)
+        meta['totals']=values
+    else:
+        previous.pop(key,None)
+    return dict(meta,state=status) if meta else status
+
 with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
     for line in sys.stdin:
         jobs=json.loads(line)
-        result=dict(zip((j[0] for j in jobs),pool.map(inspect,jobs)))
+        result=dict(zip((j[0] for j in jobs),pool.map(sample,jobs)))
         print(json.dumps(result),flush=True)
         time.sleep(2)
 '''
@@ -138,6 +176,14 @@ def snapshot(directory,state,tokens,enabled,after):
         sides=[hosts.get(sid,{}) for sid in ids]
         states=[item.get('links',{}).get(key) if time.time()-item.get('checked',0)<(25 if monitoring.background else 10) else None
                 for item in sides]
+        meta=[x if isinstance(x,dict) else {} for x in states]
+        states=[x.get('state') if isinstance(x,dict) else x for x in states]
+        for field in ('rate','totals'):
+            values=meta[0].get(field)
+            if isinstance(values,list) and len(values)==2 and all(type(n) in (float,int) and 0<=n<2**63 for n in values):
+                result[key][field]=values
+        if meta[0].get('lost') in (0,1):
+            result[key].update(lost=meta[0]['lost'],probeTime=sides[0]['checked'])
         sample=next((x for x in states if isinstance(x,list) and len(x)==3 and x[0]=='up'
                      and x[1] in ('ICMP','RTT','TCP') and type(x[2]) in (int,float) and 0<=x[2]<60000),None)
         states=[x[0] if isinstance(x,list) and x else x for x in states]
@@ -152,5 +198,9 @@ def snapshot(directory,state,tokens,enabled,after):
         checked=min(v.get('checked',0) for v in sides)
         if status=='partial':
             checked=max(v.get('checked',0) for v,x in zip(sides,states) if x=='down')
+        if status=='partial' and all(x in ('down','up') for x in states):
+            failed=[i for i in (0,1) if meta[i].get('failed') is True and states[i]=='down']
+            if failed:
+                result[key]['failedSides']=failed
         result[key].update(status=status,checked=checked)
     return dict(links=result,after={sid:v.get('revision') for sid,v in hosts.items()})

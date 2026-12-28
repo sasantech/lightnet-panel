@@ -21,6 +21,7 @@ import adapters as api
 import inventory
 import monitoring
 import live_status
+import tunnel_recovery as recovery
 import topology
 import tunnel_logs
 import path_test
@@ -126,6 +127,8 @@ def pack(data, password, restore=False):
             validate_note(note, state)
         for t in state["tunnels"].values():
             t.update(status="stopped", checked=None, error="")
+            if "recovery" in t or "armed" in t:
+                t.update(armed=False, manualStop=True)
         for s in state["servers"].values():
             s["status"] = "stale"
             s.pop("sshChecked",None)
@@ -303,6 +306,14 @@ def dispatch(op, d, state, tokens, db):
             result['tracking']=provision.track_delete(connect,app.config,key,provider,tokens[key],
                                                         rid,summary['inventoryId'])
         return result
+    if op=="recoveryDefaults":
+        limit,delay=d.get("limit"),d.get("delay")
+        check(type(limit) is int and 1<=limit<=10 and type(delay) is int and 30<=delay<=3600)
+        settings["recoveryDefaults"]=dict(limit=limit,delay=delay)
+        return settings["recoveryDefaults"]
+    if op=="autoRecovery":
+        check(app.config["SSH_ENABLED"] and key in tunnels)
+        return recovery.configure(tunnels[key],d)
     if op == "link":
         check(app.config["SSH_ENABLED"])
         tunnel=tunnels[key]
@@ -310,6 +321,8 @@ def dispatch(op, d, state, tokens, db):
         if tunnel.get("status")=="changing" and now-tunnel.get("checked",0)<180:
             raise Failure("busy")
         def reserve():
+            if action in ('start','stop','restart'):
+                tunnel.update(armed=False,manualStop=True)
             if action in ('start','restart') or 'installedHosts' not in tunnel:
                 links.remember_hosts(tunnel,servers)
             tunnel.update(status="changing",checked=now)
@@ -325,6 +338,8 @@ def dispatch(op, d, state, tokens, db):
             current=state["tunnels"][key]
             check(current.get("status")=="changing" and current.get("checked")==now)
             current.update(tunnel)
+            if action in ('start','restart') and result['status']=='running' and not result.get('error'):
+                current.update(armed=bool(current.get('recovery',{}).get('enabled')),manualStop=False,recoveryId=secrets.token_hex(12))
         return result
 
     if op in ("ssh","terminal","removeServer","reboot"):
@@ -724,7 +739,7 @@ def workspace_state(d):
 
 @app.post("/api/<op>")
 def handle(op):
-    if op not in {"removeEngine","engineStatus","installEngine","panelUpdate","sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
+    if op not in {"recoveryDefaults","autoRecovery","removeEngine","engineStatus","installEngine","panelUpdate","sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
                   "zones","records","dns","note","export","restore","tunnel"}:
         return {"error":"unknown"},404
     if not session.get("csrf") or request.headers.get("X-CSRF") != session["csrf"]:
@@ -790,7 +805,8 @@ def handle(op):
             return jsonify(data=ssh.exchange(session["csrf"],d))
         except Exception:
             return {"error":"closed"},400
-    with connect() as db:
+    locked=d.get("id") if op in ("link","autoRecovery","removeTunnel","tunnel") else None
+    with recovery.guard(app.config["DATA"],locked), connect() as db:
         db.execute("begin immediate")
         cfg = dict(db.execute("select * from config"))
         state, tokens = json.loads(cfg["state"]),json.loads(cfg["tokens"])

@@ -4,6 +4,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+IPAccounting=yes
 Type=notify
 TimeoutStartSec=10
 DynamicUser=yes

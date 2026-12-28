@@ -4,6 +4,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
+IPAccounting=yes
 Type=exec
 User=root
 WorkingDirectory=/etc/lightnet-links/%i

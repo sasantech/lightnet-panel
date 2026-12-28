@@ -139,15 +139,22 @@ class TestPanel(unittest.TestCase):
                 running.discard(sid)
             return 'running' if sid in running else 'stopped'
         with patch.dict(app.config,SSH_ENABLED=True),patch('links.remote',side_effect=remote):
+            self.post('autoRecovery',expected=400,id=key,enabled=True,limit=1,delay=0)
+            self.post('autoRecovery',id=key,enabled=True,limit=3,delay=30)
+            self.assertFalse(self.post('state')['tunnels'][key]['armed'])
             for op in ('start','restart'):
                 self.assertEqual(confirmed('link',id=key,action=op)['status'],'running')
                 self.assertEqual(running,set(hosts))
+                self.assertTrue(self.post('state')['tunnels'][key]['armed'])
                 self.assertEqual(self.post('link',id=key,action='status')['status'],'running')
                 self.post('tunnel',expected=400,id=key,**settings)
                 self.post('removeTunnel',expected=400,id=key)
                 self.assertNotIn('PRIVATE KEY',json.dumps(self.post('state')))
             self.assertEqual(confirmed('link',id=key,action='stop')['status'],'stopped')
             self.assertFalse(running)
+            manual=self.post('state')['tunnels'][key]
+            self.assertTrue(manual['manualStop'])
+            self.assertFalse(manual['armed'])
         def partial(*args):
             if args[3:5]==('left','start'):
                 raise adapters.Failure('serviceFailed')
@@ -655,7 +662,7 @@ class TestPanel(unittest.TestCase):
             page.select_option("[name=ipxProfile]","gre")
             page.fill("[name=mtu]","1360")
             click("Save")
-            row=page.locator("tr").filter(has_text="TUN / GRE")
+            row=page.locator("[data-view=tunnels] tr").filter(has_text="TUN / GRE")
             row.wait_for()
             self.assertEqual(row.get_by_role("button",name="Start",exact=True).count(),1)
             row.locator(".server-more").click()
@@ -2320,6 +2327,10 @@ class TestPanel(unittest.TestCase):
                 page.set_viewport_size(dict(width=width,height=820))
                 self.assertTrue(page.evaluate('document.documentElement.scrollWidth<=innerWidth'))
             page.set_viewport_size(dict(width=360,height=820))
+            for view in ('monitoring','automation','dashboard'):
+                navigate(page,f"nav a[href='#{view}']")
+                page.wait_for_selector(f'[data-view={view}]:visible')
+                self.assertTrue(page.evaluate('document.documentElement.scrollWidth<=innerWidth'))
             germany=page.locator(".overview-row[href='#servers?country=DE']")
             self.assertEqual(germany.locator('bdi').inner_text(),'۲')
             germany.locator('img').click()

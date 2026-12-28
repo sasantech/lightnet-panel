@@ -1,4 +1,4 @@
-"""One read-only sampler per data volume. No Flask session or browser owns SSH work."""
+"""One background sampler per data volume with opt-in service recovery."""
 import fcntl
 import hashlib
 import json
@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 
+import tunnel_recovery as recovery
 import monitoring
 import topology
 import server_access as ssh
@@ -39,6 +40,7 @@ class LiveStatus:
     def __init__(self,directory,connect):
         self.directory=directory
         self.connect=connect
+        self.recovery=recovery.Recovery(directory,connect)
         self.path=Path(directory)/'monitor-status.json'
         self.changed=threading.Condition()
         self.slots=threading.BoundedSemaphore(2)
@@ -71,6 +73,43 @@ class LiveStatus:
             if tmp:
                 tmp.unlink(missing_ok=True)
 
+    @staticmethod
+    def track(row,prev):
+        # Keep bounded five-minute buckets on disk; only send the summary and sparkline.
+        hist=dict(prev.get('history',{}))
+        ts=row.get('checked') or 0
+        if row['status'] in ('running','partial') and ts>hist.get('stamp',0):
+            ok=row['status']=='running'
+            buckets=[b[:] for b in hist.get('buckets',[]) if b[0]>ts-86400]
+            slot=int(ts//300)*300
+            if not buckets or buckets[-1][0]!=slot:
+                buckets.append([slot,0,0])
+            buckets[-1][1]+=int(ok)
+            buckets[-1][2]+=1
+            hist.update(buckets=buckets,stamp=ts)
+            if not ok:
+                hist.setdefault('outage',ts)
+            elif 'outage' in hist:
+                hist['lastDown']=hist.pop('outage')
+                hist['duration']=ts-hist['lastDown']
+            if 'lost' in row and row.get('probeTime')!=hist.get('probe'):
+                hist.update(loss=(hist.get('loss',[])+[row['lost']])[-30:],probe=row['probeTime'])
+            if 'ping' in row:
+                hist['delays']=(hist.get('delays',[])+[row['ping']])[-30:]
+            hist['trend']=(hist.get('trend',[])+[[ts,row.get('ping'),*row.get('rate',[None,None])]])[-30:]
+        if hist.get('buckets'):
+            buckets=hist['buckets']
+            row.update(availability=round(100*sum(b[1] for b in buckets)/sum(b[2] for b in buckets),2),
+                       observations=sum(b[2] for b in buckets),trend=hist.get('trend',[]),
+                       lastDown=hist.get('outage',hist.get('lastDown')),
+                       duration=ts-hist['outage'] if 'outage' in hist else hist.get('duration'))
+            if hist.get('loss'):
+                row['loss']=round(100*sum(hist['loss'])/len(hist['loss']),1)
+            delays=hist.get('delays',[])
+            if len(delays)>1:
+                row['jitter']=round(sum(abs(a-b) for a,b in zip(delays,delays[1:]))/(len(delays)-1),2)
+        return hist
+
     def merge(self,keys,metrics,links):
         records={}
         failures={}
@@ -91,7 +130,9 @@ class LiveStatus:
                         row=old or dict(status='pending' if group=='servers' else 'connecting')
                 elif status in ('pending','connecting','unknown') and old and old.get('checked'):
                     row=old
-                records[group][sid]=dict(key=key,row=row)
+                item=records[group][sid]=dict(key=key,row=dict(row))
+                if group=='links' and row['status'] not in ('changing','stopped'):
+                    item['history']=self.track(item['row'],previous if old else {})
         self.failures=failures
         if records!=self.records:
             with self.changed:
@@ -114,6 +155,10 @@ class LiveStatus:
         keys=identities(state,tokens)
         servers=monitoring.snapshot(self.directory,state,tokens,True)
         graph=topology.snapshot(self.directory,state,tokens,True,None)
+        try:
+            self.recovery.observe(state,graph['links'])
+        except Exception as exc:
+            log.warning('Recovery scheduler unavailable (%s)',type(exc).__name__)
         self.merge(keys,servers,graph['links'])
         if self.dirty and time.monotonic()-self.last_save>=5:
             self.last_save=time.monotonic()

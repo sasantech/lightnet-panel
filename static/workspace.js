@@ -1,6 +1,6 @@
 const pages={
  dashboard:t('Dashboard','داشبورد'),
- servers:t('Servers','سرورها'), tunnels:t('Tunnels','تونل‌ها'),topology:t('Topology','توپولوژی'),accounts:t('Providers','ارائه‌دهندگان'),dns:'CDN',
+ servers:t('Servers','سرورها'), tunnels:t('Tunnels','تونل‌ها'),topology:t('Topology','توپولوژی'),monitoring:t('Monitoring','مانیتورینگ'),automation:t('Automation','خودکارسازی'),accounts:t('Providers','ارائه‌دهندگان'),dns:'CDN',
  notes:t('Notes','یادداشت‌ها'),backup:t('Backup & Restore','پشتیبان و بازیابی'),
  security:t('Security','امنیت'),audit:t('Activity log','گزارش فعالیت'),settings:t('Settings','تنظیمات'),update:t('Update','به‌روزرسانی')
 }
@@ -10,7 +10,7 @@ const action=(p,label,fn)=>{const b=add(p,'button',label);b.type='button';b.oncl
 const edit=t('Edit','ویرایش'),save=t('Save','ذخیره'),empty=t('Nothing to display','موردی برای نمایش وجود ندارد')
 const fmt=n=>n.toLocaleString(fa?'fa-IR':'en')
 const date=ts=>ts?new Date(ts*1000).toLocaleString(fa?'fa-IR':'en-GB',{dateStyle:'short',timeStyle:'short'}):'—'
-const labels={...messages,ok:t('Success','موفق'),preview:t('Preview','پیش‌نمایش'),stopped:t('Stopped','متوقف'),
+const labels={...messages,autoRecovery:t('Auto Recovery','بازیابی خودکار'),recoveryDefaults:t('Recovery defaults','پیش‌فرض بازیابی'),queued:t('Start requested','درخواست شروع'),skipped:t('Already active','از قبل فعال'),ok:t('Success','موفق'),preview:t('Preview','پیش‌نمایش'),stopped:t('Stopped','متوقف'),
  stale:t('Stale','نیاز به تازه‌سازی'),running:t('Running','در حال اجرا'),unknown:t('Unknown','نامشخص'),
  setup:t('Admin setup','ساخت مدیر'),login:t('Sign in','ورود'),server:pages.servers,
  note:pages.notes,tunnel:pages.tunnels,settings:pages.settings,account:pages.accounts,
@@ -30,6 +30,8 @@ const icons=[
  'M3 4h18v6H3z M3 14h18v6H3z M6 7h1 M6 17h1',
  'M3 7h17l-4-4 M21 17H4l4 4',
  'M9 3h6v5H9z M3 16h6v5H3z M15 16h6v5h-6z M12 8v4 M6 16v-4h12v4',
+ 'M2 12h5l3-8 4 16 3-8h5 M3 22h18',
+ 'M13 2L4 14h7l-1 8 10-13h-7z',
  'M6 19a5 5 0 0 1-1-10 7 7 0 0 1 14 2 4 4 0 0 1-1 8z',
  'M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0 M2 12h20 M12 2q-9 10 0 20 9-10 0-20',
  'M4 3h16v13l-5 5H4z M15 21v-5h5 M8 8h8 M8 12h5',
@@ -109,7 +111,7 @@ function organizeNav(){
  nav.querySelectorAll('.nav-group').forEach(el=>el.remove())
  const groups=[
   [t('Pinned','برگزیده‌ها'),[...pinned]],
-  [t('Infrastructure','زیرساخت'),['dashboard','servers','tunnels','topology']],
+  [t('Infrastructure','زیرساخت'),['dashboard','servers','tunnels','topology','monitoring','automation']],
   [t('Services','سرویس‌ها'),['accounts','dns']],
   [t('Workspace','محیط کار'),['notes','backup','audit','security','settings','update']]
  ]
@@ -349,6 +351,48 @@ function select(parent,items){
  for(const [v,label] of entries(items))el.add(new Option(label,v))
  return el
 }
+const recoveryTitle=t('Auto Recovery','بازیابی خودکار')
+const recoveryLimit=t('Maximum attempts per outage','حداکثر تلاش برای هر قطعی')
+const recoveryDelay=t('Retry interval (seconds)','فاصله تلاش‌ها (ثانیه)')
+const rateLabel=t('Traffic · Mbps','ترافیک · Mbps')
+function retryForm(s,id,v,done){
+ const cfg=v?.recovery||s.settings.recoveryDefaults||{}
+ const fields={limit:[recoveryLimit,cfg.limit||3,'number'],delay:[recoveryDelay,cfg.delay||60,'number']}
+ const f=form(id?'autoRecovery':'recoveryDefaults',id?recoveryTitle:t('Recovery defaults','پیش‌فرض بازیابی'),
+  id?{enabled:[t('Enable for this tunnel','فعال‌سازی برای این تونل'),!!cfg.enabled,'checkbox'],...fields}:fields,
+  id?{id}:{},d=>d,done)
+ Object.assign(f.elements.limit,{min:1,max:10})
+ Object.assign(f.elements.delay,{min:30,max:3600})
+ const help=add(f,'small',id?t('Two failed service checks trigger a start of the affected side only. Manual Stop pauses recovery until Start. Attempts reset after one healthy minute.',
+ 'پس از دو بررسی ناموفق سرویس، فقط سمت متوقف‌شده شروع می‌شود. توقف دستی، بازیابی را تا شروع مجدد متوقف می‌کند. پس از یک دقیقه پایداری، شمارنده صفر می‌شود.'):
+ t('Applies to new policies. Recovery stays off until enabled per tunnel.','فقط برای تنظیمات جدید است. بازیابی باید برای هر تونل جداگانه فعال شود.'))
+ f.querySelector('button').before(help)
+}
+const quantity=(n,unit)=>Number.isFinite(n)?Number(n.toFixed(2))+' '+unit:'—'
+const traffic=v=>v.rate?'↓ '+quantity(v.rate[0],'')+' ↑ '+quantity(v.rate[1],''):'—'
+function spark(parent,samples,column,title){
+ const wrap=box(parent,'pulse-chart')
+ add(wrap,'small',title)
+ const values=samples.map(p=>p[column])
+ const valid=values.filter(Number.isFinite)
+ if(!valid.length){add(wrap,'bdi','—');return}
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
+ svg.setAttribute('viewBox','0 0 300 48')
+ svg.setAttribute('preserveAspectRatio','none')
+ svg.setAttribute('aria-hidden','true')
+ const max=Math.max(.001,...valid)
+ let d='',pen=false
+ values.forEach((v,i)=>{
+  if(!Number.isFinite(v)){pen=false;return}
+  const x=i*297/Math.max(1,values.length-1)+1
+  d+=(pen?'L':'M')+x+' '+(45-42*v/max)+'h1'
+  pen=true
+ })
+ const path=document.createElementNS(svg.namespaceURI,'path')
+ path.setAttribute('d',d)
+ svg.append(path)
+ wrap.append(svg)
+}
 function createDashboard(){
  const root=sections.dashboard
  const totals=box(root,'overview-totals')
@@ -421,7 +465,36 @@ function createDashboard(){
    return ({online:0,offline:1,pending:2,disabled:3,unverified:3})[status]??4
   })
  }
+ const trafficCard=box(panel(rateLabel,'monitoring'),'traffic-overview')
+ const alerts=box(panel(t('Recent tunnel outages','آخرین قطعی‌های تونل'),'monitoring'),'overview-list')
  function topology(frame){
+  const displayed=new Set(tunnels.map(([id])=>id))
+  const rates=entries(frame?.links||{}).filter(([id,v])=>v.status==='running'&&v.rate&&displayed.has(id))
+  alerts.replaceChildren()
+  const lookup=new Map(servers)
+  for(const [id,v] of tunnels.filter(([id])=>frame?.links?.[id]?.lastDown).sort(([a],[b])=>frame.links[b].lastDown-frame.links[a].lastDown).slice(0,4)){
+   const row=box(alerts,'overview-row'),sample=frame.links[id]
+   add(row,'bdi',serverName(lookup.get(v.source))+' → '+serverName(lookup.get(v.destination))+' · '+v.port)
+   add(row,'small',date(sample.lastDown))
+   add(row,'bdi',sample.status==='partial'?t('Down','قطع'):quantity(sample.duration,'s'))
+  }
+  if(!alerts.children.length)add(alerts,'small',t('No recorded outages','قطعی ثبت نشده است'))
+  const sum=i=>rates.reduce((n,[,v])=>n+v.rate[i],0)
+  trafficCard.replaceChildren()
+  add(trafficCard,'bdi',rates.length?traffic({rate:[sum(0),sum(1)]}):'—')
+  add(trafficCard,'small',t('Measured tunnels','تونل‌های دارای داده')+' · '+rates.length)
+  const samples=entries(frame?.links||{}).filter(([id,v])=>displayed.has(id)&&v.observations&&Number.isFinite(v.availability))
+  const checks=samples.reduce((n,[,v])=>n+v.observations,0)
+  if(checks)add(trafficCard,'small',t('Availability · 24h','پایداری · ۲۴ ساعت')+' · '+quantity(samples.reduce((n,[,v])=>n+v.observations*v.availability,0)/checks,'%'))
+  const totals=new Map()
+  for(const [,v] of rates)for(const [ts,,rx,tx] of v.trend||[]){
+   if(rx!=null&&tx!=null){
+    const tick=Math.round(ts/10)
+    totals.set(tick,(totals.get(tick)||0)+rx+tx)
+   }
+  }
+  if(totals.size)spark(trafficCard,[...totals].sort((a,b)=>a[0]-b[0]).slice(-30),1,t('Recent combined rate','مجموع سرعت اخیر'))
+
   links(tunnels,(id,v)=>{
    if(v.status==='stopped')return 3
    if(!v.managed)return 4
@@ -438,7 +511,7 @@ function createDashboard(){
    const row=box(recent,'overview-row')
    add(row,'span',actions[op]||labels[op]||op)
    const outcome=add(row,'small',labels[result]||t('Error','خطا'))
-   if(result!=='ok'&&result!=='preview')outcome.className='error'
+   if(!['ok','preview','queued','skipped'].includes(result))outcome.className='error'
    add(row,'time',date(ts))
   }
   if(!recent.children.length)add(recent,'small',empty)
@@ -834,6 +907,7 @@ function securityPage(root,s){
 }
 function panelSettings(s){
  const {settings}=sections
+ action(settings,t('Recovery defaults','پیش‌فرض بازیابی'),()=>retryForm(s,null,null,()=>notify(t('Defaults saved','پیش‌فرض‌ها ذخیره شد'))))
  action(settings,t('Edit panel title & language','ویرایش عنوان و زبان پنل'),()=>form('settings',pages.settings,{
   title:[nameLabel,s.settings.title||'Lightnet'],language:[t('Language','زبان'),fa?'fa':'en',{fa:'فارسی',en:'English'}]
  },{},d=>d,()=>{document.cookie='lang='+$('#modal select').value+'; Path=/; Max-Age=31536000; SameSite=Strict';location.reload()}))
@@ -2527,6 +2601,72 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
  help.title=t('Map guide','راهنمای نقشه')
  help.setAttribute('aria-label',help.title)
  const graphProfiles=profiles.map(([id,v])=>[id,{...v}])
+ const monitoring=sections.monitoring,automation=sections.automation
+ monitoring.replaceChildren()
+ automation.replaceChildren()
+ const managed=graphProfiles.filter(([,v])=>v.managed)
+ const names=v=>endpoints[v.source]+' → '+endpoints[v.destination]+' · '+mode(v)+' · '+v.port
+ const quality=t('Connection quality','کیفیت اتصال')
+ const availability=t('Availability · 24h','پایداری · ۲۴ ساعت')
+ const recoveryState=v=>!v.recovery?.enabled?t('Off','خاموش'):v.recovering?t('Recovering','در حال بازیابی'):
+  !v.armed?t('Paused until Start','معلق تا شروع'):v.attempts>=v.recovery.limit?t('Limit reached','پایان تلاش‌ها'):t('On','روشن')
+ const views=new Map()
+ const cells=id=>{if(!views.has(id))views.set(id,{});return views.get(id)}
+ const bind=(id,k)=>cell=>{cells(id)[k]=add(cell,'bdi','—')}
+ let detail
+ function configure(id,v){
+  retryForm(s,id,v,()=>{notify(t('Recovery settings saved','تنظیمات بازیابی ذخیره شد'))})
+ }
+ function detailBody(el,v){
+  el.replaceChildren()
+  const rows=[
+   [statusLabel,stateLabel(v)],[t('Last check','آخرین بررسی'),date(v.checked)],
+   [v.measurement||t('Latency','تأخیر'),quantity(v.ping,'ms')],
+   [t('Jitter','نوسان تأخیر'),quantity(v.jitter,'ms')],[t('ICMP loss','اتلاف ICMP'),quantity(v.loss,'%')],
+   [availability,quantity(v.availability,'%')+' · '+(v.observations||0)+' '+t('checks','بررسی')],
+   [t('Last outage','آخرین قطعی'),date(v.lastDown)],[t('Outage duration','مدت قطعی'),quantity(v.duration,'s')],
+   [t('Received / sent','دریافت / ارسال'),v.totals?v.totals.map(n=>quantity(n/1048576,'MiB')).join(' / '):'—'],
+   [recoveryTitle,recoveryState(v)],[t('Last attempt','آخرین تلاش'),date(v.lastAttempt)]
+  ]
+  const dl=add(el,'dl','')
+  for(const [key,val] of rows){add(dl,'dt',key);add(add(dl,'dd',''),'bdi',val)}
+  const data=v.trend||[]
+  spark(el,data,1,t('Latency','تأخیر')+' · '+quantity(v.ping,'ms'))
+  spark(el,data,2,'↓ '+quantity(v.rate?.[0],'Mbps'))
+  spark(el,data,3,'↑ '+quantity(v.rate?.[1],'Mbps'))
+ }
+ function details(id,v){
+  modal.replaceChildren()
+  add(modal,'h2',quality)
+  add(modal,'p',names(v))
+  const el=box(modal,'pulse-detail')
+  detail={id,el}
+  detailBody(el,v)
+  add(modal,'small',t('Up to 30 recent samples. Availability uses known checks in the last day. Loss requires ICMP. Counters start with the source service or interface.',
+   'حداکثر ۳۰ نمونهٔ اخیر. پایداری از بررسی‌های معتبر روز گذشته محاسبه می‌شود. اتلاف فقط برای ICMP است. شمارنده‌ها مربوط به سرویس یا رابط فعلی مبدأ هستند.'))
+  action(modal,t('Close','بستن'),()=>modal.close())
+  modal.showModal()
+ }
+ add(monitoring,'h2',quality)
+ add(monitoring,'aside',t('Source service or interface rates. A dash means no reading. Service counters require systemd IP accounting and a compatible kernel.','سرعت سرویس یا رابط مبدأ. خط تیره یعنی داده موجود نیست. شمارنده‌های سرویس به IP accounting در systemd و کرنل سازگار نیاز دارند.'))
+ table(monitoring,[kind,statusLabel,rateLabel,'Ping','Jitter','ICMP loss',availability,''],managed.map(([id,v])=>[
+  names(v),...['status','rate','ping','jitter','loss','availability'].map(k=>bind(id,k)),cell=>action(cell,t('Details','جزئیات'),()=>details(id,v))]))
+ add(automation,'h2',recoveryTitle)
+ add(automation,'aside',t('Opt in per tunnel. Only enabled services are started. SSH failures do not trigger recovery.','برای هر تونل جداگانه فعال کنید. فقط سرویس‌های از قبل فعال‌سازی‌شده شروع می‌شوند. خطای SSH باعث بازیابی نمی‌شود.'))
+ table(automation,[kind,statusLabel,t('Attempts','تلاش‌ها'),t('Last attempt','آخرین تلاش'),''],managed.map(([id,v])=>[
+  names(v),bind(id,'recovery'),bind(id,'attempts'),bind(id,'last'),cell=>action(cell,recoveryTitle,()=>configure(id,v))]))
+ function metrics(id,v){
+  const values={status:stateLabel(v),rate:traffic(v),ping:quantity(v.ping,'ms'),jitter:quantity(v.jitter,'ms'),loss:quantity(v.loss,'%'),
+   availability:quantity(v.availability,'%'),recovery:recoveryState(v),attempts:v.recovery?.enabled?(v.attempts||0)+' / '+v.recovery.limit:'—',last:date(v.lastAttempt)}
+  for(const [k,el] of entries(cells(id))){
+   el.textContent=values[k.replace(/^row-/,'')]
+   if(k.endsWith('recovery'))el.className='recovery-badge '+(v.armed?'enabled':'')
+  }
+  if(detail?.id===id&&detail.el.isConnected&&modal.open&&detail.last!==v.checked){
+   detailBody(detail.el,v)
+   detail.last=v.checked
+  }
+ }
  const paint=new Map(),lights=new Map()
  const legend=box(map,'graph-key')
  const counters=new Map()
@@ -2707,6 +2847,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    add(info,'strong',[v.name||v.label,mode(v)].filter(Boolean).join(' · '))
    add(info,'bdi',serverName(s.servers[a])+(both?' ↔ ':' → ')+serverName(s.servers[b])).dir='ltr'
    add(info,'span',stateLabel(v)+' · '+date(v.checked))
+   if(v.rate)add(info,'bdi',traffic(v)+' Mbps')
    if(Number.isFinite(v.ping))add(info,'bdi',v.measurement+' · '+v.ping+' ms')
    if(v.error)add(info,'span',messages[v.error]||v.error).className='error'
   }
@@ -2747,7 +2888,8 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
      svg(caption,'tspan',{x:labelX,dy:compact.matches?-11:-14}).textContent=delay
     }else caption.textContent+=' · '+delay
     tooltip.textContent=prefix+title+' · '+tooltip.textContent
-    tooltip.textContent+=' · '+(v.measurement||'')+' '+delay
+    tooltip.textContent+=' · '+(v.measurement||'')+' '+delay+(v.rate?' · '+traffic(v)+' Mbps':'')
+    if(v.rate&&!parallel&&!compact.matches)svg(caption,'tspan',{x:labelX,dy:14}).textContent=traffic(v)+' Mbps'
     group.setAttribute('aria-label',tooltip.textContent)
     if(group.classList.contains('selected'))inspect(group,v,a,b,both)
    }
@@ -2799,9 +2941,10 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    const next=frame.links?.[id]||{status:'unknown',checked:null,error:''}
    const previous=health(v)
    const changed=v.ping!==next.ping||v.measurement!==next.measurement||v.status!==next.status||v.error!==next.error||v.checked!==next.checked
-   Object.assign(v,{ping:null,measurement:null},next)
+   Object.assign(v,{ping:null,measurement:null,rate:null,totals:null,jitter:null,loss:null,trend:[],availability:null,observations:0,lastDown:null,duration:null,recovering:false},next)
+   metrics(id,v)
    if((running.checked||filter)&&previous!==health(v))redraw=true
-   if(changed){
+   if(changed||next.rate){
     lights.get(id)?.(v)
     paint.get(v)?.()
    }
@@ -2814,7 +2957,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
  }
  async function pollLinks(){
   clearTimeout(timer)
-  if((map.hidden&&root.hidden&&sections.dashboard.hidden)||document.hidden||!s.sshEnabled||!graphProfiles.some(([,v])=>v.managed)){
+  if((map.hidden&&root.hidden&&sections.dashboard.hidden&&monitoring.hidden&&automation.hidden)||document.hidden||!s.sshEnabled||!graphProfiles.some(([,v])=>v.managed)){
    request?.abort()
    request=null
    return
@@ -2914,7 +3057,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   poll()
  }
  const tunnelRows=new Map()
- const profileTable=table(root,[kind,source,destination,statusLabel,''],profiles.map(([id,v])=>[
+ const profileTable=table(root,[kind,source,destination,statusLabel,'Ping',rateLabel,recoveryTitle,''],profiles.map(([id,v])=>[
   mode(v),endpoints[v.source],endpoints[v.destination],cell=>{
    tunnelRows.set(id,cell.parentElement)
    const light=add(cell,'span','')
@@ -2927,10 +3070,14 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    }
    lights.set(id,show)
    show(v)
-  },
+  },bind(id,'row-ping'),bind(id,'row-rate'),bind(id,'row-recovery'),
   cell=>{
    cell=box(cell,'server-actions')
    const menu=moreMenu(cell)
+   if(v.managed){
+    action(menu,quality,()=>details(id,graphProfiles.find(([k])=>k===id)[1]))
+    action(menu,recoveryTitle,()=>configure(id,v)).disabled=!s.sshEnabled
+   }
    if(v.managed)action(menu,liveLogs,()=>openLogs(id,v))
    action(menu,t('Inspect','جزئیات'),()=>{
     modal.replaceChildren()
@@ -3029,6 +3176,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   profileTable.hidden=!!selected&&!visible
   noMatches.hidden=!profileTable.hidden
  })
+ for(const [id,v] of managed)metrics(id,v)
  if(s.liveFrame)applyFrame(s.liveFrame)
  const resume=sessionStorage.editTunnel
  if(resume){
