@@ -409,7 +409,7 @@ def engine_host(state,tokens,sid):
 
 
 def core_usage(state,sid,report):
-    result=core_status(report['files'])
+    result=core_status(report['files']) if 'files' in report else {name:{} for name in CORE_HISTORY}
     profiles={name:{} for name in result}
     def label(key):
         server=state['servers'].get(key,{})
@@ -450,7 +450,8 @@ def engine_status(directory,state,tokens,d):
         with transport.open_session(timeout=5) as channel:
             channel.settimeout(20)
             channel.exec_command(shlex.join(['python3','-I','-c',Path(engine_install.__file__).read_text()]))
-            channel.sendall(b'["inspectCores",{}]\n')
+            op='inspectUsage' if d.get('usageOnly') is True else 'inspectCores'
+            channel.sendall((json.dumps([op,{}])+'\n').encode())
             raw=channel.makefile('rb').readline(262144).strip()
             if raw==b'installHost':
                 raise Failure('installHost')

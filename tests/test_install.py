@@ -221,3 +221,21 @@ class Install(unittest.TestCase):
         self.assertFalse(result['lightnet-link']['usageKnown'])
         self.assertTrue(result['backpack']['busy'])
         self.assertEqual(result['backpack']['tunnels'],[dict(id='extra',status='changing')])
+
+    def test_usage_poll_skips_binary_inspection(self):
+        import json
+        from unittest.mock import MagicMock
+        channel=MagicMock()
+        channel.__enter__.return_value=channel
+        transport=Mock()
+        transport.open_session.return_value=channel
+        state=dict(servers={'s':dict(sshChecked=True)},tunnels={})
+        with patch.object(links.ssh,'open_session',side_effect=lambda *a,monitor:monitor(transport,None)), \
+                patch.object(links,'core_status',side_effect=AssertionError):
+            for units,busy in [([],False),([['abc','active']],True),([],False)]:
+                report=dict(usage={'backpack':units,'lightnet-link':[]})
+                channel.makefile.return_value=BytesIO(json.dumps(report).encode())
+                data=links.engine_status('.',state,{'ssh:s':'token'},dict(id='s',usageOnly=True))
+                self.assertEqual(json.loads(channel.sendall.call_args.args[0]),['inspectUsage',{}])
+                self.assertEqual(data['backpack']['busy'],busy)
+                self.assertNotIn('removal',data['backpack'])

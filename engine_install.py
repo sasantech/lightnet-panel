@@ -279,6 +279,8 @@ def main():
     os.umask(0o022)
     stream=sys.stdin.buffer
     op,manifest=json.loads(stream.readline(8192))
+    if op=='inspectUsage':
+        return json.dumps(dict(usage=inspect_usage()))
     if op=='inspectCores':
         return json.dumps(dict(files=inspect_cores(Path('/')),usage=inspect_usage()))
     if op in ('core','removeCore'):

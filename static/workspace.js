@@ -1519,13 +1519,68 @@ function manageEngines(id,v){
    add(line,'span',statuses[row.status]).className='usage-'+row.status
   }
   if(!item.usageKnown)add(usage,'small',t('Service status unavailable. Removal is disabled.','وضعیت سرویس‌ها مشخص نیست. حذف غیرفعال است.'))
-  else if(item.busy)add(usage,'small',t('Stop the listed active tunnels before removal, then refresh.','برای حذف، ابتدا تونل‌های فعال این هسته را متوقف و وضعیت را تازه‌سازی کنید.'))
+  else if(item.busy)add(usage,'small',t('Removal becomes available when the tunnels stop.','پس از توقف تونل‌ها، حذف خودکار فعال می‌شود.'))
   else if(!item.tunnels.length)add(usage,'small',t('No related tunnels','تونل مرتبطی وجود ندارد.'))
  }
  const engine={value:'lightnet-link'}
  let info
  const labels={current:t('Up to date','به‌روز است'),missing:t('Not installed','نصب نشده'),update:t('Update available','به‌روزرسانی موجود است'),unknown:t('Unknown version','نسخه ناشناخته'),repair:t('Needs repair','نیاز به ترمیم'),alternate:t('Outside service path','خارج از مسیر سرویس')}
  const actions={missing:t('Install','نصب'),update:t('Update','به‌روزرسانی'),current:labels.current,repair:t('Repair','ترمیم'),unknown:t('Replace with panel version','جایگزینی با نسخه پنل'),alternate:t('Install for services','نصب برای سرویس‌ها')}
+ let timer,request
+ const lifetime=new AbortController()
+ const counts={}
+ function pause(){
+  clearTimeout(timer)
+  request?.abort()
+  request=null
+ }
+ function schedule(){
+  clearTimeout(timer)
+  if(form.isConnected&&modal.open&&!document.hidden&&!form.inert)
+   timer=setTimeout(()=>info?poll():refresh(),3000)
+ }
+ function updateUsage(data){
+  for(const [key,item] of entries(info)){
+   const next=data?.[key]
+   const known=next?.usageKnown===true
+   const rows=known?next.tunnels:item.tunnels.map(row=>({...row,status:'unknown'}))
+   const changed=known!==item.usageKnown||JSON.stringify(rows)!==JSON.stringify(item.tunnels)
+   item.tunnels=rows
+   item.usageKnown=known
+   item.busy=!known||next.busy
+   const active=rows.filter(row=>row.status==='active').length
+   counts[key].textContent=known?t('Active tunnels','تونل فعال')+' · '+active:statuses.unknown
+   if(key===engine.value){
+    remove.disabled=!known||item.busy
+    if(changed){
+     const top=usage.querySelector('.engine-links')?.scrollTop||0
+     renderUsage(item)
+     usage.querySelector('.engine-links').scrollTop=top
+    }
+   }
+  }
+ }
+ async function poll(){
+  if(request||form.inert||!form.isConnected||!modal.open||document.hidden)return
+  const current=request=new AbortController()
+  const timeout=setTimeout(()=>current.abort(),12000)
+  const data=await api('engineStatus',{id,usageOnly:true},false,true,current.signal)
+  clearTimeout(timeout)
+  if(request!==current)return
+  request=null
+  if(!form.isConnected||!modal.open)return
+  updateUsage(data)
+  schedule()
+ }
+ function resume(){
+  pause()
+  if(info)updateUsage(null)
+  if(!document.hidden&&modal.open&&form.isConnected&&!form.inert)info?poll():refresh()
+ }
+ modal.addEventListener('close',()=>{pause();lifetime.abort()},{once:true})
+ document.addEventListener('visibilitychange',resume,{signal:lifetime.signal})
+ window.addEventListener('online',resume,{signal:lifetime.signal})
+ window.addEventListener('offline',()=>{pause();if(info)updateUsage(null);schedule()},{signal:lifetime.signal})
  function sync(){
   const item=info?.[engine.value]
   renderUsage(item)
@@ -1537,13 +1592,17 @@ function manageEngines(id,v){
   source.onchange()
  }
  async function refresh(){
+  pause()
+  const current=request=new AbortController()
   info=null
   cards.replaceChildren()
   feedback.textContent=t('Checking installed engines…','در حال بررسی هسته‌ها…')
   retry.disabled=true
   sync()
-  const data=await api('engineStatus',{id})
-  if(!form.isConnected)return
+  const data=await api('engineStatus',{id},false,true,current.signal)
+  if(request!==current||!form.isConnected||!modal.open)return
+  request=null
+  schedule()
   retry.disabled=false
   if(!data){feedback.textContent=messages.engineInspect;return}
   feedback.textContent=t('Available versions are bundled with this panel.','نسخه‌های در دسترس همراه پنل ارائه می‌شوند.')
@@ -1556,7 +1615,7 @@ function manageEngines(id,v){
    add(label,'strong',title)
    add(label,'span',labels[item.status]).className='engine-'+item.status
    const active=item.tunnels.filter(row=>row.status==='active').length
-   add(label,'span',item.usageKnown?t('Active tunnels','تونل فعال')+' · '+active:statuses.unknown)
+   counts[key]=add(label,'span',item.usageKnown?t('Active tunnels','تونل فعال')+' · '+active:statuses.unknown)
    if(item.installed)add(label,'span',t('Installed','نصب‌شده')+' · '+item.installed).dir='auto'
    add(label,'span',t('Available','در دسترس')+' · '+item.target).dir='auto'
    if(item.cached)add(label,'span',t('Test cache','ذخیرهٔ تست')+' · '+item.cached)
@@ -1589,7 +1648,8 @@ function manageEngines(id,v){
   const accepted=await askPanel(t('Remove tunnel engine?','هسته تونل حذف شود؟'),
    t('Only the selected executable will be removed. Profiles and test caches stay in place. Starting a tunnel may reinstall the engine.','فقط فایل اجرایی انتخاب‌شده حذف می‌شود. پروفایل‌ها و فایل‌های تست باقی می‌مانند. شروع دوبارهٔ تونل ممکن است هسته را مجدداً نصب کند.'),
    t('Confirm removal','تأیید حذف'),[[t('Server','سرور'),serverName(v)],[t('Address','نشانی'),v.address],[t('Engine','هسته'),name+' · '+item.installed]],true)
-  if(!accepted||!form.isConnected)return
+  if(!accepted||!form.isConnected||remove.disabled||info?.[key]!==item)return
+  pause()
   form.inert=true
   feedback.textContent=t('Checking active tunnels…','در حال بررسی تونل‌های فعال…')
   const result=await api('removeEngine',{id,engine:key,...item.removal,confirm:true})
@@ -1605,11 +1665,12 @@ function manageEngines(id,v){
   if(submit.disabled||form.inert)return
   const data={id,engine:engine.value,source:source.value,confirm:true}
   if(!link.disabled)data.url=link.value.trim()
+  pause()
   form.inert=true
   submit.textContent=t('Installing…','در حال نصب…')
   const result=await api('installEngine',data)
   form.inert=false
-  if(!result){sync();return}
+  if(!result){sync();resume();return}
   if(form.isConnected)refresh()
   notify(serverName(v)+' · '+(result.status==='current'?t('Already up to date','هسته به‌روز است'):t('Engine installed','هسته نصب شد')))
  }
