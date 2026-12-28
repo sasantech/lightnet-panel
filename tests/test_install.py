@@ -193,3 +193,31 @@ class Install(unittest.TestCase):
                 with self.assertRaises(Failure):
                     links.remove_engine('.',state,{'ssh:s':'token'},data)
             session.assert_not_called()
+
+    def test_usage_by_server_and_engine(self):
+        state=dict(servers={'a':dict(label='Tehran'),'b':dict(name='Berlin'),'c':{}},tunnels={})
+        base=dict(kind='Lightnet',source='a',destination='b',transport='tcp',port=443,status='stopped')
+        state['tunnels'].update(first=base,other=dict(base,source='c'),
+            native=dict(base,transport='tun',ipxProfile='gre'),
+            second=dict(base,kind='Backpack',target=8080,source='b',destination='a'))
+        with patch.object(inst.subprocess,'run') as command:
+            command.side_effect=[Mock(stdout=b'lightnet-link@first.service loaded active running\n'),
+                                 Mock(stdout=b'lightnet-backpack@second.service loaded inactive dead\n')]
+            report=dict(files={},usage=inst.inspect_usage())
+        result=links.core_usage(state,'a',report)
+        link=result['lightnet-link']
+        self.assertTrue(link['busy'])
+        self.assertEqual(link['tunnels'],[dict(id='first',source='Tehran',destination='Berlin',
+                                                mode='TCP',port=443,status='active')])
+        self.assertFalse(result['backpack']['busy'])
+        self.assertEqual(result['backpack']['tunnels'][0]['status'],'stopped')
+        self.assertEqual(result['backpack']['tunnels'][0]['source'],'Berlin')
+
+    def test_unknown_and_unlisted_services(self):
+        with patch.object(inst.subprocess,'run') as command:
+            command.side_effect=[OSError(),Mock(stdout=b'lightnet-bpraw@extra.service loaded activating start\n')]
+            report=dict(files={},usage=inst.inspect_usage())
+        result=links.core_usage(dict(servers={},tunnels={}), 'a',report)
+        self.assertFalse(result['lightnet-link']['usageKnown'])
+        self.assertTrue(result['backpack']['busy'])
+        self.assertEqual(result['backpack']['tunnels'],[dict(id='extra',status='changing')])

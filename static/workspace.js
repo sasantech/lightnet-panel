@@ -1490,20 +1490,46 @@ function moreMenu(cell){
  }
  return menu
 }
-function installEngine(id,v){
+function manageEngines(id,v){
  modal.replaceChildren()
- add(modal,'h2',t('Install tunnel engine','نصب هسته تونل'))
+ add(modal,'h2',t('Manage tunnel engines','مدیریت هسته‌های تونل'))
  add(modal,'p',serverName(v)+' · '+v.address)
  const form=add(modal,'form','')
  const feedback=add(form,'small','')
  feedback.setAttribute('role','status')
  const cards=box(form,'direction-cards engine-cards')
+ const usage=box(form,'engine-usage')
+ const statuses={active:t('Active','فعال'),changing:t('Changing','در حال تغییر'),stopped:t('Inactive','غیرفعال'),unknown:t('Unknown','نامشخص')}
+ function renderUsage(item){
+  usage.replaceChildren()
+  if(!item)return
+  add(usage,'strong',t('Related tunnels on this server','تونل‌های مرتبط روی این سرور'))
+  const list=box(usage,'engine-links')
+  for(const row of item.tunnels){
+   const line=box(list,'engine-row')
+   const text=box(line,'')
+   if(row.source){
+    const pair=add(text,'div','')
+    pair.dir='ltr'
+    add(pair,'bdi',row.source)
+    pair.append(' → ')
+    add(pair,'bdi',row.destination)
+    add(text,'small',[row.mode,row.port,'#'+row.id.slice(-6)].filter(Boolean).join(' · ')).dir='ltr'
+   }else add(text,'bdi',t('Server service','سرویس سرور')+' · '+row.id)
+   add(line,'span',statuses[row.status]).className='usage-'+row.status
+  }
+  if(!item.usageKnown)add(usage,'small',t('Service status unavailable. Removal is disabled.','وضعیت سرویس‌ها مشخص نیست. حذف غیرفعال است.'))
+  else if(item.busy)add(usage,'small',t('Stop the listed active tunnels before removal, then refresh.','برای حذف، ابتدا تونل‌های فعال این هسته را متوقف و وضعیت را تازه‌سازی کنید.'))
+  else if(!item.tunnels.length)add(usage,'small',t('No related tunnels','تونل مرتبطی وجود ندارد.'))
+ }
  const engine={value:'lightnet-link'}
  let info
  const labels={current:t('Up to date','به‌روز است'),missing:t('Not installed','نصب نشده'),update:t('Update available','به‌روزرسانی موجود است'),unknown:t('Unknown version','نسخه ناشناخته'),repair:t('Needs repair','نیاز به ترمیم'),alternate:t('Outside service path','خارج از مسیر سرویس')}
  const actions={missing:t('Install','نصب'),update:t('Update','به‌روزرسانی'),current:labels.current,repair:t('Repair','ترمیم'),unknown:t('Replace with panel version','جایگزینی با نسخه پنل'),alternate:t('Install for services','نصب برای سرویس‌ها')}
  function sync(){
   const item=info?.[engine.value]
+  renderUsage(item)
+  remove.disabled=!item?.usageKnown||item.busy
   remove.hidden=!item?.removal
   submit.disabled=!item||item.status==='current'
   submit.textContent=item?actions[item.status]:t('Install','نصب')
@@ -1529,6 +1555,8 @@ function installEngine(id,v){
    radio.onchange=()=>{engine.value=key;sync()}
    add(label,'strong',title)
    add(label,'span',labels[item.status]).className='engine-'+item.status
+   const active=item.tunnels.filter(row=>row.status==='active').length
+   add(label,'span',item.usageKnown?t('Active tunnels','تونل فعال')+' · '+active:statuses.unknown)
    if(item.installed)add(label,'span',t('Installed','نصب‌شده')+' · '+item.installed).dir='auto'
    add(label,'span',t('Available','در دسترس')+' · '+item.target).dir='auto'
    if(item.cached)add(label,'span',t('Test cache','ذخیرهٔ تست')+' · '+item.cached)
@@ -1556,7 +1584,7 @@ function installEngine(id,v){
  const retry=action(form,t('Refresh','به‌روزرسانی وضعیت'),refresh)
  const remove=action(form,t('Remove engine','حذف هسته'),async()=>{
   const key=engine.value,item=info?.[key]
-  if(!item?.removal||form.inert)return
+  if(!item?.removal||remove.disabled||form.inert)return
   const name=key==='backpack'?'Backpack':'Backhaul'
   const accepted=await askPanel(t('Remove tunnel engine?','هسته تونل حذف شود؟'),
    t('Only the selected executable will be removed. Profiles and test caches stay in place. Starting a tunnel may reinstall the engine.','فقط فایل اجرایی انتخاب‌شده حذف می‌شود. پروفایل‌ها و فایل‌های تست باقی می‌مانند. شروع دوبارهٔ تونل ممکن است هسته را مجدداً نصب کند.'),
@@ -1735,7 +1763,7 @@ function serverPage(s,monitor,signal,filtersState){
      action(menu,edit,()=>serverForm(monitor,s.sshIdentities||{},id,v)).disabled=!!v.pendingSince
      const reboot=action(menu,t('Reboot','ریبوت'),()=>commit('reboot',{id},()=>notify(t('Reboot requested. Check live status and uptime to verify recovery.','درخواست ریبوت پذیرفته شد. وضعیت و آپ‌تایم را برای بررسی بازگشت سرور ببینید.'))))
      reboot.disabled=!s.sshEnabled||v.sample||!v.sshSaved||!v.sshChecked
-     const installer=action(menu,t('Install tunnel engine','نصب هسته تونل'),()=>installEngine(id,v))
+     const installer=action(menu,t('Manage tunnel engines','مدیریت هسته‌های تونل'),()=>manageEngines(id,v))
      installer.disabled=reboot.disabled||!!v.pendingSince
      if(installer.disabled)installer.title=t('Verify SSH first','ابتدا SSH را تأیید کنید')
      if(reboot.disabled)reboot.title=t('Requires verified SSH on a real server','نیازمند SSH تأییدشده روی سرور واقعی')

@@ -732,3 +732,11 @@ td .copy-address svg{width:16px;height:16px}
 .engine-cards .engine-current{color:var(--good,var(--accent));font-weight:600}
 .engine-cards .engine-update{color:var(--accent);font-weight:600}
 @media(max-width:440px){.engine-cards:not([hidden]){grid-template-columns:1fr}}
+.engine-usage:not(:empty){border:1px solid var(--line);border-radius:9px;padding:12px;display:grid;gap:8px;font-size:13px;overflow-wrap:anywhere}
+.engine-links{max-height:24vh;overflow:auto}
+.engine-links:empty{display:none}
+.engine-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 0}
+.engine-row+.engine-row{border-top:1px solid var(--line)}
+.engine-row span{flex:none;font-size:12px;color:var(--muted)}
+.engine-row .usage-active{color:var(--good,#16a34a)}
+.engine-row .usage-changing{color:#d97706}

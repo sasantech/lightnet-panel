@@ -1054,18 +1054,26 @@ class TestPanel(unittest.TestCase):
             row.locator(".server-more").click()
             status={"lightnet-link":dict(status="current",installed="build dcd13e22",target="build dcd13e22"),
                     "backpack":dict(status="update",installed="build 46a7251c",target="2.1.0",cached="2.1.0")}
+            for item in status.values():
+                item.update(usageKnown=True,busy=False,tunnels=[])
+            status["lightnet-link"].update(removal=dict(key="lightnet-link",digest="b"*64),busy=True,
+                tunnels=[dict(id="link123",source="Tehran",destination="Berlin",mode="TCP",port=8080,status="active")])
             with patch("links.engine_status",return_value=status),patch("links.install_engine",return_value={"status":"installed"}) as installer:
-                click("Install tunnel engine")
+                click("Manage tunnel engines")
                 page.wait_for_selector(".engine-current")
                 self.assertTrue(page.get_by_role("button",name="Up to date",exact=True).is_disabled())
+                self.assertTrue(page.get_by_role("button",name="Remove engine").is_disabled())
+                self.assertIn("Tehran → Berlin",page.locator(".engine-usage").inner_text())
+                self.assertIn("8080",page.locator(".engine-usage").inner_text())
                 page.check('input[name=engine][value=backpack]')
+                self.assertNotIn("Tehran",page.locator(".engine-usage").inner_text())
                 fields=page.locator("#modal form select")
                 fields.last.select_option("url")
                 self.assertTrue(page.is_visible('#modal input[type=url]'))
                 fields.last.select_option("github")
                 self.assertFalse(page.is_visible('#modal input[type=url]'))
                 fields.last.select_option("panel")
-                status["backpack"]=dict(status="current",installed="2.1.0",target="2.1.0",removal=dict(key="backpack",digest="a"*64))
+                status["backpack"]=dict(usageKnown=True,busy=False,tunnels=[],status="current",installed="2.1.0",target="2.1.0",removal=dict(key="backpack",digest="a"*64))
                 page.locator("#modal").get_by_role("button",name="Update",exact=True).click()
                 page.wait_for_selector(".engine-cards label:nth-child(2) .engine-current")
                 self.assertEqual(installer.call_args.args[-1],dict(id=sid,engine="backpack",source="panel",confirm=True))
@@ -1074,7 +1082,7 @@ class TestPanel(unittest.TestCase):
                     page.locator(".panel-question").get_by_role("button",name="Cancel").click()
                     remover.assert_not_called()
                     click("Remove engine")
-                    status["backpack"]=dict(status="missing",target="2.1.0")
+                    status["backpack"]=dict(usageKnown=True,busy=False,tunnels=[],status="missing",target="2.1.0")
                     click("Confirm removal")
                     page.wait_for_selector(".engine-missing")
                     self.assertFalse(page.get_by_text("Remove engine",exact=True).is_visible())

@@ -203,17 +203,38 @@ def inspect_cores(root,paths=None):
     return found
 
 
-def core_busy(name):
+def active_units(name):
     families={'lightnet-link':('link','tun'),'backpack':('backpack','bpnet','bpraw','bpl3')}[name]
     units=['lightnet-'+family+'@*.service' for family in families]
-    result=subprocess.run(['/usr/bin/systemctl','list-units','--all','--plain','--no-legend',
+    result=subprocess.run(['/usr/bin/systemctl','list-units','--all','--full','--plain','--no-legend',
                            '--no-pager',*units],capture_output=True,timeout=8,check=True,
                           env={'LC_ALL':'C','SYSTEMD_COLORS':'0'})
+    active=[]
     for line in result.stdout.splitlines():
         fields=line.split()
-        if fields and (len(fields)<4 or fields[2] not in (b'inactive',b'failed')):
-            return True
-    return False
+        if not fields:
+            continue
+        if len(fields)<4:
+            raise ValueError()
+        if fields[2] not in (b'inactive',b'failed'):
+            unit=fields[0].decode('ascii')
+            instance=unit.partition('@')[2].rsplit('.service',1)[0]
+            active.append([instance or unit,'active' if fields[2]==b'active' else 'changing'])
+    return active
+
+
+def core_busy(name):
+    return bool(active_units(name))
+
+
+def inspect_usage():
+    usage={}
+    for name in ('lightnet-link','backpack'):
+        try:
+            usage[name]=active_units(name)
+        except (OSError,ValueError,subprocess.SubprocessError):
+            usage[name]=None
+    return usage
 
 
 def remove_core(root,request):
@@ -259,7 +280,7 @@ def main():
     stream=sys.stdin.buffer
     op,manifest=json.loads(stream.readline(8192))
     if op=='inspectCores':
-        return json.dumps(inspect_cores(Path('/')))
+        return json.dumps(dict(files=inspect_cores(Path('/')),usage=inspect_usage()))
     if op in ('core','removeCore'):
         with open('/run/lightnet-install.lock','a') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)

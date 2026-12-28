@@ -408,6 +408,41 @@ def engine_host(state,tokens,sid):
     return host
 
 
+def core_usage(state,sid,report):
+    result=core_status(report['files'])
+    profiles={name:{} for name in result}
+    def label(key):
+        server=state['servers'].get(key,{})
+        return server.get('label') or server.get('name') or server.get('address') or key
+    for key,v in state['tunnels'].items():
+        if not inventory.managed(v) or sid not in (v['source'],v['destination']):
+            continue
+        if v['kind']=='Lightnet' and v.get('ipxProfile') in ('gre','ipip'):
+            continue  # These use the native kernel helper, not lightnet-link.
+        family=inventory.TUNNEL_CATALOG[v['kind']]
+        mode=family['modes'].get(v['transport'],v['transport'])
+        if v.get('ipxProfile'):
+            mode+=' / '+v['ipxProfile'].upper()
+        changing=v.get('status')=='changing' and time.time()-v.get('checked',0)<180
+        profiles[family['engine']][key]=dict(id=key,source=label(v['source']),
+            destination=label(v['destination']),mode=mode,port=v.get('port'),
+            status='changing' if changing else 'stopped')
+    for name,item in result.items():
+        units=report['usage'].get(name)
+        rows=profiles[name]
+        if units is None:
+            for row in rows.values():
+                row['status']='unknown'
+        else:
+            for key,status in units:
+                check(status in ('active','changing'))
+                rows.setdefault(key,dict(id=key))['status']=status
+        item['usageKnown']=units is not None
+        item['tunnels']=sorted(rows.values(),key=lambda row:row['status']=='stopped')
+        item['busy']=any(row['status']!='stopped' for row in rows.values())
+    return result
+
+
 def engine_status(directory,state,tokens,d):
     sid=d.get('id')
     host=engine_host(state,tokens,sid)
@@ -416,12 +451,12 @@ def engine_status(directory,state,tokens,d):
             channel.settimeout(20)
             channel.exec_command(shlex.join(['python3','-I','-c',Path(engine_install.__file__).read_text()]))
             channel.sendall(b'["inspectCores",{}]\n')
-            raw=channel.makefile('rb').readline(2048).strip()
+            raw=channel.makefile('rb').readline(262144).strip()
             if raw==b'installHost':
                 raise Failure('installHost')
             if not raw.startswith(b'{'):
                 raise Failure('engineInspect')
-            return core_status(json.loads(raw))
+            return core_usage(state,sid,json.loads(raw))
     return ssh.open_session(directory,sid,host,tokens,None,False,None,monitor=inspect)
 
 
