@@ -655,6 +655,9 @@ def dispatch(op, d, state, tokens, db):
         return {}
     elif op == "tunnel":
         cfg = inventory.profile(d,servers)
+        # Only an explicit profile save opts an existing tunnel into public ingress.
+        if 'portForward' in cfg:
+            cfg['publicForward']=True
         old = tunnels.get(key,{})
         check(not d.get("id") or old)
         if old.get("status","stopped") != "stopped":
@@ -673,7 +676,7 @@ def dispatch(op, d, state, tokens, db):
                 "checked" in old or all(servers[old[k]].get("sshChecked") for k in ("source","destination"))):
             links.remember_hosts(old,servers)
         old.setdefault("installedHosts",{})
-        retained = {k:v for k,v in old.items() if k not in ("lastEngineVersion","visionDomain","portForward","direction","transport","ipxProfile","tunLocal","tunRemote","mtu","forward","target","checked","error","sourceNet","destinationNet")}
+        retained = {k:v for k,v in old.items() if k not in ("lastEngineVersion","visionDomain","publicForward","portForward","direction","transport","ipxProfile","tunLocal","tunRemote","mtu","forward","target","checked","error","sourceNet","destinationNet")}
         tunnels[key] = dict(retained, **cfg, id=key, status="stopped")
         return {"id":key}
     else:

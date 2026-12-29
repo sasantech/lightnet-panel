@@ -28,8 +28,11 @@ with the 24-character ID in the panel. Use the template for the selected mode.
 
 ## Connection direction
 
-The source always exposes the local forward on 127.0.0.1. The destination
-always connects to one fixed TCP service on its loopback interface.
+Newly saved profiles bind forwarded ports to the source inventory IPv4 address.
+The address must be assigned to that host. There is no wildcard fallback.
+Temporary tests and older profiles retain loopback binding. To migrate a
+profile, stop it, review and save it in Edit, then start it. Check access
+controls before exposing services. Destination targets still use loopback.
 Direct makes the source initiate the transport to the destination.
 Reverse makes the destination initiate the transport to the source.
 Use the current helper and engine on both hosts for Reverse. Old Lightnet
@@ -75,7 +78,7 @@ The default service runs as a dynamic user. Kernel and packet modes have separat
 
 Port Forward accepts comma-separated source ports, source=target pairs,
 inclusive ranges and equal-length range mappings. For example
-`8080,8081=9081,8100-8102,8200-8202=9200-9202` uses eight local listeners.
+`8080,8081=9081,8100-8102,8200-8202=9200-9202` uses eight source listeners.
 Use unique source ports from 1024 through 65535, up to 256 per profile.
 Each Lightnet stream selects an index into the configured target list.
 Multi-port profiles require the updated helper and engine on both hosts.

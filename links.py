@@ -24,6 +24,9 @@ import server_access as ssh
 
 def credentials(profile,addresses,key=None):
     pairs=inventory.forward_pairs(profile) if profile['transport']!='tun' else []
+    # Temporary measurements have no service key. Their probes stay private.
+    public=bool(key and pairs and profile.get('publicForward') is True)
+    bind=addresses[0] if public else '127.0.0.1'
     reverse=inventory.direction(profile)=='reverse'
     if profile.get('kind')=='Backpack':
         mode=profile['transport']
@@ -37,16 +40,16 @@ def credentials(profile,addresses,key=None):
             return files
         if mode in ('native','xhttp','vision'):
             return backpack_config.https(mode,addresses,profile['port'],pairs,certificates(addresses,0,True),
-                                         inventory.vision_domain(profile) if mode=='vision' else None)
+                                         inventory.vision_domain(profile) if mode=='vision' else None,bind=bind)
         address=f"{addresses[0]}:{profile['port']}"
         token=secrets.token_hex(32)
         common=f'# Lightnet Backpack 2.1.0\npeer_auth="required"\nskip_optz=true\ntransport="{mode}"\ntoken="{token}"\nlog_level="error"\n'
-        ports=json.dumps([f'127.0.0.1:{src}={dst}' for src,dst in pairs])
+        ports=json.dumps([f'{bind}:{src}={dst}' for src,dst in pairs])
         if mode=='pck-direct':
             endpoint=f"{addresses[1]}:{profile['port']}"
             return [{'config.json':json.dumps(dict(Mode='bpraw',Peer=addresses[1-i],Carrier=mode)),
                      'backpack.toml':backpack_config.table('l3',carrier='pck',mode='listen' if i else 'dial',
-                          addr=endpoint,token=token,ports=[] if i else [f'127.0.0.1:{a}={b}' for a,b in pairs])}
+                          addr=endpoint,token=token,ports=[] if i else [f'{bind}:{a}={b}' for a,b in pairs])}
                     for i in (0,1)]
         server='[server]\n'+common+f'bind_addr="{address}"\nports={ports}\n'
         client='[client]\n'+common+f'remote_addr="{address}"\n'
@@ -64,6 +67,8 @@ def credentials(profile,addresses,key=None):
                        Other=profile['tunLocal' if i else 'tunRemote'])
         else:
             cfg.update(Port=pairs[0][i])
+            if public and i==0:
+                cfg['ForwardIP']=bind
             if len(pairs)>1:
                 cfg['Ports']=[pair[i] for pair in pairs]
         if cfg.get('IPX') in ('gre','ipip'):
@@ -365,7 +370,8 @@ def remove_instances(directory,servers,tokens,key,hosts):
 # Retain known fingerprints when upgrading a bundled engine. Never execute
 # a remote binary to identify its version.
 CORE_HISTORY={
-    'lightnet-link':{'dcd13e222c67a2d7bb5fdb66d8b6d9c5dc6ff147256d830d97a406e77e97ad76':'build dcd13e22'},
+    'lightnet-link':{ENGINES['lightnet-link']:'build '+ENGINES['lightnet-link'][:8],
+                     'dcd13e222c67a2d7bb5fdb66d8b6d9c5dc6ff147256d830d97a406e77e97ad76':'build dcd13e22'},
     'backpack':{'46a7251c864e6b15021abe75255764ee07360d1b86af80e6b36b45b6aed176a8':'build 46a7251c',
                 '68d4fc3d64c43a7cf6fe4a0d071ebfc278cddbe960d03684a0f5aff6f5d2e239':'2.1.0'},
 }

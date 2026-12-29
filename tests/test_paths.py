@@ -220,3 +220,27 @@ class Paths(unittest.TestCase):
             self.assertEqual(receiver.stdout.readline(),b'ready\n')
             receiver.stdin.close()
             self.assertEqual(receiver.wait(timeout=2),0)
+
+    def test_public_forward_matrix(self):
+        import inventory,links,tomllib
+        hosts=['192.0.2.10','192.0.2.20']
+        for kind,spec in inventory.TUNNEL_CATALOG.items():
+            for mode in spec['modes']:
+                if mode=='tun':
+                    continue
+                args=dict(kind=kind,transport=mode,port=46124,visionDomain='owned.example',
+                          portForward='8083,8081,9010-9011=9100-9101')
+                for public,key in [(True,'b'*24),(True,None),(False,'b'*24)]:
+                    with self.subTest(kind=kind,mode=mode,public=public,key=key):
+                        cfg=dict(args,publicForward=public)
+                        src,dst=links.credentials(cfg,hosts,key)
+                        bind=hosts[0] if public and key else '127.0.0.1'
+                        if kind=='Lightnet':
+                            self.assertEqual(json.loads(src['config.json']).get('ForwardIP','127.0.0.1'),bind)
+                            self.assertNotIn('ForwardIP',json.loads(dst['config.json']))
+                        else:
+                            server=next(iter(tomllib.loads(src['backpack.toml']).values()))
+                            self.assertEqual(server['ports'],[bind+':'+x for x in
+                                ('8083=8083','8081=8081','9010=9100','9011=9101')])
+                            if mode in ('vision','native','xhttp'):
+                                self.assertTrue(server['bind_addr'].startswith('127.0.0.1:'))

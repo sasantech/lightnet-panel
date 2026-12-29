@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,15 +15,22 @@ import (
 )
 
 // Reverse changes who initiates the authenticated transport. Only the source
-// accepts local clients, and only the destination can dial its fixed target.
+// accepts forwarded connections, and only the destination can dial its fixed target.
 func (l *link) acceptLocal() error {
 	ports := l.Ports
 	if len(ports) == 0 {
 		ports = []int{l.Port}
 	}
+	// Old credentials and temporary tests must remain loopback-only.
+	host := l.ForwardIP
+	if host == "" {
+		host = "127.0.0.1"
+	} else if ip := net.ParseIP(host); ip == nil || ip.To4() == nil || ip.IsUnspecified() || ip.IsMulticast() {
+		return errors.New("invalid forward address")
+	}
 	var listeners []net.Listener
 	for _, port := range ports {
-		ln, err := net.Listen("tcp4", local(port))
+		ln, err := net.Listen("tcp4", net.JoinHostPort(host, strconv.Itoa(port)))
 		if err != nil {
 			for _, prev := range listeners {
 				prev.Close()

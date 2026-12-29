@@ -13,7 +13,7 @@ import time
 import threading
 
 ENGINES = {
-    'lightnet-link':'dcd13e222c67a2d7bb5fdb66d8b6d9c5dc6ff147256d830d97a406e77e97ad76',
+    'lightnet-link':'afcf4c03113f0213d6c33bc60a38320159297271f644b5fb0a3960d8fc602225',
     'backpack':'68d4fc3d64c43a7cf6fe4a0d071ebfc278cddbe960d03684a0f5aff6f5d2e239',
 }
 BIN = '/opt/lightnet/bin'

@@ -26,6 +26,7 @@ import (
 
 type Config struct {
 	Ports               []int
+	ForwardIP           string
 	Inner, Other, IPX   string
 	MTU                 int
 	Source, Reverse     bool

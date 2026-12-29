@@ -51,29 +51,8 @@ engine = 'lightnet-link' if Path('/opt/lightnet/bin/lightnet-link').exists() els
 directions=next(f['directions'] for f in probe.TUNNEL_CATALOG.values() if f['engine']==engine)
 for i,(mode,direction) in enumerate((m,d) for m in probe.MODES[engine] for d in directions):
     if mode=='vision' and not globals().get('tls_ready'):
-        # The test container has no uplink. Both the TLS site and the
-        # transport run on its loopback, with the name set by --add-host.
-        import ssl, threading, tempfile, links
-        assert socket.gethostbyname('lightnet.invalid')=='127.0.0.1'
-        def serve(listener,ctx):
-            while True:
-                conn,_=listener.accept()
-                with conn:
-                    conn.settimeout(1)
-                    try:
-                        with ctx.wrap_socket(conn,server_side=True) as tls:
-                            tls.sendall(bytes.fromhex('000000040000000000'))  # HTTP/2 SETTINGS
-                            tls.recv(200)
-                    except OSError:
-                        pass
-        with tempfile.TemporaryDirectory() as folder:
-            for filename,content in links.certificates(['127.0.0.1']*2,0,True)[0].items():
-                (Path(folder)/filename).write_text(content)
-            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            ctx.load_cert_chain(Path(folder)/'host.crt',Path(folder)/'host.key')
-            ctx.set_alpn_protocols(['h2'])
-        listener=socket.create_server(('127.0.0.1',443))
-        threading.Thread(target=serve,args=(listener,ctx),daemon=True).start()
+        from tests.vision_fixture import serve_tls
+        serve_tls()
     port = 31000+i
     with probe.ExitStack() as stack:
         receiver = stack.enter_context(probe.start(Local(),probe.scripts(mode)[0],port+100,'a'*48,'temporary'))

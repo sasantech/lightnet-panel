@@ -72,7 +72,7 @@ def direct(profile, addresses, key):
     return files
 
 
-def https(mode,addresses,port,ports,tls,domain=None):
+def https(mode,addresses,port,ports,tls,domain=None,*,bind="127.0.0.1"):
     """Managed helpers only expose their authenticated listener, never a public proxy."""
     import uuid
     import base64
@@ -81,7 +81,7 @@ def https(mode,addresses,port,ports,tls,domain=None):
     local=f'127.0.0.1:{inner}'
     common=dict(transport='tcp',token=secrets.token_hex(32),peer_auth='required',
                 skip_optz=True,log_level='error')
-    configs=[table('server',bind_addr=local,ports=[f'127.0.0.1:{a}={b}' for a,b in ports],**common),
+    configs=[table('server',bind_addr=local,ports=[f'{bind}:{a}={b}' for a,b in ports],**common),
              table('client',remote_addr=local,**common)]
     options=[dict(listen=endpoint),dict(server=endpoint)]
     if mode=='native':

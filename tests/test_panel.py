@@ -133,6 +133,7 @@ class TestPanel(unittest.TestCase):
             return self.post(op,confirm=first.json['confirm'],**data)
         settings=dict(kind='Lightnet',source='left',destination='right',port=46123,forward=8000,target=8080,transport='ws-smux')
         key=confirmed('tunnel',**settings)['id']
+        self.assertTrue(self.post('state')['tunnels'][key]['publicForward'])
         release=patch('links.release',return_value={'control.py':b'test'})
         release.start()
         self.addCleanup(release.stop)
@@ -140,6 +141,8 @@ class TestPanel(unittest.TestCase):
         def remote(directory,servers,tokens,sid,action,tid,files):
             self.assertEqual(tid,key)
             if action=='start':
+                if 'backpack.toml' not in files and json.loads(files['config.json'])['Mode']!='tun':
+                    self.assertEqual(json.loads(files['config.json']).get('ForwardIP'),hosts['left']['address'] if sid=='left' else None)
                 native='backpack.toml' in files or json.loads(files['config.json']).get('IPX') in ('gre','ipip')
                 self.assertEqual('host.key' in files,not native)
                 running.add(sid)

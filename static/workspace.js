@@ -2467,8 +2467,10 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   const ports=f.elements.portForward
   ports.dir='ltr'
   ports.placeholder='8080,8081,9000=9010,9100-9110'
-  add(ports.parentElement,'small',t('Source = destination · Up to 256 local ports (1024–65535)','مبدأ = مقصد · حداکثر ۲۵۶ پورت محلی (۱۰۲۴ تا ۶۵۵۳۵)'))
+  add(ports.parentElement,'small',t('Source = destination · Up to 256 ports (1024–65535)','مبدأ = مقصد · حداکثر ۲۵۶ پورت (۱۰۲۴ تا ۶۵۵۳۵)'))
   add(ports.parentElement,'small',ports.placeholder).dir='ltr'
+  const bindHint=add(ports.parentElement,'small','')
+  bindHint.className='warn'
   const protocol=f.elements.kind,method=f.elements.transport
   const cards=directionCards(f,v.direction||catalog[family].directions[0],value=>{
    if(protocol.value==='Backpack'){
@@ -2513,6 +2515,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    }
    cards.hidden=native&&!backpack
    for(const radio of dir)radio.disabled=native&&!backpack
+   bindHint.textContent=t('After saving, Start exposes these ports on the public source IP. Restrict access as needed.','پس از ذخیره و شروع تونل، این پورت‌ها روی IP عمومی مبدأ در دسترس خواهند بود. در صورت نیاز دسترسی را محدود کنید.')+' · '+(s.servers[f.elements.source.value]?.address||'')
    route.textContent=native?'':directionText(dir.value,f.elements.source.value,f.elements.destination.value)
    for(const [k,visible] of entries({visionDomain:backpack&&(method.value==='vision'||ipxMode==='sni'),port:!native,transport:true,portForward:!tun,tunLocal:tun,tunRemote:tun,mtu:tun,ipxProfile:tun})){
     const el=f.elements[k]
@@ -2532,7 +2535,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
      (['tcp','tcpmux','ws','wsmux','udp'].includes(method.value)?t(' Payload may be unencrypted.',' ممکن است داده‌ها رمزنگاری نشوند.'):''):
     native?(ipxMode==='gre'?'GRE (47)':'IPIP (4)')+t(' · No encryption or authentication. Protected networks only. Requires kernel support, verified root SSH and an unused peer /32. MTU up to 1476. No firewall changes.',' · بدون رمزنگاری و احراز هویت، فقط شبکه محافظت‌شده. نیازمند پشتیبانی کرنل، دسترسی root در هر دو سمت و آدرس آزاد /32 است. حداکثر MTU برابر ۱۴۷۶ است. فایروال تغییر نمی‌کند.'):
     tun?(ipxMode==='udp'?'QUIC / UDP · mTLS · ':'TCP · mTLS · ')+t('Point-to-point IPv4 only. Creates a TUN device and a route to the private peer /32. Use unused private addresses. No IP forwarding or default route change.','فقط ارتباط IPv4 نقطه‌به‌نقطه. رابط TUN و مسیر /32 به طرف مقابل ایجاد می‌شود. از آدرس خصوصی آزاد استفاده کنید. مسیر پیش‌فرض و IP forwarding تغییر نمی‌کند.'):
-    (udp?'QUIC · ':'TCP · ')+t('Mutual TLS. Requires verified root SSH and access to the indicated port from the peer. The local forward stays on the source. No firewall changes.','TLS دوطرفه. دسترسی root، SSH تأییدشده و دسترسی از سمت مقابل به پورت مشخص‌شده لازم است. پورت محلی روی مبدأ می‌ماند. فایروال تغییر نمی‌کند.')
+    (udp?'QUIC · ':'TCP · ')+t('Mutual TLS. Requires verified root SSH and access to the indicated port from the peer. The destination service stays local. No firewall changes.','TLS دوطرفه. دسترسی root، SSH تأییدشده و دسترسی از سمت مقابل به پورت مشخص‌شده لازم است. سرویس مقصد محلی باقی می‌ماند. فایروال تغییر نمی‌کند.')
   }
   method.onchange()
  }
@@ -3237,6 +3240,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
     add(modal,'h2',mode(v))
     const details=[['ID',id],[source,endpoints[v.source]],[destination,endpoints[v.destination]],...(['gre','ip6gre','xgre','ipip','sit'].includes(v.ipxProfile)?[]:[[port,v.port]]),
      ...(v.transport==='tun'?[[source+' TUN',v.tunLocal||'—'],[destination+' TUN',v.tunRemote||'—'],['MTU',v.mtu||'—']]:[[forward,forwarding(v)]]),
+     ...(v.managed&&v.transport!=='tun'?[[t('Forward listener','آدرس دریافت ترافیک'),v.publicForward?s.servers[v.source].address:'127.0.0.1']]:[]),
      ...(v.ipxProfile?[['IPX',v.ipxProfile.toUpperCase()]]:[]),
      ...(v.kind==='Backpack'?[[t('Available engine','موتور در دسترس'),catalog.Backpack.version],[t('Last successful start','نسخه در آخرین شروع موفق'),v.lastEngineVersion||'—']]:[]),
      [t('Last check','آخرین بررسی'),date(v.checked)],[lastError,v.error||'—']]

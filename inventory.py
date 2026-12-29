@@ -192,7 +192,7 @@ def forward_config(data):
     side=0 if direction(data)=='reverse' else 1
     if any(pair[side]==data['port'] for pair in pairs):
         raise Failure('forwardConflict')
-    return dict(forward=pairs[0][0],target=pairs[0][1],
+    return dict(forward=pairs[0][0],target=pairs[0][1],publicForward=data.get("publicForward") is True,
                 portForward=data.get('portForward') or str(pairs[0][0])+
                 (f'={pairs[0][1]}' if pairs[0][0]!=pairs[0][1] else ''))
 

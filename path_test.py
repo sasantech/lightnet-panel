@@ -88,7 +88,9 @@ socket.setdefaulttimeout(8)
 addr = ('127.0.0.1', int(sys.argv[1]))
 challenge = sys.argv[2].encode()
 size = 2**20
-temporary = sys.argv[3:]==["temporary"]
+temporary = sys.argv[3:4]==["temporary"]
+if temporary and len(sys.argv)==5:
+    addr=(sys.argv[4],addr[1])
 tun = len(sys.argv)==6
 if tun:
     import subprocess
@@ -425,6 +427,9 @@ def measure(directory,state,tokens,data):
                     temporary(stack,src,dst,str(addr),port,name,mode,target,str(peer),test_port,selected_direction,domain)
                 dest_args=(peer_ip,local,dev) if tun else flags
                 src_args=(local,peer_ip,dev) if tun else flags
+                if active and cfg.get('publicForward'):
+                    # Probe the active source listener. The destination echo stays local.
+                    src_args=(*flags,str(ipaddress.IPv4Address(servers[a]['address'])))
                 receive,send=scripts(mode if trial is not None else None)
                 receiver=stack.enter_context(start(dst,receive,target,nonce,*dest_args))
                 ready=line(receiver)
