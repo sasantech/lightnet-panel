@@ -118,6 +118,90 @@ class Paths(unittest.TestCase):
         self.assertEqual(src['MTU'],1390)
         self.assertEqual(dst['Mode'],'tun')
 
+    def test_temporary_tun_catalog(self):
+        import io, inventory
+        from unittest.mock import Mock,MagicMock
+        state=dict(servers={k:dict(address=k,sshChecked=123) for k in 'ab'},tunnels={})
+        for family in inventory.TUNNEL_CATALOG.values():
+            for carrier in family['ipx']:
+                addresses=['2606:4700:4700::1111','2001:4860:4860::8888'] if carrier=='ip6gre' else ['8.8.8.8','1.1.1.1']
+                def visit(directory,sid,server,tokens,*args,monitor):
+                    sock=Mock()
+                    sock.getpeername.return_value=(addresses['ab'.index(sid)],22)
+                    return monitor(sid,sock)
+                pair=dict(source='a',destination='b',trial=family['engine']+':tun/'+carrier,
+                          direction='direct',testPort=47521,performance='balance',visionDomain='site.example')
+                workers=[Mock(),Mock()]
+                with self.subTest(trial=pair['trial']),patch.dict(probe.os.environ,LIGHTNET_TEMP_TESTS='1'),patch.object(
+                        probe.ssh,'open_session',side_effect=visit),patch.object(
+                        probe,'stage',side_effect=[(w,io.BytesIO(b'started\nready\nclean\n')) for w in workers]) as stage,patch.object(
+                        probe,'start',return_value=MagicMock()) as start,patch.object(
+                        probe,'line',side_effect=[b'31337',b'[3,12,2.1]']):
+                    self.assertEqual(probe.measure('',state,{},pair),dict(ms=3,mbps=12,ping=2.1))
+                    left,right=stage.call_args_list
+                    self.assertEqual((left.args[1],right.args[1]),('b','a'))
+                    meta=left.args[3]['probe']
+                    self.assertEqual(meta[1:3],right.args[3]['probe'][2:0:-1])
+                    self.assertEqual(meta[-1],carrier)
+                    self.assertEqual(left.args[3]['performance'],'balance')
+                    self.assertEqual(start.call_args_list[0].args[2],0)
+                    self.assertEqual(start.call_args_list[1].args[-3:],(meta[2],meta[1],meta[0]))
+                    for w in workers:
+                        w.shutdown_write.assert_called_once()
+                    self.assertFalse(state['tunnels'])
+
+    def test_temporary_tun_limits(self):
+        import bench_worker as worker
+        state=dict(servers={k:dict(address=k,sshChecked=123) for k in 'ab'},tunnels={})
+        pair=dict(source='a',destination='b',trial='backpack:tun/awg',direction='direct')
+        with patch.object(probe.ssh,'open_session') as visit,patch.dict(probe.os.environ,LIGHTNET_TEMP_TESTS='1'):
+            for bad in [dict(direction='reverse'),dict(trial='backpack:tun/unknown'),dict(id='live'),dict(trial='backpack:tun/sni')]:
+                with self.assertRaises(probe.Failure):
+                    probe.measure('',state,{},dict(pair,**bad))
+            visit.assert_not_called()
+        with patch.object(worker.os,'geteuid',return_value=0),patch.object(worker.shutil,'which',return_value='tool'),patch.object(
+                worker,'net_json',return_value=[dict(ifname='ln46123')]),patch.object(worker,'tun_command') as command:
+            with self.assertRaisesRegex(worker.BenchError,'tunConflict'):
+                worker.tun_preflight('ln46123','10.2.3.1','10.2.3.2','8.8.8.8','1.1.1.1','tcp')
+            command.assert_not_called()
+
+    def test_tun_trial_shutdown(self):
+        import io
+        from unittest.mock import Mock
+        for reply,expected in [(b'','cleanup'),(b'portBusy\n','portBusy'),(b'started\ntunCheck\n','tunCheck'),
+                               (b'started\nready\ncleanup\n','cleanup')]:
+            listener=Mock()
+            with self.assertRaisesRegex(probe.Failure,expected),probe.ExitStack() as stack:
+                first=stack.enter_context(probe.tun_engine(listener,io.BytesIO(b'started\nready\nclean\n')))
+                second=stack.enter_context(probe.tun_engine(Mock(),io.BytesIO(reply)))
+                first()
+                second()
+            listener.shutdown_write.assert_called_once()
+
+    def test_tun_supervisor(self):
+        import io,tempfile,bench_worker as worker
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        cfg={'probe':['ln46123','10.1.1.1','10.1.1.2','8.8.8.8','1.1.1.1','tcp'],
+             'config.json':'{}','performance':'turbo'}
+        item=dict(ifname='ln46123',ifindex=17,flags=['UP'])
+        for replacement in [False,True]:
+            with tempfile.TemporaryDirectory() as folder,patch.object(worker,'tun_preflight'),patch.object(
+                    worker,'prepare',return_value='/engine'),patch.object(worker,'tun_command',return_value=SimpleNamespace(returncode=0)) as command,patch.object(
+                    worker,'net_json',side_effect=[[item],[{'addr_info':[{'local':'10.1.1.1'}]}],
+                    [dict(item,ifindex=21 if replacement else 17)],[]]),patch.object(worker.signal,'alarm'),patch.object(worker.signal,'signal'),patch.object(
+                    worker.sys,'stdin',Mock(buffer=io.BytesIO(b'run\n'))),patch.object(worker.select,'select'),patch.object(worker.socket,'socket'):
+                if replacement:
+                    with self.assertRaisesRegex(worker.BenchError,'cleanup'):
+                        worker.tun_trial('lightnet-link',cfg,None,folder)
+                else:
+                    worker.tun_trial('lightnet-link',cfg,None,folder)
+                commands=[call.args[0] for call in command.call_args_list]
+                self.assertIn('--setenv=GOMEMLIMIT=128MiB',commands[0])
+                self.assertEqual(commands[1][:2],['systemctl','stop'])
+                self.assertEqual(commands[1][2],commands[0][3].split('=',1)[1])
+                self.assertEqual(['ip','link','del','dev','ln46123'] in commands,not replacement)
+
     def test_tun_probe(self):
         from unittest.mock import MagicMock
         key='a'*24

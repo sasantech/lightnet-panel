@@ -284,8 +284,10 @@ WORKER = Path(bp_assets.__file__).read_text()+Path(__file__).with_name('bench_wo
 
 def expect(stream,status):
     value=stream.readline(64).strip()
+    if not value and status==b'started':
+        raise Failure('cleanup')
     if value!=status:
-        known=(b'unsupported',b'missingEngine',b'wrongEngine',b'cleanup',b'portBusy',b'firewall')
+        known=(b'tunCheck',b'tunConflict',b'tunRequirements',b'linkIP',b'unsupported',b'missingEngine',b'wrongEngine',b'cleanup',b'portBusy',b'firewall')
         raise Failure(value.decode() if value in known else 'engineExit')
 
 
@@ -355,6 +357,71 @@ def temporary(stack,src,dst,ip,port,name,mode,target,peer=None,test_port=46123,d
         stack.enter_context(engine(channel,stream))
 
 
+@contextmanager
+def tun_engine(channel,stream):
+    checkpoint()
+    try:
+        channel.sendall(b'run\n')
+        expect(stream,b'started')
+    except Failure:
+        raise
+    except Exception:
+        raise Failure('cleanup') from None
+    finished=False
+    def ready():
+        nonlocal finished
+        checkpoint()
+        value=stream.readline(64).strip()
+        if value in (b'tunCheck',b'tunConflict',b'engineExit'):
+            # Error replies are sent only after the worker has unwound its guards.
+            finished=True
+            raise Failure(value.decode())
+        if value!=b'ready':
+            raise Failure('cleanup')
+    try:
+        yield ready
+    finally:
+        if not finished:
+            try:
+                channel.shutdown_write()
+                value=stream.readline(64).strip()
+                if value==b'ready':
+                    value=stream.readline(64).strip()
+                if value not in (b'clean',b'tunCheck',b'tunConflict'):
+                    raise Failure('cleanup')
+            except Exception:
+                raise Failure('cleanup') from None
+
+
+def temporary_tun(stack,src,dst,addresses,kind,carrier,port,performance,domain):
+    # Unique private endpoints; the remote worker rejects any overlapping route.
+    key=secrets.token_hex(12)
+    if carrier=='sit':
+        base=(0xfd<<120)|(secrets.randbits(112)<<8)
+    else:
+        base=(10<<24)|(secrets.randbits(22)<<2)
+    inner=[str(ipaddress.ip_address(base+i)) for i in (1,2)]
+    cfg=dict(kind=kind,transport='tun',ipxProfile=carrier,port=port,direction='direct',
+             mtu=1360,tunLocal=inner[0],tunRemote=inner[1],visionDomain=domain)
+    files=links.credentials(cfg,addresses,key)
+    native=kind=='Lightnet' and carrier in ('gre','ipip')
+    dev=backpack_config.device(key,carrier) if kind=='Backpack' else 'ln'+(key[:12] if native else str(port))
+    staged=[]
+    for i in (1,0):
+        guard=None
+        if carrier not in backpack_config.PORTLESS and carrier!='xdi' and (i or carrier in ('fou-gre','gue-ipip')):
+            guard=[addresses[i],addresses[1-i],port,'tcp' if carrier in ('tcp','sni') else 'udp']
+        files[i].update(probe=[dev,inner[i],inner[1-i],addresses[i],addresses[1-i],carrier],
+                        probePort=port,performance=performance)
+        staged.append(stage(stack,(src,dst)[i],TUNNEL_CATALOG[kind]['engine'],files[i],guard))
+    # Some listeners create the interface only after the peer connects.
+    # Start both engines before waiting for a usable device on either side.
+    waits=[stack.enter_context(tun_engine(channel,stream)) for channel,stream in staged]
+    for wait in waits:
+        wait()
+    return inner[0],inner[1],dev
+
+
 def selected_port(data):
     value=data.get('testPort')
     if value in (None,''):
@@ -371,23 +438,33 @@ def measure(directory,state,tokens,data):
     for sid in (a,b):
         if servers[sid].get('sample') or not servers[sid].get('sshChecked'):
             raise Failure('unverified')
+    carrier=None
     trial=data.get('trial')
     if trial is not None:
         if os.getenv('LIGHTNET_TEMP_TESTS')!='1':
             raise Failure('testsOff')
         check(not data.get('id') and isinstance(trial,str) and trial.count(':')==1)
         name,mode=trial.split(':')
-        check(mode in MODES.get(name,()))
-        family=next(k for k,v in TUNNEL_CATALOG.items() if v['engine']==name)
-        selected_direction=get_direction(dict(data,kind=family))
-        domain=inventory.vision_domain(data) if mode=='vision' else None
+        family=next((k for k,v in TUNNEL_CATALOG.items() if v['engine']==name),None)
+        check(family is not None)
+        if mode.startswith('tun/'):
+            carrier=mode[4:]
+            check(carrier in TUNNEL_CATALOG[family]['ipx'] and data.get('direction')=='direct')
+            mode='tun'
+        else:
+            check(mode in MODES.get(name,()))
+            selected_direction=get_direction(dict(data,kind=family))
+        domain=inventory.vision_domain(data) if mode=='vision' or carrier=='sni' else None
         performance=data.get('performance','auto')
         check(performance in ('auto','balance','turbo','aggressive'))
         test_port=selected_port(data)
         port=20000+secrets.randbelow(24000)
     profile = state['tunnels'][data['id']] if data.get('id') else None
     tun=profile is not None and profile['kind'] in ('Lightnet','Backpack') and profile.get('transport')=='tun'
-    if tun:
+    if carrier:
+        tun=True
+        port=0
+    elif tun:
         check(re.fullmatch('[a-f0-9]{24}',data['id']) and profile['status']=='running')
         cfg=validate_profile(profile,servers)
         check(managed(cfg) and cfg['transport']=='tun')
@@ -413,24 +490,29 @@ def measure(directory,state,tokens,data):
     def source(src,source_sock):
         def destination(dst,sock):
             if trial is not None:
-                addr=ipaddress.IPv4Address(source_sock.getpeername()[0])
-                peer=ipaddress.IPv4Address(sock.getpeername()[0])
-                check(addr.is_global and peer.is_global and addr!=peer)
+                addr,peer=[ipaddress.ip_address(x.getpeername()[0]) for x in (source_sock,sock)]
+                if addr==peer or any(not x.is_global or x.is_multicast or x.version!=(6 if carrier=='ip6gre' else 4) for x in (addr,peer)):
+                    raise Failure('linkIP')
             elif profile is None:
                 ip = str(ipaddress.ip_address(sock.getpeername()[0]))
                 with start(src,PING,ip) as ping:
                     value = line(ping)
                     return dict(ping=float(value) if value else None)
             nonce = secrets.token_hex(24)
-            target=port if trial is None else 44000+secrets.randbelow(2000)
+            target=port if trial is None or carrier else 44000+secrets.randbelow(2000)
             if active:
                 target=cfg['target']
             flags=('temporary',) if trial is not None or active else ()
             with ExitStack() as stack:
-                if trial is not None:
+                if carrier:
+                    inner_a,inner_b,device=temporary_tun(stack,src,dst,[str(addr),str(peer)],family,carrier,test_port,performance,domain)
+                    dest_args=(inner_b,inner_a,device)
+                    src_args=(inner_a,inner_b,device)
+                elif trial is not None:
                     temporary(stack,src,dst,str(addr),port,name,mode,target,str(peer),test_port,selected_direction,domain,performance)
-                dest_args=(peer_ip,local,dev) if tun else flags
-                src_args=(local,peer_ip,dev) if tun else flags
+                if not carrier:
+                    dest_args=(peer_ip,local,dev) if tun else flags
+                    src_args=(local,peer_ip,dev) if tun else flags
                 if active and profile.get('publicForward') is True:
                     # Probe the active source listener. The destination echo stays local.
                     src_args=(*flags,str(ipaddress.IPv4Address(servers[a]['address'])))

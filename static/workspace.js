@@ -2401,6 +2401,9 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
  const families=Object.fromEntries(entries(catalog).map(([k,v])=>[k,v.title]))
  const trials=new Map()
  for(const [kind,family] of entries(catalog)){
+  for(const [ipxProfile,label] of entries(family.ipx)){
+   trials.set(family.engine+':tun/'+ipxProfile,{kind,transport:'tun',ipxProfile,name:family.title+' · TUN · '+label})
+  }
   for(const [key,label] of entries(family.modes)){
    if(key!=='tun'&&!family.activeOnly?.includes(key))trials.set(family.engine+':'+key,{kind,transport:key,name:family.title+' · '+label})
   }
@@ -2740,7 +2743,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   }
   function syncSelection(){
    testPort.parentElement.hidden=!choices.querySelector('input[data-trial]')
-   domain.parentElement.hidden=!choices.querySelector('input[value="backpack:vision"]:checked')
+   domain.parentElement.hidden=!choices.querySelector('input[value="backpack:vision"]:checked,input[value="backpack:tun/sni"]:checked')
    for(const bar of choices.querySelectorAll('.test-selection')){
     const inputs=available(bar.parentElement),n=inputs.filter(el=>el.checked).length
     bar.hidden=!inputs.length
@@ -2857,12 +2860,13 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    error.hidden=true
    results.replaceChildren()
    choices.replaceChildren()
+   domain.parentElement.firstChild.textContent=directionChoice==='direct'?t('Your HTTPS domain for SNI','دامنهٔ HTTPS متعلق به شما برای SNI'):t('Your HTTPS domain for Vision','دامنه HTTPS متعلق به شما برای Vision')
    domain.parentElement.hidden=true
    run.disabled=from.value===to.value
    if(run.disabled){add(choices,'p',messages.endpoints);return}
    selectionBar(choices)
    const direct=directionChoice==='direct'
-   notice.textContent=direct?t('Test running TUN links only. Create and start a link first if needed.','فقط TUNهای فعال تست می‌شوند. در صورت نیاز ابتدا تونل را بسازید و شروع کنید.'):
+   notice.textContent=direct?(s.trialsEnabled?t('Temporary TUNs require root SSH, systemd and iproute2. Port-based modes use the destination port. Raw protocols require existing network access. No profile is saved.','تست موقت TUN به SSH روت، systemd و iproute2 نیاز دارد. حالت‌های پورت‌دار از پورت مقصد استفاده می‌کنند. پروتکل‌های خام به دسترسی شبکهٔ موجود نیاز دارند. پروفایل ذخیره نمی‌شود.'):t('Temporary tests disabled.','تست موقت غیرفعال است.')):
     s.trialsEnabled?t('Temporary engines use the source port (default 46123) for the peer IP only. Rules are removed after testing. Verified engines stay cached.','پورت موقت مبدأ (پیش‌فرض ۴۶۱۲۳) فقط برای IP مقابل باز می‌شود. قوانین پس از تست حذف می‌شوند و موتورهای تأییدشده باقی می‌مانند.'):t('Temporary starts are disabled.','اجرای موقت غیرفعال است.')
    if(!direct){
     const sections={}
@@ -2875,7 +2879,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
 
      const group=box(body,'trial-options')
      for(const [value,item] of trials){
-      if(item.kind!==kind)continue
+      if(item.kind!==kind||item.transport==='tun')continue
       const label=add(group,'label',item.name)
       const check=add(label,'input','')
       check.type='checkbox';check.dataset.trial='1';check.value=value;check.disabled=!supported||!s.trialsEnabled
@@ -2905,15 +2909,17 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
     const tun={}
     for(const kind of ['Lightnet','Backpack']){
      const body=tun[kind]=section('TUN · '+catalog[kind].title)
-     add(body,'p',t('Only running links can be tested.','فقط تونل‌های فعال قابل تست هستند.'))
-     const grid=box(body,'test-create')
-     for(const [ipx,label] of entries(catalog[kind].ipx)){
-      action(grid,label+' · '+t('Create','ساخت'),()=>createFromTest({kind,transport:'tun',ipxProfile:ipx,direction:kind==='Backpack'?'direct':directionChoice,managed:true,source:from.value,destination:to.value}))
+     const group=box(body,'trial-options')
+     for(const [value,item] of trials){
+      if(item.kind!==kind||item.transport!=='tun')continue
+      const input=add(add(group,'label',item.name),'input','')
+      Object.assign(input,{type:'checkbox',value,disabled:!s.trialsEnabled})
+      input.dataset.trial='1'
      }
     }
     for(const [id,v] of entries(s.tunnels)){
      if(!catalog[v.kind]||v.transport!=='tun'||v.status!=='running'||v.source!==from.value||v.destination!==to.value)continue
-     const label=add(tun[v.kind],'label',mode(v)+' · '+v.tunLocal+' → '+v.tunRemote)
+     const label=add(tun[v.kind],'label',t('Running','فعال')+' · '+mode(v)+' · '+v.tunLocal+' → '+v.tunRemote)
      const check=add(label,'input','')
      check.type='checkbox';check.value=id
     }
@@ -3564,6 +3570,8 @@ Object.assign(messages,{
  firewall:t('Cannot enforce peer-only access. Check iptables privileges.','محدودیت IP اعمال نشد. دسترسی iptables سرور شنونده را بررسی کنید.'),
  portBusy:t('Listener IP or port unavailable. Choose another port.','آدرس یا پورت سرور شنونده در دسترس نیست. پورت دیگری وارد کنید.'),
  nativeMTU:t('GRE and IPIP require MTU 576–1476.','برای GRE و IPIP مقدار MTU را از ۵۷۶ تا ۱۴۷۶ وارد کنید.'),
+ tunConflict:t('Temporary TUN conflicts with a route, interface or another test.','رابط، مسیر یا تست دیگری با TUN موقت تداخل دارد.'),
+ tunRequirements:t('Temporary TUN needs root, systemd, iproute2 and engine prerequisites.','برای TUN موقت دسترسی روت، systemd، iproute2 و پیش‌نیازهای موتور لازم است.'),
  tunCheck:t('Check the private peer route, interface and Python 3 on the destination.','مسیر خصوصی، رابط تونل و پایتون ۳ را روی مقصد بررسی کنید.'),
  tunAddress:t('Choose distinct private IPv4 addresses in one private range.','دو آدرس IPv4 خصوصی متفاوت از یک محدوده خصوصی وارد کنید.'),
  missingHelper:t('Missing HTTPS helper. Run the updater to repair engine files.','فایل کمکی HTTPS موجود نیست. برای بازیابی، پنل را به‌روز کنید.'),

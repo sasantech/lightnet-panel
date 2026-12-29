@@ -203,6 +203,133 @@ def performance_env(preset):
     return {'GOMEMLIMIT':f'{limits[preset]}MiB'}
 
 
+def net_json(*args):
+    return json.loads(subprocess.check_output(['ip','-j',*args],stderr=subprocess.DEVNULL,timeout=3))
+
+
+def tun_preflight(dev,local,remote,outer,peer,mode):
+    if os.geteuid()!=0 or not shutil.which('systemd-run') or not shutil.which('ip'):
+        raise BenchError('tunRequirements')
+    links=net_json('-d','link','show')
+    for item in links:
+        info=item.get('linkinfo',{}).get('info_data',{})
+        if item['ifname']==dev or (mode in ('gre','ipip','xgre','ip6gre','sit','fou-gre','gue-ipip') and info.get('remote')==peer):
+            raise BenchError('tunConflict')
+    if not any(a['local']==outer for link in net_json('addr','show') for a in link.get('addr_info',[])):
+        raise BenchError('linkIP')
+    for addr in [local,remote]:
+        ip=ipaddress.ip_address(addr)
+        if not ip.is_private or ip.is_loopback or ip.is_link_local:
+            raise BenchError('tunConflict')
+        routes=net_json('-6' if ip.version==6 else '-4','route','show','table','all','match',addr)
+        if any(route.get('dst')!='default' for route in routes):
+            raise BenchError('tunConflict')
+    if mode in ('tcp','udp','awg','masque','sni','xdi') and not os.path.exists('/dev/net/tun'):
+        raise BenchError('tunRequirements')
+
+
+def tun_command(args):
+    return subprocess.run(args,capture_output=True,timeout=7)
+
+
+def tun_trial(engine,config,guard,folder):
+    import re
+    meta=json.loads(config['config.json'])
+    dev,local,remote,outer,peer,mode=config['probe']
+    if not re.fullmatch(r'(?:ln[0-9a-f]{1,12}|bp(?:awg)?[0-9a-f]{9})',dev):
+        raise BenchError('tunConflict')
+    native=engine=='lightnet-link' and mode in ('gre','ipip')
+    path=None if native else prepare(engine)
+    names=['config.json','ca.crt','host.crt','host.key'] if engine=='lightnet-link' else ['backpack.toml','ca.crt','host.crt','host.key']
+    for name in names:
+        if name in config:
+            with open(os.path.join(folder,name),'x') as out:
+                out.write(config[name])
+    print('staged',flush=True)
+    if sys.stdin.buffer.readline(8)!=b'run\n':
+        return
+    signal.alarm(48)
+    unit='lightnet-probe-'+secrets.token_hex(12)+'.service'
+    with socket.socket(socket.AF_UNIX) as lock,ExitStack() as stack:
+        try:
+            lock.bind('\0lightnet-tun-probe')
+        except OSError:
+            raise BenchError('tunConflict')
+        tun_preflight(dev,local,remote,outer,peer,mode)
+        if guard:
+            stack.enter_context(peer_only(*guard))
+        if mode in ('fou-gre','gue-ipip'):
+            # Both peers own a kernel UDP encapsulation port.
+            port=int(config['probePort'])
+            existing=tun_command(['ip','fou','show'])
+            if existing.returncode or re.search(rb'port\s+'+str(port).encode()+rb'\b',existing.stdout):
+                raise BenchError('portBusy')
+        cmd=['systemd-run','--quiet','--collect','--unit='+unit,'--working-directory='+folder,
+             '--property=RuntimeMaxSec=40','--property=TimeoutStopSec=3','--property=KillMode=control-group',
+             '--property=NoNewPrivileges=yes','--property=ProtectSystem=strict','--property=ProtectHome=yes',
+             '--property=MemoryMax=256M','--property=StandardOutput=null','--property=StandardError=null',
+             '--property=CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW','--property=TemporaryFileSystem=/run/backpack:rw,mode=0700',
+             '--setenv=CREDENTIALS_DIRECTORY='+folder]
+        for k,v in performance_env(config.get('performance','auto')).items():
+            cmd.append('--setenv='+k+'='+v)
+        if not native:
+            cmd+=([path,'-c','backpack.toml'] if engine=='backpack' else [path])
+        created=False
+        index=None
+        def lookup():
+            return next((x for x in net_json('link','show') if x['ifname']==dev),None)
+        try:
+            if native:
+                result=tun_command(['ip','link','add','name',dev,'type',mode,'local',outer,'remote',peer,'ttl','64'])
+                if result.returncode:
+                    raise BenchError('tunConflict')
+                created=True
+                index=lookup()['ifindex']
+                for args in (['addr','add',local,'peer',remote+'/32','dev',dev],['link','set',dev,'mtu',str(meta['MTU']),'up']):
+                    if tun_command(['ip',*args]).returncode:
+                        raise BenchError('tunCheck')
+            else:
+                created=True
+                if tun_command(cmd).returncode:
+                    raise BenchError('engineExit')
+            print('started',flush=True)
+            for _ in range(40):
+                item=lookup()
+                if item and any(a.get('local')==local for link in net_json('addr','show','dev',dev) for a in link.get('addr_info',[])):
+                    if index is None:
+                        index=item['ifindex']
+                    if index!=item['ifindex']:
+                        raise BenchError('tunConflict')
+                    if 'UP' in item['flags']:
+                        break
+                time.sleep(.12)
+            else:
+                raise BenchError('tunCheck')
+            print('ready',flush=True)
+            select.select([sys.stdin],[],[],30)
+        finally:
+            signal.alarm(0)
+            # Keep a late SSH hangup from interrupting removal of the test resources.
+            signal.signal(signal.SIGHUP,signal.SIG_IGN)
+            signal.signal(signal.SIGTERM,signal.SIG_IGN)
+            if created:
+                try:
+                    if not native:
+                        result=tun_command(['systemctl','stop',unit])
+                        if result.returncode and tun_command(['systemctl','show','--property=LoadState','--value',unit]).stdout.strip()!=b'not-found':
+                            raise BenchError('cleanup')
+                    item=lookup()
+                    if item:
+                        if item['ifindex']!=index or tun_command(['ip','link','del','dev',dev]).returncode or lookup():
+                            raise BenchError('cleanup')
+                    if mode in ('fou-gre','gue-ipip'):
+                        remaining=tun_command(['ip','fou','show'])
+                        if remaining.returncode or re.search(rb'port\s+'+str(port).encode()+rb'\b',remaining.stdout):
+                            raise BenchError('cleanup')
+                except Exception:
+                    raise BenchError('cleanup') from None
+
+
 def main():
     signal.signal(signal.SIGHUP, interrupt)
     signal.signal(signal.SIGTERM, interrupt)
@@ -213,6 +340,9 @@ def main():
         raise BenchError('wrongEngine')
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix='lightnet-') as folder:
+        if 'probe' in config:
+            tun_trial(engine,config,guard,folder)
+            return
         path=prepare(engine)
         command=['/usr/bin/timeout','-k','1','25',path]
         names=['config.json','ca.crt','host.crt','host.key']
@@ -279,12 +409,12 @@ def main():
                     reader.join(1)
     if failures:
         raise BenchError(failures[0])
-    print('clean',flush=True)
 
 
 if __name__ == '__main__':
     try:
         main()
+        print('clean',flush=True)
     except BenchError as exc:
         print(str(exc),flush=True)
     except (OSError,ValueError):

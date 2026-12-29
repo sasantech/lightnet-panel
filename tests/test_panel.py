@@ -644,9 +644,38 @@ class TestPanel(unittest.TestCase):
             page.click('#test-window .wizard-next')
             self.assertEqual(groups.count(),2)
             self.assertTrue(all('TUN' in title for title in groups.locator('summary').all_text_contents()))
-            self.assertEqual(page.locator("input[data-trial]").count(),0)
-            self.assertFalse(page.is_visible('[name=testPort]'))
-            page.click('#test-window .wizard-back')
+            self.assertEqual(page.locator("input[data-trial]").count(),15)
+            self.assertTrue(page.is_visible('[name=testPort]'))
+            page.locator(".choices > .test-selection button").click()
+            self.assertEqual(page.locator("input[data-trial]:checked").count(),15)
+            self.assertTrue(page.get_by_text("Your HTTPS domain for SNI").is_visible())
+            page.locator(".choices > .test-selection button").click()
+            direct_requests=[]
+            def direct_probe(route):
+                payload=route.request.post_data_json
+                if 'trial' in payload:
+                    direct_requests.append(payload)
+                route.fulfill(json={'data':{'ms':14,'ping':11,'mbps':52 if payload.get('trial')=='backpack:tun/awg' else 41}})
+            page.route("**/api/pathTest",direct_probe)
+            for i,trial in enumerate(['lightnet-link:tun/tcp','backpack:tun/awg']):
+                groups.nth(i).locator("summary").click()
+                page.check(f'input[value="{trial}"]')
+            page.click('#test-window .wizard-next')
+            page.check('[name=performance][value=balance]')
+            click("Run selected tests")
+            page.wait_for_selector(".ranking tbody tr:nth-child(2)")
+            self.assertEqual(len(direct_requests),2)
+            self.assertTrue(all(x['direction']=='direct' and x['performance']=='balance' and 'id' not in x for x in direct_requests))
+            best=page.locator('.ranking tbody tr').first
+            self.assertIn('52 Mbps',best.inner_text())
+            self.assertIn('ICMP 11 ms',best.inner_text())
+            page.unroute("**/api/pathTest",direct_probe)
+            best.get_by_role('button',name='Create tunnel').click()
+            self.assertEqual(page.input_value('[name=ipxProfile]'),'awg')
+            self.assertEqual(page.input_value('[name=transport]'),'tun')
+            page.keyboard.press('Escape')
+            click('Test tunnels')
+            page.check('[name=direction][value=direct]')
             for width in (360,1280):
                 page.set_viewport_size(dict(width=width,height=820))
                 left,right=[el.bounding_box() for el in page.locator(".direction-cards label").all()]
