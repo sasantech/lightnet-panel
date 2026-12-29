@@ -196,14 +196,14 @@ label:has([name=portForward]) small{display:block;overflow-wrap:anywhere}
 
 .endpoint-picker{margin-block:10px;min-width:0;font-size:14px}
 .endpoint-picker details{margin-top:5px;border:1px solid var(--line);border-radius:8px;overflow:hidden}
-.endpoint-picker summary,#modal .endpoint-menu button{display:flex;align-items:center;gap:7px;cursor:pointer;padding:9px 10px;overflow-wrap:anywhere}
+.endpoint-picker summary,:is(#modal,#test-window) .endpoint-menu button{display:flex;align-items:center;gap:7px;cursor:pointer;padding:9px 10px;overflow-wrap:anywhere}
 .endpoint-picker summary::after{content:'▾';color:var(--muted)}
 .endpoint-picker details[open] summary::after{content:'▴'}
 .endpoint-picker small{margin-inline-start:auto;direction:ltr}
 .endpoint-menu{max-height:32dvh;overflow:auto}
 .endpoint-menu strong{display:block;background:var(--bg);padding:5px 10px;color:var(--muted);font-size:12px}
-#modal .endpoint-menu button{width:100%;margin:0;border:none;border-radius:0;text-align:start;color:var(--text);background:var(--surface)}
-#modal .endpoint-menu button:hover,.endpoint-picker summary:hover{background:var(--tint)}
+:is(#modal,#test-window) .endpoint-menu button{width:100%;margin:0;border:none;border-radius:0;text-align:start;color:var(--text);background:var(--surface)}
+:is(#modal,#test-window) .endpoint-menu button:hover,.endpoint-picker summary:hover{background:var(--tint)}
 .list h3{display:flex;align-items:center;gap:7px;font-size:15px;margin-block:15px 6px}
 .list .sheet{margin-top:0;box-shadow:0 2px 5px #14244108}
 .list td:nth-child(2) bdi{color:var(--muted)}
@@ -727,7 +727,7 @@ td .copy-address svg{width:16px;height:16px}
 .test-body{padding:10px 12px}
 .test-selection:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:8px}
 .test-create{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:5px}
-#modal .test-selection button,#modal .test-create button{margin:0;padding:5px 10px;font-size:12px}
+:is(#modal,#test-window) .test-selection button,:is(#modal,#test-window) .test-create button{margin:0;padding:5px 10px;font-size:12px}
 .engine-cards label{min-width:0;overflow-wrap:anywhere}
 .engine-cards .engine-current{color:var(--good,var(--accent));font-weight:600}
 .engine-cards .engine-update{color:var(--accent);font-weight:600}
@@ -798,7 +798,13 @@ dialog button[aria-busy=true]::before{content:"";display:inline-block;width:.85e
  dialog.large-window .window-actions button{min-height:40px}
  dialog.large-window :is(input,textarea,select){font-size:16px}
 }
-.window-actions.testing button:not(.danger){display:none}
+.window-actions.testing button[data-test-run]{display:none}
 .window-actions.testing small{flex:1}
 dialog.large-window .cloud-body:has(>.window-actions,>.confirm-actions){display:flex;flex-direction:column;flex:1;gap:8px;padding-bottom:0}
 dialog.large-window .cloud-body>.confirm-actions{margin-top:auto}
+
+.test-progress{max-width:100%;margin-block:4px;color:var(--accent)}
+.test-progress.running::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#ef9226;margin-inline-end:7px}
+#test-window .results{scroll-margin-block-start:6px}
+#test-window .testing small{flex:1 1 160px;overflow-wrap:anywhere}
+@media(max-width:540px){#test-window .testing small{flex-basis:100%}}

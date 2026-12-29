@@ -92,7 +92,7 @@ function apiNotice(op,payload,result){
  }else if(reloadActions.has(op))sessionStorage.setItem('panelFlash',op)
  else if(actionMessages[op])notify(actionMessages[op])
 }
-async function api(op, payload = {}, full = false, quiet = false, signal) {
+async function api(op, payload = {}, full = false, quiet = false, signal, errorTarget) {
   if (!quiet) alertBox.hidden = true
   try {
     const response = await fetch('/api/' + op, {method:'POST',signal,
@@ -105,7 +105,7 @@ async function api(op, payload = {}, full = false, quiet = false, signal) {
     return full ? result : result.data
   } catch (e) {
     if (quiet||signal?.aborted) return
-    const target = $('dialog[open] .error') || alertBox
+    const target = errorTarget || $('dialog[open] .error') || alertBox
     target.textContent = messages[e.message] || t('Request failed. Check connectivity and retry.','درخواست انجام نشد. اتصال را بررسی و دوباره تلاش کنید.')
     target.hidden = true
     notify(target.textContent,'failure')
@@ -247,10 +247,6 @@ function dialogFooter(parent,buttons){
 }
 async function dismissWindow(dialog){
  if(dialog.dataset.checking||dialog.querySelector('[aria-busy=true]:not([data-test-run])'))return
- if(dialog.stopTest){
-  dialog.stopTest()
-  return
- }
  const changed=dialog.querySelector('[data-edited]')
  if(changed){
   dialog.dataset.checking='1'

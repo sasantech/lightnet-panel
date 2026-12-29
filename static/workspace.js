@@ -2267,16 +2267,50 @@ function importSelection(parent,id,a,preview,sshEnabled,onImported,cancel,select
  dialogFooter(parent,[apply,action(parent,t('Cancel','انصراف'),cancel)])
 }
 
-function testSession(footer){
- const state={stopping:false}
+// A test owns its dialog and queue for the lifetime of this tab. The shared
+// editor can be replaced by live updates without losing a running measurement.
+let latestTest=null
+function drawTestStatus(){
+ const badge=sections.tunnels.querySelector('.test-progress')
+ if(!badge)return
+ badge.hidden=!latestTest
+ if(!latestTest)return
+ badge.textContent=latestTest.running?latestTest.label:t('Last test results','نتایج آخرین تست')
+ badge.classList.toggle('running',latestTest.running)
+}
+function testWindow(){
+ if(!modal.open)modal.replaceChildren()
+ const dialog=add(document.body,'dialog','')
+ dialog.id='test-window'
+ dialog.onclose=()=>{if(!dialog.open)dialog.remove()}
+ return dialog
+}
+function resumeTest(){
+ latestTest.unread=false
+ const {dialog}=latestTest
+ document.body.append(dialog)
+ openWindow(dialog)
+ dialog.querySelector('.results')?.scrollIntoView({block:'start'})
+}
+function testSession(footer,key=''){
+ const dialog=footer.closest('dialog')
+ const error=dialog.querySelector('.error')
+ const state=latestTest={dialog,key,running:true,stopping:false}
+ const hide=footer.querySelector('.hide-test')
+ hide.textContent=t('Run in background','ادامه در پس‌زمینه')
+ hide.title=t('Keep this browser tab open','این تب مرورگر را باز نگه دارید')
  const status=add(footer,'small',t('Testing…','در حال تست…'))
- state.progress=text=>{status.textContent=text}
+ state.progress=text=>{
+  status.textContent=state.label=text
+  drawTestStatus()
+ }
+ state.progress(status.textContent)
  footer.classList.add('testing')
  status.setAttribute('role','status')
  const stop=action(footer,t('Stop test','توقف تست'),async()=>{
   state.stopping=true
   stop.disabled=true
-  status.textContent=t('Stopping and cleaning up…','در حال توقف و پاک‌سازی…')
+  state.progress(t('Stopping and cleaning up…','در حال توقف و پاک‌سازی…'))
   const id=state.id
   // A fast click can reach the worker before the measurement registers.
   for(let n=0;id&&state.id===id&&n<5;n++){
@@ -2290,11 +2324,11 @@ function testSession(footer){
   }
  })
  stop.className='danger'
- modal.stopTest=()=>stop.click()
+
  state.measure=async data=>{
   state.id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')
   try{
-   const result=await api('pathTest',{...data,requestId:state.id})
+   const result=await api('pathTest',{...data,requestId:state.id},false,false,undefined,error)
    if(result?.stopped)state.stopping=true
    state.failed=!result
    return result
@@ -2302,10 +2336,14 @@ function testSession(footer){
  }
  state.finish=()=>{
   footer.classList.remove('testing')
-  delete modal.stopTest
+  state.running=false
+  state.unread=!dialog.open
+  hide.textContent=t('Close','بستن')
+  hide.removeAttribute('title')
+  drawTestStatus()
   stop.remove()
   status.remove()
-  modal.querySelectorAll('.ranking button').forEach(button=>button.disabled=false)
+  dialog.querySelectorAll('.ranking button').forEach(button=>button.disabled=false)
   if(state.stopping)notify(state.failed?t('Queue stopped. Check the last test error.','صف متوقف شد. خطای آخرین تست را بررسی کنید.'):t('Tests stopped','تست‌ها متوقف شدند'),state.failed?'failure':'info')
  }
  return state
@@ -2499,8 +2537,14 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   method.onchange()
  }
  function compare(){
+  if(latestTest?.running||latestTest?.unread)return resumeTest()
   if(count(endpoints)<2){notify(messages.endpoints,'failure');return}
-  modal.replaceChildren()
+  const modal=testWindow()
+  function createFromTest(options){
+   modal.close()
+   modal.remove()
+   profile('',options)
+  }
   add(modal,'h2',t('Test tunnels','تست تونل‌ها'))
   const [sources,destinations]=tunnelEnds()
   const from=select(add(modal,'label',source),sources)
@@ -2556,6 +2600,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    }
   }
   choices.onchange=syncSelection
+  results.setAttribute('aria-live','polite')
   const run=action(modal,t('Run selected tests','اجرای تست‌های انتخابی'),async()=>{
    const selected=[...choices.querySelectorAll('input:checked')]
    if(!testPort.reportValidity())return
@@ -2573,20 +2618,21 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    pickers.forEach(el=>{el.open=false;el.inert=true})
    controls.forEach(el=>el.disabled=true)
    const session=testSession(footer)
+   session.progress(progress.textContent)
    try{
     const direct=await session.measure(pair)
     if(session.stopping){progress.textContent=labels.stopped;return}
     progress.textContent=t('Direct ping (ICMP)','پینگ مستقیم (ICMP)')+' · '+(direct?.ping!=null?direct.ping+' ms':t('Unavailable','در دسترس نیست'))
-    if(!direct)return
+    if(!direct){progress.textContent=error.textContent;return}
     const ranked=[],failed=[]
     const current=add(results,'p',''),board=box(results,'ranking')
-    for(const input of selected){
-     if(!modal.open||!progress.isConnected)break
+    for(const [index,input] of selected.entries()){
+
      const family=trials.get(input.value)?.kind
      const direction=family?directionChoice:undefined
      const name=input.parentElement.textContent+(direction?' · '+directionNames[direction]:'')
      current.textContent=t('Testing','در حال تست')+' · '+name
-     session.progress(current.textContent)
+     session.progress(fmt(index+1)+' / '+fmt(selected.length)+' · '+name)
      error.hidden=true
      const result=await session.measure({...pair,direction,[input.dataset.trial?'trial':'id']:input.value})
      if(session.stopping){current.textContent=session.failed?error.textContent:labels.stopped;return}
@@ -2601,9 +2647,8 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
      table(board,['#',kind,t('Download','دانلود'),'RTT',''],[
       ...ranked.map((r,i)=>[i+1,r.name,r.mbps+' Mbps',r.ms+' ms'+(r.ping!=null?' · ICMP '+r.ping+' ms':''),cell=>{
        if(trials.has(r.trial))action(cell,t('Create tunnel','ساخت تونل'),()=>{
-        if(modal.stopTest)return
-        modal.close()
-        profile('',{...pair,...trials.get(r.trial),direction:r.direction,port:pair.testPort||46123})
+        if(session.running)return
+        createFromTest({...pair,...trials.get(r.trial),direction:r.direction,port:pair.testPort||46123})
        })
       }]),...failed])
      board.querySelectorAll('button').forEach(button=>button.disabled=true)
@@ -2618,6 +2663,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   run.dataset.testRun='1'
   run.className='primary'
   const footer=dialogFooter(modal,[run,action(modal,t('Close','بستن'),()=>dismissWindow(modal))])
+  footer.lastElementChild.className='hide-test'
   from.onchange=to.onchange=()=>{
    error.hidden=true
    results.replaceChildren()
@@ -2646,7 +2692,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    add(bp,'strong',t('Backpack · test active forwards','Backpack · تست فورواردهای فعال'))
    add(bp,'p',t('The first target port must be unused. No service is stopped.','اولین پورت مقصد باید آزاد باشد. هیچ سرویسی متوقف نمی‌شود.'))
    for(const transport of catalog.Backpack.activeOnly){
-    action(bp,'Backpack / '+catalog.Backpack.modes[transport]+' · '+t('Create','ساخت'),()=>profile('',{kind:'Backpack',transport,source:from.value,destination:to.value}))
+    action(bp,'Backpack / '+catalog.Backpack.modes[transport]+' · '+t('Create','ساخت'),()=>createFromTest({kind:'Backpack',transport,source:from.value,destination:to.value}))
    }
    for(const [id,v] of entries(s.tunnels)){
     if(v.kind!=='Backpack'||!catalog.Backpack.activeOnly.includes(v.transport)||v.status!=='running'||v.source!==from.value||v.destination!==to.value)continue
@@ -2659,7 +2705,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
     add(body,'p',t('Only running links can be tested.','فقط تونل‌های فعال قابل تست هستند.'))
     const grid=box(body,'test-create')
     for(const [ipx,label] of entries(catalog[kind].ipx)){
-     action(grid,label+' · '+t('Create','ساخت'),()=>profile('',{kind,transport:'tun',ipxProfile:ipx,direction:kind==='Backpack'?'direct':directionChoice,managed:true,source:from.value,destination:to.value}))
+     action(grid,label+' · '+t('Create','ساخت'),()=>createFromTest({kind,transport:'tun',ipxProfile:ipx,direction:kind==='Backpack'?'direct':directionChoice,managed:true,source:from.value,destination:to.value}))
     }
    }
    for(const [id,v] of entries(s.tunnels)){
@@ -2684,6 +2730,8 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
  }
  action(root,t('New profile','پروفایل جدید'),()=>profile()).className='primary'
  action(root,t('Test tunnels','تست تونل‌ها'),compare)
+ action(root,'',resumeTest).className='test-progress'
+ drawTestStatus()
  add(root,'aside',t('Saving leaves the tunnel stopped. Start installs or updates the required engine on both servers.','تونل پس از ذخیره متوقف می‌ماند. هنگام شروع، موتور لازم روی هر دو سرور نصب یا به‌روز می‌شود.'))
  const profiles=entries(s.tunnels).filter(([,v])=>v.kind!=='WireGuard')
  const stateLabel=v=>v.status==='stale'?t('Stale','قدیمی')+' · '+date(v.checked):!v.managed&&v.status==='stopped'?t('Legacy · edit to convert','قدیمی · ویرایش برای تبدیل'):v.managed&&v.status!=='stopped'?({
@@ -3247,15 +3295,17 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
      action(cell,t('Restart','راه‌اندازی مجدد'),()=>manage('restart'))
     }
     if(v.transport==='tun'&&v.status==='running')action(cell,t('Test TUN','تست TUN'),async()=>{
-     modal.replaceChildren()
+     if(latestTest?.running||latestTest?.key===id&&latestTest.unread)return resumeTest()
+     const modal=testWindow()
      add(modal,'h2',mode(v))
-     box(modal,'error').hidden=true
+     const error=box(modal,'error');error.hidden=true
      const out=add(modal,'p',t('Measuring 1 MiB download and RTT…','در حال اندازه‌گیری دانلود ۱ مگابایت و تأخیر رفت‌وبرگشت…'))
      const footer=dialogFooter(modal,[action(modal,t('Close','بستن'),()=>dismissWindow(modal))])
+     footer.lastElementChild.className='hide-test'
      openWindow(modal)
-     const session=testSession(footer)
+     const session=testSession(footer,id)
      const r=await session.measure({id,source:v.source,destination:v.destination}).finally(session.finish)
-     out.textContent=session.stopping?labels.stopped:r?r.mbps+' Mbps · RTT '+r.ms+' ms · ICMP '+(r.ping==null?t('Unavailable','در دسترس نیست'):r.ping+' ms'):''
+     out.textContent=session.failed?error.textContent:session.stopping?labels.stopped:r?r.mbps+' Mbps · RTT '+r.ms+' ms · ICMP '+(r.ping==null?t('Unavailable','در دسترس نیست'):r.ping+' ms'):''
     })
     action(menu,t('Check status','بررسی وضعیت'),()=>manage('status'))
    }
