@@ -2485,10 +2485,14 @@ class TestPanel(unittest.TestCase):
                 page.set_viewport_size(dict(width=width,height=820))
                 self.assertTrue(page.evaluate('document.documentElement.scrollWidth<=innerWidth'))
             page.set_viewport_size(dict(width=360,height=820))
-            for view in ('monitoring','automation','dashboard'):
-                navigate(page,f"nav a[href='#{view}']")
+            navigate(page,"nav a[href='#tunnels']")
+            for view in ('monitoring','automation','tunnels'):
+                page.click(f".tunnel-tabs a[href='#{view}']")
+                page.wait_for_selector("nav a.current[href='#tunnels']",state='attached')
+                page.wait_for_selector(f".tunnel-tabs a[href='#{view}'][aria-current=page]")
                 page.wait_for_selector(f'[data-view={view}]:visible')
                 self.assertTrue(page.evaluate('document.documentElement.scrollWidth<=innerWidth'))
+            navigate(page,"nav a[href='#dashboard']")
             germany=page.locator(".overview-row[href='#servers?country=DE']")
             self.assertEqual(germany.locator('bdi').inner_text(),'۲')
             germany.locator('img').click()

@@ -808,3 +808,8 @@ dialog.large-window .cloud-body>.confirm-actions{margin-top:auto}
 #test-window .results{scroll-margin-block-start:6px}
 #test-window .testing small{flex:1 1 160px;overflow-wrap:anywhere}
 @media(max-width:540px){#test-window .testing small{flex-basis:100%}}
+
+.tunnel-tabs:not([hidden]){display:flex;gap:4px;margin-bottom:16px;border-bottom:1px solid var(--line)}
+.tunnel-tabs a{padding:9px 14px;color:var(--muted);font-weight:600;text-decoration:none;border-bottom:2px solid transparent}
+.tunnel-tabs a:hover,.tunnel-tabs a[aria-current=page]{color:var(--accent);border-color:currentColor;background:var(--tint);border-radius:7px 7px 0 0}
+@media(max-width:520px){.tunnel-tabs a{flex:auto;text-align:center;padding:10px 2px;font-size:12px}}

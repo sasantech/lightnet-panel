@@ -46,7 +46,16 @@ const icons=[
  'M3 7h4m4 0h10 M3 17h10m4 0h4 M7 5h4v4H7z M13 15h4v4h-4z',
  'M20 6v5h-5 M20 11a8 8 0 1 0-2 7 M12 7v9 M8 12l4 4 4-4'
 ]
+const tunnelViews=['tunnels','monitoring','automation']
+const menuKey=key=>tunnelViews.includes(key)?'tunnels':key
+const tunnelTabs=box(main,'tunnel-tabs')
+tunnelTabs.setAttribute('role','navigation')
+tunnelTabs.setAttribute('aria-label',pages.tunnels)
+for(const key of tunnelViews)add(tunnelTabs,'a',pages[key]).href='#'+key
 for(const [key,title] of entries(pages)){
+ sections[key]=box(main,'page');sections[key].dataset.view=key
+ const iconPath=icons.shift()
+ if(menuKey(key)!==key)continue
  const a=anchors[key]=add(nav,'a','')
  a.href='#'+key
  a.onclick=e=>{e.preventDefault();location.hash=key;route()}
@@ -54,11 +63,10 @@ for(const [key,title] of entries(pages)){
  icon.setAttribute('viewBox','0 0 24 24')
  icon.setAttribute('aria-hidden','true')
  const path=document.createElementNS(icon.namespaceURI,'path')
- path.setAttribute('d',icons.shift())
+ path.setAttribute('d',iconPath)
  icon.append(path)
  a.append(icon)
  add(a,'span',title)
- sections[key]=box(main,'page');sections[key].dataset.view=key
 }
 const mobileNav=matchMedia('(max-width:940px)')
 const drawer=add(document.body,'dialog','')
@@ -96,7 +104,7 @@ function syncRail(){
 }
 mobileNav.addEventListener('change',syncRail)
 syncRail()
-const pinned=new Set((localStorage.pinnedPages||'').split(',').filter(k=>Object.hasOwn(pages,k)))
+const pinned=new Set((localStorage.pinnedPages||'').split(',').filter(k=>Object.hasOwn(pages,k)).map(menuKey))
 const pin=action($('header'),'',()=>{
  const key=nav.querySelector('.current').hash.slice(1)
  if(pinned.has(key))pinned.delete(key)
@@ -116,7 +124,7 @@ function organizeNav(){
  nav.querySelectorAll('.nav-group').forEach(el=>el.remove())
  const groups=[
   [t('Pinned','برگزیده‌ها'),[...pinned]],
-  [t('Infrastructure','زیرساخت'),['dashboard','servers','tunnels','topology','monitoring','automation']],
+  [t('Infrastructure','زیرساخت'),['dashboard','servers','tunnels','topology']],
   [t('Services','سرویس‌ها'),['accounts','dns']],
   [t('Workspace','محیط کار'),['notes','backup','audit','security','settings','update']]
  ]
@@ -312,14 +320,20 @@ const openUpdates=updatePage(sections.update)
 function route(){
  const page=location.hash.slice(1).split('?')[0]
  const key=Object.hasOwn(pages,page)?page:'dashboard'
- for(const k of keys(pages)){sections[k].hidden=k!==key;anchors[k].classList.toggle('current',key===k)}
- updatePin(key)
+ const active=menuKey(key)
+ tunnelTabs.hidden=active!=='tunnels'
+ for(const link of tunnelTabs.children)link.setAttribute('aria-current',link.hash==='#'+key?'page':'false')
+ for(const k of keys(pages))sections[k].hidden=k!==key
+ for(const [k,link] of entries(anchors)){
+  link.classList.toggle('current',active===k)
+  link.setAttribute('aria-current',active===k?'page':'false')
+ }
+ updatePin(active)
  if(key==='update'&&sections.update.dataset.open!=='yes')openUpdates()
  sections.update.dataset.open=key==='update'?'yes':'no'
- for(const k of keys(pages))anchors[k].setAttribute('aria-current',key===k?'page':'false')
  const notice=$('#service-notice')
  if(notice)notice.hidden=key!=='dns'
- $('h1').textContent=pages[key]
+ $('h1').textContent=pages[active]
  document.title=pages[key]+' · '+$('nav b').textContent
  window.scrollTo(0,0)
 }
