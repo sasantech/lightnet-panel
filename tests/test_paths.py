@@ -230,11 +230,11 @@ class Paths(unittest.TestCase):
                     continue
                 args=dict(kind=kind,transport=mode,port=46124,visionDomain='owned.example',
                           portForward='8083,8081,9010-9011=9100-9101')
-                for public,key in [(True,'b'*24),(True,None),(False,'b'*24)]:
+                for public,key in [(True,'b'*24),(True,None),(False,'b'*24),(None,'b'*24),(None,None)]:
                     with self.subTest(kind=kind,mode=mode,public=public,key=key):
-                        cfg=dict(args,publicForward=public)
+                        cfg=args if public is None else dict(args,publicForward=public)
                         src,dst=links.credentials(cfg,hosts,key)
-                        bind=hosts[0] if public and key else '127.0.0.1'
+                        bind=hosts[0] if key else '127.0.0.1'
                         if kind=='Lightnet':
                             self.assertEqual(json.loads(src['config.json']).get('ForwardIP','127.0.0.1'),bind)
                             self.assertNotIn('ForwardIP',json.loads(dst['config.json']))
@@ -244,3 +244,22 @@ class Paths(unittest.TestCase):
                                 ('8083=8083','8081=8081','9010=9100','9011=9101')])
                             if mode in ('vision','native','xhttp'):
                                 self.assertTrue(server['bind_addr'].startswith('127.0.0.1:'))
+
+    def test_existing_stealth_restart_without_save(self):
+        import links,tomllib
+        servers={k:dict(address=ip,sshChecked=1) for k,ip in [('src','8.8.8.8'),('dst','1.1.1.1')]}
+        legacy=dict(kind='Backpack',transport='stealth',direction='reverse',
+                    source='src',destination='dst',port=46124,forward=8083,target=8083,
+                    portForward='8083, 8081',status='running')
+        started={}
+        def remote(directory,hosts,tokens,sid,action,key,files):
+            if action=='start':
+                started[sid]=tomllib.loads(files['backpack.toml'])
+                return 'running'
+            return 'stopped'
+        with patch.object(links,'release',return_value={}),patch.object(links,'remote',side_effect=remote):
+            result=links.operate('',servers,{},legacy,'a'*24,'restart',lambda _:True,lambda:None)
+        self.assertEqual(result['status'],'running')
+        self.assertTrue(legacy['publicForward'])
+        self.assertEqual(started['src']['server']['ports'],['8.8.8.8:8083=8083','8.8.8.8:8081=8081'])
+        self.assertEqual(started['dst']['client']['remote_addr'],'8.8.8.8:46124')

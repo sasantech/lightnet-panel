@@ -42,7 +42,7 @@ with ExitStack() as servers:
                     from tests.vision_fixture import serve_tls
                     serve_tls()
                 with ExitStack() as stack:
-                    profile=dict(publicForward=True,visionDomain="lightnet.invalid",kind=kind,transport=mode,port=35222,direction=direction,
+                    profile=dict(visionDomain="lightnet.invalid",kind=kind,transport=mode,port=35222,direction=direction,
                                  portForward='35300=35400,35301-35303=35401-35403')
                     # Different loopback addresses model two hosts without exposing any port.
                     hosts=['127.0.0.2','127.0.0.1'] if direction=='reverse' else ['127.0.0.1','127.0.0.2']

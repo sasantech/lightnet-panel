@@ -2515,7 +2515,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    }
    cards.hidden=native&&!backpack
    for(const radio of dir)radio.disabled=native&&!backpack
-   bindHint.textContent=t('After saving, Start exposes these ports on the public source IP. Restrict access as needed.','پس از ذخیره و شروع تونل، این پورت‌ها روی IP عمومی مبدأ در دسترس خواهند بود. در صورت نیاز دسترسی را محدود کنید.')+' · '+(s.servers[f.elements.source.value]?.address||'')
+   bindHint.textContent=t('Start and Restart expose these ports on the public source IP. Restrict access as needed.','پس از شروع یا راه‌اندازی مجدد تونل، این پورت‌ها روی IP عمومی مبدأ در دسترس خواهند بود. در صورت نیاز دسترسی را محدود کنید.')+' · '+(s.servers[f.elements.source.value]?.address||'')
    route.textContent=native?'':directionText(dir.value,f.elements.source.value,f.elements.destination.value)
    for(const [k,visible] of entries({visionDomain:backpack&&(method.value==='vision'||ipxMode==='sni'),port:!native,transport:true,portForward:!tun,tunLocal:tun,tunRemote:tun,mtu:tun,ipxProfile:tun})){
     const el=f.elements[k]
@@ -3240,7 +3240,10 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
     add(modal,'h2',mode(v))
     const details=[['ID',id],[source,endpoints[v.source]],[destination,endpoints[v.destination]],...(['gre','ip6gre','xgre','ipip','sit'].includes(v.ipxProfile)?[]:[[port,v.port]]),
      ...(v.transport==='tun'?[[source+' TUN',v.tunLocal||'—'],[destination+' TUN',v.tunRemote||'—'],['MTU',v.mtu||'—']]:[[forward,forwarding(v)]]),
-     ...(v.managed&&v.transport!=='tun'?[[t('Forward listener','آدرس دریافت ترافیک'),v.publicForward?s.servers[v.source].address:'127.0.0.1']]:[]),
+     ...(v.managed&&v.transport!=='tun'?[
+      [t('Forward IP on Start / Restart','آدرس فوروارد در شروع یا راه‌اندازی مجدد'),s.servers[v.source].address],
+      ...(!v.publicForward&&v.status==='running'?[[t('Existing binding','آدرس فعلی'),t('May still use localhost until restarted','تا راه‌اندازی مجدد ممکن است هنوز محلی باشد')]]:[])
+     ]:[]),
      ...(v.ipxProfile?[['IPX',v.ipxProfile.toUpperCase()]]:[]),
      ...(v.kind==='Backpack'?[[t('Available engine','موتور در دسترس'),catalog.Backpack.version],[t('Last successful start','نسخه در آخرین شروع موفق'),v.lastEngineVersion||'—']]:[]),
      [t('Last check','آخرین بررسی'),date(v.checked)],[lastError,v.error||'—']]

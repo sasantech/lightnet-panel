@@ -25,7 +25,7 @@ import server_access as ssh
 def credentials(profile,addresses,key=None):
     pairs=inventory.forward_pairs(profile) if profile['transport']!='tun' else []
     # Temporary measurements have no service key. Their probes stay private.
-    public=bool(key and pairs and profile.get('publicForward') is True)
+    public=bool(key and pairs)
     bind=addresses[0] if public else '127.0.0.1'
     reverse=inventory.direction(profile)=='reverse'
     if profile.get('kind')=='Backpack':
@@ -314,6 +314,10 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve):
                 status='stopped'
                 raise
             status='running'
+            # Record the binding for Inspect and active probes only after both
+            # services start. Never use an old record's flag to choose ingress.
+            if 'portForward' in profile:
+                tunnel['publicForward']=True
             if profile['kind']=='Backpack':
                 tunnel['lastEngineVersion']=family['version']
         elif action=='status':

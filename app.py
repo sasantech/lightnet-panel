@@ -655,9 +655,6 @@ def dispatch(op, d, state, tokens, db):
         return {}
     elif op == "tunnel":
         cfg = inventory.profile(d,servers)
-        # Only an explicit profile save opts an existing tunnel into public ingress.
-        if 'portForward' in cfg:
-            cfg['publicForward']=True
         old = tunnels.get(key,{})
         check(not d.get("id") or old)
         if old.get("status","stopped") != "stopped":

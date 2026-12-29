@@ -427,7 +427,7 @@ def measure(directory,state,tokens,data):
                     temporary(stack,src,dst,str(addr),port,name,mode,target,str(peer),test_port,selected_direction,domain)
                 dest_args=(peer_ip,local,dev) if tun else flags
                 src_args=(local,peer_ip,dev) if tun else flags
-                if active and cfg.get('publicForward'):
+                if active and profile.get('publicForward') is True:
                     # Probe the active source listener. The destination echo stays local.
                     src_args=(*flags,str(ipaddress.IPv4Address(servers[a]['address'])))
                 receive,send=scripts(mode if trial is not None else None)

@@ -28,11 +28,11 @@ with the 24-character ID in the panel. Use the template for the selected mode.
 
 ## Connection direction
 
-Newly saved profiles bind forwarded ports to the source inventory IPv4 address.
+Start and Restart bind forwarded ports to the source inventory IPv4 address.
 The address must be assigned to that host. There is no wildcard fallback.
-Temporary tests and older profiles retain loopback binding. To migrate a
-profile, stop it, review and save it in Edit, then start it. Check access
-controls before exposing services. Destination targets still use loopback.
+Temporary test forwards and destination targets stay on loopback.
+Existing services keep their installed configuration until a manual Start
+or Restart from the panel. Review access controls before exposing ports.
 Direct makes the source initiate the transport to the destination.
 Reverse makes the destination initiate the transport to the source.
 Use the current helper and engine on both hosts for Reverse. Old Lightnet

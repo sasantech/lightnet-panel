@@ -133,7 +133,7 @@ class TestPanel(unittest.TestCase):
             return self.post(op,confirm=first.json['confirm'],**data)
         settings=dict(kind='Lightnet',source='left',destination='right',port=46123,forward=8000,target=8080,transport='ws-smux')
         key=confirmed('tunnel',**settings)['id']
-        self.assertTrue(self.post('state')['tunnels'][key]['publicForward'])
+        self.assertNotIn('publicForward',self.post('state')['tunnels'][key])
         release=patch('links.release',return_value={'control.py':b'test'})
         release.start()
         self.addCleanup(release.stop)
@@ -157,6 +157,7 @@ class TestPanel(unittest.TestCase):
                 self.assertEqual(confirmed('link',id=key,action=op)['status'],'running')
                 self.assertEqual(running,set(hosts))
                 self.assertTrue(self.post('state')['tunnels'][key]['armed'])
+                self.assertTrue(self.post('state')['tunnels'][key]['publicForward'])
                 self.assertEqual(self.post('link',id=key,action='status')['status'],'running')
                 self.post('tunnel',expected=400,id=key,**settings)
                 self.post('removeTunnel',expected=400,id=key)
