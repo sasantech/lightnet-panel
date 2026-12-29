@@ -8,6 +8,14 @@ import path_test as probe
 
 
 class Paths(unittest.TestCase):
+    def test_trial_memory_target(self):
+        import bench_worker as worker
+        self.assertEqual(worker.performance_env('auto'),{})
+        for preset,limit in [('balance',64),('turbo',128),('aggressive',192)]:
+            self.assertEqual(worker.performance_env(preset),{'GOMEMLIMIT':f'{limit}MiB'})
+        with self.assertRaises(worker.BenchError):
+            worker.performance_env('unknown')
+
     def test_loopback(self):
         with socket.socket() as sock:
             sock.bind(('127.0.0.1',0))
@@ -159,8 +167,10 @@ class Paths(unittest.TestCase):
             for direct in (True,False):
                 with probe.ExitStack() as stack:
                     probe.temporary(stack,'src','dst','192.0.2.1',20000,'lightnet-link','quic',45000,
-                                    '192.0.2.2',direction='direct' if direct else 'reverse')
+                                    '192.0.2.2',direction='direct' if direct else 'reverse',performance='balance')
                 first,second=stage.call_args_list[-2:]
+                for side in (first,second):
+                    self.assertEqual(side.args[3]['performance'],'balance')
                 self.assertEqual(first.args[1],'dst' if direct else 'src')
                 self.assertEqual(first.args[-1],['192.0.2.2','192.0.2.1',46123,'udp'] if direct else
                                  ['192.0.2.1','192.0.2.2',46123,'udp'])

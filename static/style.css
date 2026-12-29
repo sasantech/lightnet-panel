@@ -847,3 +847,17 @@ dialog:has(.tunnel-wizard){width:min(720px,96vw)}
 .transport-options button{margin:0;text-align:start;padding:9px 10px;overflow-wrap:anywhere}
 .transport-options button[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 3px 0 var(--accent);background:var(--tint);color:var(--accent)}
 .tunnel-wizard button.random-port{float:inline-end;margin:0 0 5px;padding:2px 8px;font-size:12px}
+
+/* Neutral tunnel selections in both themes. */
+.tunnel-wizard{--pick:color-mix(in srgb,var(--text) 7%,var(--surface));--edge:color-mix(in srgb,var(--text) 72%,var(--surface))}
+.tunnel-wizard :is(.direction-cards,.performance-cards,.test-body) label:has(input:checked),
+.tunnel-wizard .transport-options button[aria-pressed=true]{
+ color:var(--text);background:var(--pick);border-color:var(--edge);box-shadow:inset 0 0 0 1px var(--edge)
+}
+.tunnel-wizard :is(.direction-cards,.performance-cards,.test-body) input{accent-color:var(--edge)}
+.tunnel-wizard .wizard-progress span[aria-current=step],.tunnel-wizard .test-section summary::marker{color:var(--text)}
+.tunnel-wizard .wizard-progress span[aria-current=step]::before{background:var(--text)}
+#test-window.tunnel-wizard{width:min(720px,96vw)}
+#test-window .test-body label{border:1px solid var(--line);border-radius:8px;padding:8px;cursor:pointer}
+#test-window .test-body label:has(:focus-visible){outline:2px solid var(--text);outline-offset:2px}
+#test-window .wizard-step>.results{margin-top:12px}

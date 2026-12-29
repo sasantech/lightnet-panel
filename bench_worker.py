@@ -194,6 +194,15 @@ def diagnostic(data):
         return 'unsupported'
 
 
+def performance_env(preset):
+    if preset=='auto':
+        return {}
+    limits={'balance':64,'turbo':128,'aggressive':192}
+    if preset not in limits:
+        raise BenchError('wrongEngine')
+    return {'GOMEMLIMIT':f'{limits[preset]}MiB'}
+
+
 def main():
     signal.signal(signal.SIGHUP, interrupt)
     signal.signal(signal.SIGTERM, interrupt)
@@ -238,7 +247,7 @@ def main():
                 stack.enter_context(peer_only(*guard))
             with subprocess.Popen(command,cwd=folder,stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-                                  start_new_session=True,env={'PATH':'/usr/bin:/bin','HOME':scratch,'TMPDIR':scratch,'CREDENTIALS_DIRECTORY':folder}) as child:
+                                  start_new_session=True,env={**performance_env(config.get('performance','auto')),'PATH':'/usr/bin:/bin','HOME':scratch,'TMPDIR':scratch,'CREDENTIALS_DIRECTORY':folder}) as child:
                 failures=[]
                 def drain():
                     # Only allowlisted codes cross SSH. Never persist engine output.

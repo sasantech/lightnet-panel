@@ -330,7 +330,7 @@ def engine(channel,stream):
             raise Failure('cleanup') from None
 
 
-def temporary(stack,src,dst,ip,port,name,mode,target,peer=None,test_port=46123,direction=None,domain=None):
+def temporary(stack,src,dst,ip,port,name,mode,target,peer=None,test_port=46123,direction=None,domain=None,performance="auto"):
     check(mode in MODES.get(name,()))
     kind=next(k for k,v in TUNNEL_CATALOG.items() if v['engine']==name)
     profile=dict(kind=kind,transport=mode,port=test_port,forward=port,target=target)
@@ -348,6 +348,8 @@ def temporary(stack,src,dst,ip,port,name,mode,target,peer=None,test_port=46123,d
         guard=None
         if peer and i==listener:
             guard=[addresses[i],addresses[1-i],test_port,'udp' if mode in UDP_MODES else 'tcp']
+        if performance!='auto':
+            files[i]['performance']=performance
         staged.append(stage(stack,(src,dst)[i],name,files[i],guard))
     for channel,stream in staged:
         stack.enter_context(engine(channel,stream))
@@ -379,6 +381,8 @@ def measure(directory,state,tokens,data):
         family=next(k for k,v in TUNNEL_CATALOG.items() if v['engine']==name)
         selected_direction=get_direction(dict(data,kind=family))
         domain=inventory.vision_domain(data) if mode=='vision' else None
+        performance=data.get('performance','auto')
+        check(performance in ('auto','balance','turbo','aggressive'))
         test_port=selected_port(data)
         port=20000+secrets.randbelow(24000)
     profile = state['tunnels'][data['id']] if data.get('id') else None
@@ -424,7 +428,7 @@ def measure(directory,state,tokens,data):
             flags=('temporary',) if trial is not None or active else ()
             with ExitStack() as stack:
                 if trial is not None:
-                    temporary(stack,src,dst,str(addr),port,name,mode,target,str(peer),test_port,selected_direction,domain)
+                    temporary(stack,src,dst,str(addr),port,name,mode,target,str(peer),test_port,selected_direction,domain,performance)
                 dest_args=(peer_ip,local,dev) if tun else flags
                 src_args=(local,peer_ip,dev) if tun else flags
                 if active and profile.get('publicForward') is True:
