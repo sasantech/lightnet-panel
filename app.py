@@ -320,10 +320,9 @@ def dispatch(op, d, state, tokens, db):
     if op=="autoRecovery":
         check(app.config["SSH_ENABLED"] and key in tunnels)
         return recovery.configure(tunnels[key],d)
-    if op == "link":
-        check(app.config["SSH_ENABLED"])
-        tunnel=tunnels[key]
-        action=d["action"]
+    def run_link(tunnel,action,authorize,previous=None):
+        if not app.config["SSH_ENABLED"]:
+            raise Failure("sshOffline")
         if tunnel.get("status")=="changing" and now-tunnel.get("checked",0)<180:
             raise Failure("busy")
         def reserve():
@@ -334,7 +333,7 @@ def dispatch(op, d, state, tokens, db):
             tunnel.update(status="changing",checked=now)
             db.execute("update config set v=? where k='state'",(json.dumps(state),))
             db.commit()
-        result=links.operate(app.config["DATA"],servers,tokens,tunnel,key,action,confirm,reserve)
+        result=links.operate(app.config["DATA"],servers,tokens,tunnel,key,action,authorize,reserve,previous=previous)
         if "status" in result:
             db.execute("begin immediate")
             fresh=dict(db.execute("select k,v from config where k in ('state','tokens')"))
@@ -343,10 +342,14 @@ def dispatch(op, d, state, tokens, db):
             tokens.update(json.loads(fresh["tokens"]))
             current=state["tunnels"][key]
             check(current.get("status")=="changing" and current.get("checked")==now)
+            current.clear()
             current.update(tunnel)
             if action in ('start','restart') and result['status']=='running' and not result.get('error'):
                 current.update(armed=bool(current.get('recovery',{}).get('enabled')),manualStop=False,recoveryId=secrets.token_hex(12))
         return result
+
+    if op == "link":
+        return run_link(tunnels[key],d["action"],confirm)
 
     if op in ("ssh","terminal","removeServer","reboot"):
         server = servers[key]
@@ -657,8 +660,14 @@ def dispatch(op, d, state, tokens, db):
         cfg = inventory.profile(d,servers)
         old = tunnels.get(key,{})
         check(not d.get("id") or old)
-        if old.get("status","stopped") != "stopped":
+        apply=d.get("apply") is True
+        running=old.get("status","stopped")!="stopped"
+        if running and (not apply or old.get("status")=="changing" or not inventory.managed(old)):
             raise Failure("busy")
+        if apply:
+            check(inventory.managed(cfg))
+            if not app.config["SSH_ENABLED"]:
+                raise Failure("sshOffline")
         preview = dict(cfg, source=servers[cfg["source"]]["address"],
                        destination=servers[cfg["destination"]]["address"])
         if inventory.managed(cfg):
@@ -667,14 +676,22 @@ def dispatch(op, d, state, tokens, db):
                 preview.pop('forward')
                 preview.pop('target')
             preview.update(kind=family['title'],transport=family['modes'][cfg['transport']])
-        if d.get("save") is not True and not confirm([key if old else None,old,cfg,preview]):
+        if apply:
+            preview['action']='restart' if running else 'start'
+            if not confirm(["apply",key if old else None,old,cfg,preview]):
+                return preview
+        elif d.get("save") is not True and not confirm([key if old else None,old,cfg,preview]):
             return preview
         if old and inventory.managed(old) and "installedHosts" not in old and (
                 "checked" in old or all(servers[old[k]].get("sshChecked") for k in ("source","destination"))):
             links.remember_hosts(old,servers)
         old.setdefault("installedHosts",{})
         retained = {k:v for k,v in old.items() if k not in ("lastEngineVersion","visionDomain","publicForward","portForward","direction","transport","ipxProfile","tunLocal","tunRemote","mtu","forward","target","checked","error","sourceNet","destinationNet")}
-        tunnels[key] = dict(retained, **cfg, id=key, status="stopped")
+        candidate=dict(retained, **cfg, id=key, status="stopped")
+        tunnels[key]=candidate
+        if apply:
+            result=run_link(candidate,preview['action'],lambda _:True,old if running else None)
+            return dict(result,id=key,action=preview['action'])
         return {"id":key}
     else:
         raise Failure("invalid")
@@ -889,7 +906,7 @@ def handle(op):
                 if op not in ("providerServers","reboot","cloud") and not (op in ("zones","records","dns") and state["accounts"].get(d.get("id"),{}).get("cdnLive")):
                     save("state",state)
                     save("tokens",tokens)
-                if op in ("link","removeTunnel"):
+                if op in ("link","removeTunnel","tunnel"):
                     error=result.get("error","")
         except Exception as exc:
             error = str(exc) if isinstance(exc,Failure) else "invalid"

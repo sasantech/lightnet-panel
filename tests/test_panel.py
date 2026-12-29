@@ -111,6 +111,50 @@ class TestPanel(unittest.TestCase):
         self.post("login",username="admin",password=temporary)
         self.post("security",username="admin",password=temporary,newPassword=self.password)
 
+    def test_tunnel_apply(self):
+        import json
+        from app import connect
+        hosts={k:dict(address=v,sshChecked=123) for k,v in zip('abc',['8.8.8.8','1.1.1.1','9.9.9.9'])}
+        with connect() as db:
+            state=json.loads(db.execute("select v from config where k='state'").fetchone()[0])
+            state['servers'].update(hosts)
+            db.execute("update config set v=? where k='state'",(json.dumps(state),))
+        calls=[]
+        running=set()
+        def remote(directory,servers,tokens,sid,action,tid,files):
+            calls.append((sid,action))
+            if action=='start': running.add(sid)
+            if action=='stop': running.discard(sid)
+            return 'running' if sid in running else 'stopped'
+        def prepare(data):
+            self.client.get('/')
+            with self.client.session_transaction() as sess:
+                headers={'X-CSRF':sess['csrf']}
+            return self.client.post('/api/tunnel',json=data,headers=headers).json['confirm']
+        params=dict(kind='Lightnet',source='a',destination='b',port=46123,transport='tcp',
+                    portForward='8081',save=True,apply=True)
+        with patch.dict(app.config,SSH_ENABLED=True),patch('links.remote',side_effect=remote):
+            result=self.post('tunnel',confirm=prepare(params),**params)
+            self.assertEqual(result['status'],'running')
+            self.assertEqual(running,{'a','b'})
+            key=result['id']
+            params.update(id=key,destination='c',portForward='8083')
+            calls.clear()
+            token=prepare(params)
+            self.post('tunnel',expected=400,confirm=token,**dict(params,portForward='8084'))
+            self.post('tunnel',expected=400,**dict(params,portForward='bad'))
+            self.assertFalse(calls)
+            with patch('links.release',side_effect=adapters.Failure('missingEngine')):
+                self.post('tunnel',expected=400,confirm=token,**params)
+            self.assertFalse(calls)
+            old=self.post('state')['tunnels'][key]
+            self.assertEqual((old['status'],old['destination'],old['portForward']),('running','b','8081'))
+            result=self.post('tunnel',confirm=prepare(params),**params)
+            self.assertEqual(result['status'],'running')
+            self.assertEqual(running,{'a','c'})
+            self.assertEqual([x for x in calls if x[1]=='stop'],[('a','stop'),('b','stop')])
+            self.assertEqual(self.post('state')['tunnels'][key]['portForward'],'8083')
+
     def test_managed_link(self):
         import json
         from app import connect
@@ -924,6 +968,8 @@ class TestPanel(unittest.TestCase):
                 direction=direction,error="") for i,(status,direction) in enumerate([
                     ("running","direct"),("partial","reverse"),("unknown","direct")])}
             graph_state["sshEnabled"]=True
+            for host in graph_state["servers"].values():
+                host.update(sshChecked=123,sample=False)
             changing_status=["running"]
             def live_graph(route):
                 rows={k:dict(status=v["status"],error="",checked=123) for k,v in graph_state["tunnels"].items()}
@@ -947,18 +993,18 @@ class TestPanel(unittest.TestCase):
                 self.assertLess(iran["x"]+iran["width"],foreign["x"])
                 self.assertLessEqual(iran["width"],127)
             go("tunnels")
-            def preview_stop(route):
-                self.assertEqual(route.request.post_data_json,{"id":"0","action":"stop"})
-                route.fulfill(json={"data":{"action":"stop"},"confirm":"test"})
-            page.route("**/api/link",preview_stop)
+            requests=[]
+            def reject_link(route):
+                requests.append(route.request.post_data_json)
+                route.abort()
+            page.route("**/api/link",reject_link)
             active_row=page.locator("[data-view=tunnels] tbody tr").first
             active_row.locator(".server-more").click()
             self.assertTrue(active_row.get_by_role("button",name="حذف",exact=True).is_disabled())
             active_row.get_by_role("button",name="ویرایش",exact=True).click()
-            page.get_by_role("button",name="توقف و ویرایش").wait_for()
-            self.assertFalse(page.is_visible("#modal"))
-            page.get_by_role("button",name="انصراف").click()
-            page.unroute("**/api/link",preview_stop)
+            page.wait_for_selector("#modal[open] [name=portForward]")
+            page.keyboard.press("Escape")
+            self.assertFalse(requests)
             for value,color in [("changing","connecting"),("partial","down"),("running","up")]:
                 changing_status[0]=value
                 page.wait_for_function("c=>document.querySelector('.tunnel-light').classList.contains(c)",arg=color)
@@ -978,21 +1024,45 @@ class TestPanel(unittest.TestCase):
             page.wait_for_selector(".graph-edge.up")
             self.assertEqual(page.locator(".graph-node").count(),2)
             go("tunnels")
-            def simulated_stop(route):
-                if "confirm" not in route.request.post_data_json:
-                    return preview_stop(route)
-                graph_state["tunnels"]["0"]["status"]="stopped"
-                route.fulfill(json={"data":{"status":"stopped"}})
-            page.route("**/api/link",simulated_stop)
-            active_row=page.locator("[data-view=tunnels] tbody tr").first
+            edits=[]
+            def simulate_edit(route):
+                data=route.request.post_data_json
+                edits.append(data)
+                op='restart' if data.get('id') else 'start'
+                if not data.get('confirm'):
+                    return route.fulfill(json={'data':{'action':op},'confirm':'signed'})
+                if op=='start':
+                    return route.fulfill(status=400,json={'error':'missingEngine','data':{'id':'new','status':'stopped','error':'missingEngine'}})
+                route.fulfill(json={'data':{'id':'0','status':'running','action':op}})
+            page.route("**/api/tunnel",simulate_edit)
             active_row.locator(".server-more").click()
-            self.assertTrue(active_row.get_by_role("button",name="حذف",exact=True).is_disabled())
             active_row.get_by_role("button",name="ویرایش",exact=True).click()
-            page.get_by_role("button",name="توقف و ویرایش").click()
             page.wait_for_selector("#modal[open] [name=portForward]")
             self.assertEqual(page.inner_text("#modal h2"),"ویرایش تونل")
-            page.keyboard.press("Escape")
-            page.unroute("**/api/link",simulated_stop)
+            page.fill('#modal [name=portForward]','8181')
+            page.click('#modal .window-actions .primary')
+            page.click('.panel-question .confirm-actions button:first-child')
+            self.assertTrue(page.is_visible('#modal'))
+            self.assertEqual(len(edits),1)
+            page.click('#modal .window-actions .primary')
+            with page.expect_navigation():
+                page.click('.panel-question .confirm-actions button.primary')
+            self.assertFalse(requests)
+            self.assertEqual(len(edits),3)
+            self.assertTrue(edits[-1]['apply'])
+            self.assertEqual(edits[-1]['confirm'],'signed')
+            self.assertEqual(edits[-1]['portForward'],'8181')
+            edits.clear()
+            click("پروفایل جدید")
+            with page.expect_navigation():
+                click("ذخیره و شروع")
+            self.assertEqual(len(edits),2)
+            self.assertTrue(edits[0]['apply'])
+            self.assertFalse(edits[0]['id'])
+            page.wait_for_selector('.panel-notices .failure')
+            self.assertEqual(edits[1]['confirm'],'signed')
+            page.unroute("**/api/tunnel",simulate_edit)
+            page.unroute("**/api/link",reject_link)
             calls=[]
             def simulate_action(route):
                 payload=route.request.post_data_json
@@ -1004,12 +1074,12 @@ class TestPanel(unittest.TestCase):
                 graph_state["tunnels"]["0"]["status"]=status
                 route.fulfill(json={"data":{"status":status}})
             page.route("**/api/link",simulate_action)
-            for label in ("شروع","راه‌اندازی مجدد","توقف"):
+            for label in ("راه‌اندازی مجدد","توقف","شروع"):
                 with page.expect_navigation():
                     active_row.get_by_role("button",name=label,exact=True).click()
                 active_row.wait_for()
                 self.assertFalse(page.is_visible("#modal"))
-            self.assertEqual(calls,["start","restart","stop"])
+            self.assertEqual(calls,["restart","stop","start"])
             self.assertFalse(errors,errors)
             page.click("#logout")
             page.wait_for_selector("#login")

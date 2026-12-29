@@ -68,6 +68,8 @@ function notify(message,type='success'){
  },type==='failure'?5600:3600)
 }
 const actionMessages={
+ tunnelStarted:t('Tunnel saved and started','تونل ذخیره و شروع شد'),
+ tunnelRestarted:t('Tunnel updated and restarted','تونل به‌روزرسانی و دوباره راه‌اندازی شد'),
  login:t('Signed in','وارد شدید'),logout:t('Signed out','خارج شدید'),
  settings:t('Settings saved','تنظیمات ذخیره شد'),security:t('Sign-in details updated','اطلاعات ورود به‌روز شد'),
  note:t('Note saved','یادداشت ذخیره شد'),export:t('Backup ready','پشتیبان آماده شد'),
@@ -81,8 +83,16 @@ const reloadActions=new Set(['login','logout','settings','security','note','rest
 const flash=sessionStorage.getItem('panelFlash')
 sessionStorage.removeItem('panelFlash')
 if(Object.hasOwn(actionMessages,flash))notify(actionMessages[flash])
+const applyFailure=sessionStorage.tunnelApplyError
+sessionStorage.removeItem('tunnelApplyError')
+if(applyFailure)setTimeout(()=>notify(messages[applyFailure]||t('Could not apply tunnel settings. Check the tunnel status.','اعمال تنظیمات ناموفق بود. وضعیت تونل را بررسی کنید.'),'failure'),0)
 function apiNotice(op,payload,result){
  if(result.confirm)return
+ if(op==='tunnel'&&payload.apply){
+  if(result.data?.error)sessionStorage.tunnelApplyError=result.data.error
+  else sessionStorage.panelFlash=result.data?.action==='restart'?'tunnelRestarted':'tunnelStarted'
+  return
+ }
  if(op==='logout')sessionStorage.removeItem('pendingSSH')
  if(op==='cloud'&&payload.confirm){
   if(result.data?.linkFailed)notify(messages.createdConflict,'failure')
@@ -100,6 +110,12 @@ async function api(op, payload = {}, full = false, quiet = false, signal, errorT
       body:JSON.stringify(payload)})
     const result = await response.json()
     if (result.error === 'login') return location.reload()
+    // A failed remote start can already have saved the profile. Reconcile
+    // the table instead of leaving a creation form that would duplicate it.
+    if (!response.ok && op==='tunnel' && payload.apply && result.data?.id && result.data.error){
+      apiNotice(op,payload,result)
+      return result.data
+    }
     if (!response.ok) throw Error(result.error)
     if(!quiet)apiNotice(op,payload,result)
     return full ? result : result.data

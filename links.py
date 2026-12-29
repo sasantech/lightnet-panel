@@ -223,7 +223,7 @@ def remote(directory,servers,tokens,sid,action,key,files=None):
     return ssh.open_session(directory,sid,servers[sid],tokens,None,False,None,monitor=send)
 
 
-def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve):
+def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve,previous=None):
     check(re.fullmatch('[a-f0-9]{24}',key) and inventory.managed(tunnel))
     check(action in ('start','stop','restart','status'))
     profile=inventory.profile(tunnel,servers)
@@ -273,16 +273,17 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve):
         return preview
     def call(i,op,files=None):
         return remote(directory,servers,tokens,ids[i],op,key,files)
-    def stop():
+    def stop(endpoints):
         errors=[]
-        for i in (0,1):
+        for sid in endpoints:
             try:
-                if call(i,'stop')!='stopped':
+                if remote(directory,servers,tokens,sid,'stop',key,None)!='stopped':
                     errors.append('serviceFailed')
             except Exception:
                 errors.append('stopFailed')
         if errors:
             raise Failure('stopFailed')
+    old_ids=[previous['source'],previous['destination']] if previous else ids
     status=tunnel.get('status','unknown')
     reserve()
     failure=''
@@ -300,7 +301,8 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve):
                     call(i,op,side)
         status='unknown'
         if action in ('restart','stop'):
-            stop()
+            stop(old_ids)
+            previous=None
             status='stopped'
         if action in ('start','restart'):
             if any(call(i,'status')!='stopped' for i in (0,1)):
@@ -310,7 +312,8 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve):
                     if call(i,'start',files[i])!='running':
                         raise Failure('serviceFailed')
             except Exception:
-                stop()
+                status='unknown'
+                stop(ids)
                 status='stopped'
                 raise
             status='running'
@@ -325,6 +328,15 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve):
             status=states[0] if states[0]==states[1] else 'partial'
     except Exception as exc:
         failure=str(exc) if isinstance(exc,Failure) else 'serviceFailed'
+        if previous is not None:
+            # Preparation failed or the old endpoints did not both stop.
+            # Keep their profile so a retry still targets the right services.
+            tunnel.clear()
+            tunnel.update(previous)
+            if status!='unknown':
+                status=previous['status']
+            else:
+                tunnel.update(armed=False,manualStop=True)
     tunnel.update(status=status,error=failure,checked=int(time.time()))
     return dict(status=status,error=failure)
 

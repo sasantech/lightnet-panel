@@ -809,6 +809,17 @@ async function commit(op,data,done=()=>location.reload()){
  const result=await api(op,data,true)
  if(!result)return
  if(result.confirm){
+  if(op==='tunnel'&&data.apply){
+   const restarting=result.data.action==='restart'
+   if(data.id&&!await askPanel(t('Apply tunnel changes?','تغییرات تونل اعمال شود؟'),
+      restarting?t('Restarting briefly interrupts traffic on this tunnel.','راه‌اندازی مجدد، ترافیک همین تونل را موقتاً قطع می‌کند.'):
+       t('This will save the changes and start the tunnel.','تغییرات ذخیره و تونل شروع می‌شود.'),
+      restarting?t('Save and restart','ذخیره و راه‌اندازی مجدد'):t('Save and start','ذخیره و شروع')))return
+   if(!modal.open)return
+   const response=await api(op,{...data,confirm:result.confirm})
+   if(response){modal.close();done(response)}
+   return
+  }
   if(['ssh','terminal','removeServer'].includes(op)){
    return serverConfirmation(op,result.data,async()=>{
     const response=await api(op,{...data,confirm:result.confirm})
@@ -2461,7 +2472,17 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    port:[port,v.port||51820,'number'],
    visionDomain:[t('Your HTTPS domain','دامنه HTTPS متعلق به شما'),v.visionDomain||'','text',true],
    portForward:[forward,forwarding(v)]
-  },{id,save:true})
+  },{id,save:true},data=>({...data,apply:canApply()}))
+  const restarting=!!id&&v.status!=='stopped'
+  function canApply(){
+   return restarting||s.sshEnabled&&['source','destination'].every(k=>{
+    const host=s.servers[f.elements[k].value]
+    return host?.sshChecked&&!host.sample
+   })
+  }
+  const submit=f.querySelector('.window-actions .primary')
+  const activation=add(f,'small','')
+  f.querySelector('.window-actions').before(activation)
   endpointPicker(f.elements.source,source)
   endpointPicker(f.elements.destination,destination)
   const ports=f.elements.portForward
@@ -2515,6 +2536,9 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    }
    cards.hidden=native&&!backpack
    for(const radio of dir)radio.disabled=native&&!backpack
+   submit.textContent=restarting?t('Save and restart','ذخیره و راه‌اندازی مجدد'):canApply()?t('Save and start','ذخیره و شروع'):save
+   activation.textContent=canApply()?'':t('Profile only. Verify SSH on both servers to start automatically.','فقط پروفایل ذخیره می‌شود. برای شروع خودکار، SSH هر دو سرور را تأیید کنید.')
+   activation.hidden=canApply()
    bindHint.textContent=t('Start and Restart expose these ports on the public source IP. Restrict access as needed.','پس از شروع یا راه‌اندازی مجدد تونل، این پورت‌ها روی IP عمومی مبدأ در دسترس خواهند بود. در صورت نیاز دسترسی را محدود کنید.')+' · '+(s.servers[f.elements.source.value]?.address||'')
    route.textContent=native?'':directionText(dir.value,f.elements.source.value,f.elements.destination.value)
    for(const [k,visible] of entries({visionDomain:backpack&&(method.value==='vision'||ipxMode==='sni'),port:!native,transport:true,portForward:!tun,tunLocal:tun,tunRemote:tun,mtu:tun,ipxProfile:tun})){
@@ -3255,9 +3279,9 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    feedback.hidden=true
    feedback.setAttribute('role','status')
    async function manage(cmd){
-    const deleting=cmd==='delete',editing=cmd==='edit'
+    const deleting=cmd==='delete'
     const op=deleting?'removeTunnel':'link'
-    const data=deleting?{id}:{id,action:editing?'stop':cmd}
+    const data=deleting?{id}:{id,action:cmd}
     const buttons=[...cell.querySelectorAll('button:enabled')]
     buttons.forEach(el=>el.disabled=true)
     const reset=()=>{
@@ -3274,7 +3298,6 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
     if(!result)return reset()
     const finish=response=>{
      if(!response)return reset()
-     if(editing&&response.status==='stopped')sessionStorage.editTunnel=id
      location.reload()
     }
     if(!result.confirm)return finish(result.data)
@@ -3282,16 +3305,14 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
      progress()
      finish(await api(op,{...data,confirm:result.confirm}))
     }
-    if(!editing&&!deleting)return execute()
+    if(!deleting)return execute()
     feedback.replaceChildren()
     const hosts=result.data.cleanupHosts||[]
-    const warning=editing?t('Editing stops this tunnel.','ویرایش، تونل را متوقف می‌کند.'):
-     hosts.length?t('Remove service and configuration from ','حذف سرویس و تنظیمات از ')+hosts.join(' · ')+t(' and delete profile?',' و حذف پروفایل؟'):
+    const warning=hosts.length?t('Remove service and configuration from ','حذف سرویس و تنظیمات از ')+hosts.join(' · ')+t(' and delete profile?',' و حذف پروفایل؟'):
      t('Delete saved profile?','پروفایل حذف شود؟')
     feedback.hidden=true
-    const accepted=await askPanel(editing?t('Edit active tunnel?','تونل فعال ویرایش شود؟'):t('Delete tunnel?','تونل حذف شود؟'),warning,
-     editing?t('Stop and edit','توقف و ویرایش'):t('Confirm deletion','تأیید حذف'),
-     [[kind,mode(v)],[source,endpoints[v.source]],[destination,endpoints[v.destination]]],deleting)
+    const accepted=await askPanel(t('Delete tunnel?','تونل حذف شود؟'),warning,t('Confirm deletion','تأیید حذف'),
+     [[kind,mode(v)],[source,endpoints[v.source]],[destination,endpoints[v.destination]]],true)
     if(!accepted)return reset()
     return execute()
    }
@@ -3316,10 +3337,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
     })
     action(menu,t('Check status','بررسی وضعیت'),()=>manage('status'))
    }
-   if(v.managed||v.status==='stopped')action(menu,edit,()=>{
-    if(v.status==='stopped')return profile(id,v)
-    manage('edit')
-   })
+   if(v.managed||v.status==='stopped')action(menu,edit,()=>profile(id,v)).disabled=v.status==='changing'
    const remove=action(menu,t('Delete','حذف'),()=>manage('delete'))
    remove.className='danger'
    if(v.status!=='stopped'){
@@ -3341,11 +3359,6 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
  })
  for(const [id,v] of managed)metrics(id,v)
  if(s.liveFrame)applyFrame(s.liveFrame)
- const resume=sessionStorage.editTunnel
- if(resume){
-  delete sessionStorage.editTunnel
-  if(!root.hidden&&s.tunnels[resume]?.status==='stopped')profile(resume,s.tunnels[resume])
- }
  return applyFrame
 }
 
