@@ -290,6 +290,9 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve,previous=
     try:
         if action in ('start','restart'):
             files=credentials(profile,addresses,key)
+            if profile.get('performance'):
+                for side in files:
+                    side['performance']=profile['performance']
             payload=release(profile)
             for op in ('check','install'):
                 for i in (0,1):

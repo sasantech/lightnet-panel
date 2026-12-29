@@ -4,6 +4,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
+EnvironmentFile=-/etc/lightnet-links/%i/runtime.env
 IPAccounting=yes
 Type=exec
 DynamicUser=yes

@@ -686,7 +686,7 @@ def dispatch(op, d, state, tokens, db):
                 "checked" in old or all(servers[old[k]].get("sshChecked") for k in ("source","destination"))):
             links.remember_hosts(old,servers)
         old.setdefault("installedHosts",{})
-        retained = {k:v for k,v in old.items() if k not in ("lastEngineVersion","visionDomain","publicForward","portForward","direction","transport","ipxProfile","tunLocal","tunRemote","mtu","forward","target","checked","error","sourceNet","destinationNet")}
+        retained = {k:v for k,v in old.items() if k not in ("performance","lastEngineVersion","visionDomain","publicForward","portForward","direction","transport","ipxProfile","tunLocal","tunRemote","mtu","forward","target","checked","error","sourceNet","destinationNet")}
         candidate=dict(retained, **cfg, id=key, status="stopped")
         tunnels[key]=candidate
         if apply:

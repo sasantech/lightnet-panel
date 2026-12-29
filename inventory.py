@@ -209,6 +209,14 @@ def profile(data, servers):
             raise Failure("port")
         return n
     config = dict(kind=kind, source=src, destination=dst, port=port("port"))
+    performance=data.get('performance','auto')
+    adapters.check(performance in ('auto','balance','turbo','aggressive'))
+    if performance!='auto':
+        config['performance']=performance
+    if 'name' in data:
+        name=data['name']
+        adapters.check(isinstance(name,str) and len(name)<=64 and name.isprintable())
+        config['name']=name.strip()
     if kind == "Lightnet":
         adapters.check(data["transport"] in SERVICE_MODES)
         if data['transport']=='tun':

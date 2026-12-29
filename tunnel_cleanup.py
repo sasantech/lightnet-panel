@@ -7,7 +7,7 @@ import stat
 import subprocess
 import sys
 
-FILES = {'config.json','backpack.toml','ca.crt','host.crt','host.key'}
+FILES = {'runtime.env','config.json','backpack.toml','ca.crt','host.crt','host.key'}
 
 
 def system(*args):

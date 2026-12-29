@@ -81,6 +81,10 @@ def control(request):
             required.update(('host.crt','host.key') if 'host.key' in request['files'] else ('ca.crt',))
     elif not unit.startswith('lightnet-native@'):
         required.update(('ca.crt','host.crt','host.key'))
+    preset=request['files'].pop('performance','auto')
+    limits={'auto':None,'balance':64,'turbo':128,'aggressive':192}
+    if preset not in limits:
+        return 'serviceFailed'
     if set(request['files'])!=required:
         return 'serviceFailed'
     for filename in ('config.json','ca.crt','host.crt','host.key','backpack.toml'):
@@ -88,6 +92,11 @@ def control(request):
             (folder/filename).unlink(missing_ok=True)
         else:
             (folder/filename).write_text(request['files'][filename])
+    env=folder/'runtime.env'
+    if limits[preset] and not unit.startswith('lightnet-native@'):
+        env.write_text(f'GOMEMLIMIT={limits[preset]}MiB\n')
+    else:
+        env.unlink(missing_ok=True)
     system('enable','--now').check_returncode()
     if direct:
         for _ in range(24):

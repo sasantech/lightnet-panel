@@ -2477,6 +2477,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   const [sources,destinations]=tunnelEnds(v)
   const f=form('tunnel',id?t('Edit tunnel','ویرایش تونل'):pages.tunnels,{
    source:[source,v.source,sources],destination:[destination,v.destination||keys(destinations)[sources===destinations?1:0],destinations],
+   name:[t('Tunnel name (optional)','نام تونل (اختیاری)'),id?v.name||'':'','text',true],
    kind:[kind,family,families],
    transport:[transport,initial,choices],
    tunLocal:[t('Source TUN IPv4','آدرس داخلی TUN مبدأ'),v.tunLocal||'10.77.1.1'],
@@ -2486,7 +2487,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    port:[port,v.port||51820,'number'],
    visionDomain:[t('Your HTTPS domain','دامنه HTTPS متعلق به شما'),v.visionDomain||'','text',true],
    portForward:[forward,forwarding(v)]
-  },{id,save:true},data=>({...data,apply:canApply()}))
+  },{id,save:true},data=>({...data,performance:kernel?'auto':data.performance,apply:canApply()}))
   const restarting=!!id&&v.status!=='stopped'
   function canApply(){
    return restarting||s.sshEnabled&&['source','destination'].every(k=>{
@@ -2507,30 +2508,122 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   const bindHint=add(ports.parentElement,'small','')
   bindHint.className='warn'
   const protocol=f.elements.kind,method=f.elements.transport
-  const cards=directionCards(f,v.direction||catalog[family].directions[0],value=>{
-   if(protocol.value==='Backpack'){
-    const direct=['tun','pck-direct'].includes(method.value)
-    if(direct!==(value==='direct'))method.value=direct?'tcp':'tun'
-   }
-   method.onchange()
-  })
-  f.elements.destination.parentElement.after(cards)
+  // Preserve the exact mode of an existing profile or a selected test result.
+  const originalDir=v.direction||(initial==='tun'||initial==='pck-direct'?'direct':id?catalog[family].directions[0]:'reverse')
+  const cards=directionCards(f,originalDir,()=>filterModes())
   const dir=f.elements.direction
   const route=add(f,'small','')
-  cards.after(route)
-  if(legacy){
-   method.value=''
-   add(f,'small',mode(v)+' · '+t('Legacy record. Choose a supported mode and confirm to convert it.','رکورد قدیمی است. برای تبدیل، روش قابل اجرا را انتخاب و تأیید کنید.'))
-  }
   const hint=add(f,'small','')
-  f.append(f.querySelector('.window-actions'))
-  protocol.onchange=()=>{
-   if(!catalog[protocol.value].directions.includes(dir.value))dir.value=catalog[protocol.value].directions[0]
-   f.elements.ipxProfile.replaceChildren(...entries(catalog[protocol.value].ipx).map(([key,label])=>new Option(label,key)))
-   method.replaceChildren(...entries(catalog[protocol.value].modes).map(([key,label])=>new Option(label,key)))
+  const footer=f.querySelector('.window-actions')
+  f.classList.add('tunnel-wizard')
+  const progress=box(f,'wizard-progress')
+  const titles=[t('Servers','سرورها'),t('Tunnel','تونل'),t('Performance','عملکرد'),t('Review','بررسی')]
+  const steps=titles.map((title,i)=>{
+   const item=add(progress,'span',title)
+   item.dataset.step=fmt(i+1)
+   return box(f,'wizard-step')
+  })
+  const field=k=>f.elements[k].parentElement
+  steps[0].append(field('source'),field('destination'),cards,route)
+  const modes=box(steps[1],'wizard-modes')
+  modes.append(field('kind'),field('ipxProfile'),field('transport'))
+  const transports=box(steps[1],'transport-options')
+  transports.setAttribute('role','group')
+  transports.setAttribute('aria-label',transport)
+  for(const key of ['port','portForward']){
+   const input=f.elements[key]
+   const random=action(input.parentElement,t('Random','تصادفی'),()=>{
+    input.value=String(1024+Math.floor(Math.random()*64512))
+    input.dispatchEvent(new Event('input',{bubbles:true}))
+   })
+   random.className='random-port'
+   input.before(random)
+  }
+  steps[1].append(field('name'),field('port'),field('portForward'),field('visionDomain'),field('tunLocal'),field('tunRemote'),field('mtu'),hint)
+  if(legacy)add(steps[1],'small',mode(v)+' · '+t('Choose a supported replacement.','یک روش جایگزین انتخاب کنید.'))
+  const presets=box(steps[2],'performance-cards')
+  const options=[['balance','Balance',64],['turbo','Turbo',128],['aggressive','Aggressive',192],['auto',t('Engine default','پیش‌فرض موتور'),0]]
+  for(const [key,title,limit] of options){
+   const label=add(presets,'label','')
+   Object.assign(add(label,'input',''),{type:'radio',name:'performance',value:key,checked:key===(v.performance||(id?'auto':'turbo'))})
+   add(label,'strong',title)
+   add(label,'small',limit?limit+' MiB':t('Automatic','خودکار'))
+  }
+  add(steps[2],'p',t('Soft memory target for each Go engine. Balance uses a smaller budget. Higher targets allow more memory between garbage collections, without guaranteeing higher speeds.','هدف نرم حافظه برای هر موتور Go است. Balance بودجهٔ کمتری دارد. مقادیر بالاتر فضای بیشتری بین دفعات پاک‌سازی حافظه می‌دهند و تضمین سرعت بیشتر نیستند.'))
+  const summary=box(steps[3],'wizard-review')
+  steps[3].append(activation)
+  footer.before(progress,...steps)
+  const back=action(footer,t('Back','بازگشت'),()=>showStep(step-1))
+  back.className='wizard-back'
+  const next=action(footer,t('Continue','ادامه'),advance)
+  next.className='wizard-next primary'
+  footer.append(back,next,submit)
+  let step=0,kernel=false
+  const showStep=index=>{
+   step=index===2&&kernel?(step===3?1:3):index
+   steps.forEach((section,i)=>{
+    section.hidden=i!==step
+    progress.children[i].setAttribute('aria-current',step===i?'step':'false')
+    progress.children[i].hidden=i===2&&kernel
+   })
+   back.hidden=!step
+   next.hidden=step===3
+   submit.hidden=step!==3
+   if(step===3){
+    summary.replaceChildren()
+    const rows=[[source,endpoints[f.elements.source.value]],[destination,endpoints[f.elements.destination.value]],
+      [directionLabel,directionNames[dir.value]],[transport,mode({kind:protocol.value,transport:method.value,ipxProfile:f.elements.ipxProfile.value})]]
+    for(const k of ['name','port','portForward','visionDomain','tunLocal','tunRemote','mtu']){
+     if(!field(k).hidden&&f.elements[k].value)rows.push([field(k).firstChild.textContent,f.elements[k].value])
+    }
+    if(!kernel)rows.push([titles[2],options.find(o=>o[0]===f.elements.performance.value)[1]])
+    for(const [key,val] of rows){add(summary,'span',key);add(summary,'bdi',val)}
+   }
+   modal.scrollTop=0
+   steps[step].tabIndex=-1
+   steps[step].focus({preventScroll:true})
+  }
+  function advance(){
+   if(step===0&&f.elements.source.value===f.elements.destination.value){notify(messages.endpoints,'failure');return}
+   for(const el of steps[step].querySelectorAll('input,select')){
+    if(!el.parentElement.hidden&&!el.reportValidity())return
+   }
+   if(step<3)showStep(step+1)
+  }
+  f.noValidate=true
+  f.elements.name.maxLength=64
+  Object.assign(f.elements.port,{min:1024,max:65535})
+  const commitProfile=f.onsubmit
+  f.onsubmit=e=>{
+   e.preventDefault()
+   if(step<3)return advance()
+   commitProfile(e)
+  }
+  function filterModes(preferred=method.value){
+   const direct=dir.value==='direct'
+   const allowed=entries(catalog[protocol.value].modes).filter(([key])=>
+    ['tun','pck-direct'].includes(key)===direct||
+    (v.transport&&protocol.value===family&&key===initial&&dir.value===originalDir))
+   method.replaceChildren(...allowed.map(([key,label])=>new Option(label,key)))
+   transports.replaceChildren()
+   for(const [key,label] of allowed){
+    const button=action(transports,label,()=>{
+     method.value=key
+     method.dispatchEvent(new Event('input',{bubbles:true}))
+     method.onchange()
+    })
+    button.dataset.transport=key
+   }
+   if(allowed.some(([key])=>key===preferred))method.value=preferred
+   else if(direct)method.value='tun'
    method.onchange()
   }
+  protocol.onchange=()=>{
+   f.elements.ipxProfile.replaceChildren(...entries(catalog[protocol.value].ipx).map(([key,label])=>new Option(label,key)))
+   filterModes()
+  }
   f.elements.source.onchange=f.elements.destination.onchange=method.onchange=f.elements.ipxProfile.onchange=()=>{
+   for(const button of transports.children)button.setAttribute('aria-pressed',String(button.dataset.transport===method.value))
    const backpack=protocol.value==='Backpack',tun=method.value==='tun'
    const ipxMode=tun?f.elements.ipxProfile.value:''
    const direct=backpack&&tun, raw=backpack&&catalog.Backpack.activeOnly.includes(method.value)
@@ -2548,14 +2641,15 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
     const el=f.elements[name]
     el.parentElement.firstChild.textContent=(name==='tunLocal'?source:destination)+' · '+(ipxMode==='sit'?'IPv6':'IPv4')
    }
-   cards.hidden=native&&!backpack
-   for(const radio of dir)radio.disabled=native&&!backpack
+   kernel=native&&!backpack
+   f.elements.mtu.min=direct?1280:576
+   f.elements.mtu.max=direct?1380:kernel?1476:1500
    submit.textContent=restarting?t('Save and restart','ذخیره و راه‌اندازی مجدد'):canApply()?t('Save and start','ذخیره و شروع'):save
    activation.textContent=canApply()?'':t('Profile only. Verify SSH on both servers to start automatically.','فقط پروفایل ذخیره می‌شود. برای شروع خودکار، SSH هر دو سرور را تأیید کنید.')
    activation.hidden=canApply()
    bindHint.textContent=t('Start and Restart expose these ports on the public source IP. Restrict access as needed.','پس از شروع یا راه‌اندازی مجدد تونل، این پورت‌ها روی IP عمومی مبدأ در دسترس خواهند بود. در صورت نیاز دسترسی را محدود کنید.')+' · '+(s.servers[f.elements.source.value]?.address||'')
    route.textContent=native?'':directionText(dir.value,f.elements.source.value,f.elements.destination.value)
-   for(const [k,visible] of entries({visionDomain:backpack&&(method.value==='vision'||ipxMode==='sni'),port:!native,transport:true,portForward:!tun,tunLocal:tun,tunRemote:tun,mtu:tun,ipxProfile:tun})){
+   for(const [k,visible] of entries({visionDomain:backpack&&(method.value==='vision'||ipxMode==='sni'),port:!native,transport:false,portForward:!tun,tunLocal:tun,tunRemote:tun,mtu:tun,ipxProfile:tun})){
     const el=f.elements[k]
     el.parentElement.hidden=!visible
     el.required=visible
@@ -2575,7 +2669,8 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
     tun?(ipxMode==='udp'?'QUIC / UDP · mTLS · ':'TCP · mTLS · ')+t('Point-to-point IPv4 only. Creates a TUN device and a route to the private peer /32. Use unused private addresses. No IP forwarding or default route change.','فقط ارتباط IPv4 نقطه‌به‌نقطه. رابط TUN و مسیر /32 به طرف مقابل ایجاد می‌شود. از آدرس خصوصی آزاد استفاده کنید. مسیر پیش‌فرض و IP forwarding تغییر نمی‌کند.'):
     (udp?'QUIC · ':'TCP · ')+t('Mutual TLS. Requires verified root SSH and access to the indicated port from the peer. The destination service stays local. No firewall changes.','TLS دوطرفه. دسترسی root، SSH تأییدشده و دسترسی از سمت مقابل به پورت مشخص‌شده لازم است. سرویس مقصد محلی باقی می‌ماند. فایروال تغییر نمی‌کند.')
   }
-  method.onchange()
+  filterModes(initial)
+  showStep(0)
  }
  function compare(){
   if(latestTest?.running||latestTest?.unread)return resumeTest()
@@ -3252,7 +3347,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
  }
  const tunnelRows=new Map()
  const profileTable=table(root,[kind,source,destination,statusLabel,'Ping',rateLabel,recoveryTitle,''],profiles.map(([id,v])=>[
-  mode(v),endpoints[v.source],endpoints[v.destination],cell=>{
+  [v.name,mode(v)].filter(Boolean).join(' · '),endpoints[v.source],endpoints[v.destination],cell=>{
    tunnelRows.set(id,cell.parentElement)
    const light=add(cell,'span','')
    const text=add(cell,'span','')

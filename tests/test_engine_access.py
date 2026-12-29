@@ -7,6 +7,25 @@ from adapters import Failure
 
 
 class EngineAccess(unittest.TestCase):
+    def test_performance_file(self):
+        import tempfile
+        from pathlib import Path
+        from subprocess import CompletedProcess
+        from benchmark.service import control
+        key='a'*24
+        def system(cmd,**kwargs):
+            result=b'disabled' if 'is-enabled' in cmd else b'inactive'
+            return CompletedProcess(cmd,0,result)
+        with tempfile.TemporaryDirectory() as temp, patch.object(control,'Path',return_value=Path(temp)), patch.object(control.subprocess,'run',side_effect=system):
+            target=Path(temp)/key/'runtime.env'
+            for preset,limit in [('balance',64),('turbo',128),('aggressive',192),('auto',None)]:
+                files={'config.json':'{"Mode":"tcp"}','ca.crt':'','host.crt':'','host.key':'','performance':preset}
+                control.control(dict(action='start',id=key,files=files))
+                if limit:
+                    self.assertEqual(target.read_text(),f'GOMEMLIMIT={limit}MiB\n')
+                else:
+                    self.assertFalse(target.exists())
+
     def test_pinned_builtin(self):
         real=links.Path.read_bytes
         def read(path):
