@@ -2399,6 +2399,22 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
  }
  const transport=t('Transport','نوع انتقال')
  const families=Object.fromEntries(entries(catalog).map(([k,v])=>[k,v.title]))
+ function engineSwitch(parent,current,change){
+  const group=box(parent,'engine-switch')
+  group.setAttribute('role','group')
+  group.setAttribute('aria-label',t('Tunnel engine','موتور تونل'))
+  for(const key of ['Lightnet','Backpack']){
+   const button=action(group,key==='Lightnet'?'Backhaul':families[key],()=>{
+    if(key===current)return
+    current=key
+    for(const item of group.children)item.setAttribute('aria-pressed',String(item.dataset.engine===key))
+    change(key)
+   })
+   button.dataset.engine=key
+   button.setAttribute('aria-pressed',String(key===current))
+  }
+  return group
+ }
  const trials=new Map()
  for(const [kind,family] of entries(catalog)){
   for(const [ipxProfile,label] of entries(family.ipx)){
@@ -2540,6 +2556,15 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   })
   const field=k=>f.elements[k].parentElement
   steps[0].append(field('source'),field('destination'),cards,route)
+  steps[1].classList.add('protocol-step')
+  field('kind').hidden=true
+  const previousModes=new Map()
+  engineSwitch(steps[1],protocol.value,key=>{
+   previousModes.set(protocol.value,[method.value,f.elements.ipxProfile.value])
+   protocol.value=key
+   protocol.dispatchEvent(new Event('input',{bubbles:true}))
+   protocol.onchange()
+  })
   const modes=box(steps[1],'wizard-modes')
   modes.append(field('kind'),field('ipxProfile'),field('transport'))
   const transports=box(steps[1],'transport-options')
@@ -2627,7 +2652,9 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   }
   protocol.onchange=()=>{
    f.elements.ipxProfile.replaceChildren(...entries(catalog[protocol.value].ipx).map(([key,label])=>new Option(label,key)))
-   filterModes()
+   const [preferred,ipx]=previousModes.get(protocol.value)||[]
+   if(ipx)f.elements.ipxProfile.value=ipx
+   filterModes(preferred)
   }
   f.elements.source.onchange=f.elements.destination.onchange=method.onchange=f.elements.ipxProfile.onchange=()=>{
    for(const button of transports.children)button.setAttribute('aria-pressed',String(button.dataset.transport===method.value))
@@ -2696,6 +2723,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    return box(modal,'wizard-step')
   })
   const [servers,selection,performanceStep,output]=steps
+  selection.classList.add('protocol-step')
   const [sources,destinations]=tunnelEnds()
   const from=select(add(servers,'label',source),sources)
   const to=select(add(servers,'label',destination),destinations)
@@ -2732,6 +2760,15 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    })
    add(bar,'small','')
   }
+  function enginePanel(key,title){
+   const panel=box(choices,'test-section engine-panel')
+   panel.dataset.panel=key
+   panel.hidden=key!=='Lightnet'
+   panel.setAttribute('aria-label',title)
+   const body=box(panel,'test-body')
+   selectionBar(body)
+   return body
+  }
   function section(title){
    const details=add(choices,'details','')
    details.className='test-section'
@@ -2747,9 +2784,14 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    for(const bar of choices.querySelectorAll('.test-selection')){
     const inputs=available(bar.parentElement),n=inputs.filter(el=>el.checked).length
     bar.hidden=!inputs.length
-    bar.querySelector('button').textContent=n===inputs.length?t('Clear selection','لغو انتخاب'):t('Select all','انتخاب همه')
+    const clear=n===inputs.length
+    bar.querySelector('button').textContent=bar.parentElement===choices
+     ?(clear?t('Clear all','لغو همه'):t('Select all','انتخاب همه'))
+     :(clear?t('Clear this group','لغو انتخاب این گروه'):t('Select this group','انتخاب این گروه'))
     const count=n+' / '+inputs.length
     bar.querySelector('small').textContent=count
+    const panel=bar.closest('.engine-panel')
+    if(panel)choices.querySelector('[data-engine="'+panel.dataset.panel+'"] small').textContent=fmt(n)
     const badge=bar.closest('details')?.querySelector('summary small')
     if(badge)badge.textContent=inputs.length?count:''
    }
@@ -2864,6 +2906,10 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    domain.parentElement.hidden=true
    run.disabled=from.value===to.value
    if(run.disabled){add(choices,'p',messages.endpoints);return}
+   const engines=engineSwitch(choices,'Lightnet',key=>{
+    for(const panel of choices.querySelectorAll('.engine-panel'))panel.hidden=panel.dataset.panel!==key
+   })
+   for(const button of engines.children)add(button,'small','')
    selectionBar(choices)
    const direct=directionChoice==='direct'
    notice.textContent=direct?(s.trialsEnabled?t('Temporary TUNs require root SSH, systemd and iproute2. Port-based modes use the destination port. Raw protocols require existing network access. No profile is saved.','تست موقت TUN به SSH روت، systemd و iproute2 نیاز دارد. حالت‌های پورت‌دار از پورت مقصد استفاده می‌کنند. پروتکل‌های خام به دسترسی شبکهٔ موجود نیاز دارند. پروفایل ذخیره نمی‌شود.'):t('Temporary tests disabled.','تست موقت غیرفعال است.')):
@@ -2871,7 +2917,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    if(!direct){
     const sections={}
     for(const [kind,family] of entries(catalog)){
-     const body=sections[kind]=section(family.title)
+     const body=sections[kind]=enginePanel(kind,family.title)
      const supported=family.directions.includes(directionChoice)
      if(!supported)continue
      add(body,'p',family.title+' · '+directionText(directionChoice,from.value,to.value))
@@ -2908,7 +2954,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    }else{
     const tun={}
     for(const kind of ['Lightnet','Backpack']){
-     const body=tun[kind]=section('TUN · '+catalog[kind].title)
+     const body=tun[kind]=enginePanel(kind,'TUN · '+catalog[kind].title)
      const group=box(body,'trial-options')
      for(const [value,item] of trials){
       if(item.kind!==kind||item.transport!=='tun')continue
