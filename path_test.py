@@ -336,7 +336,7 @@ def engine(channel,stream):
 def temporary(stack,src,dst,ip,port,name,mode,target,peer=None,test_port=46123,direction=None,domain=None,performance="auto"):
     check(mode in MODES.get(name,()))
     kind=next(k for k,v in TUNNEL_CATALOG.items() if v['engine']==name)
-    profile=dict(kind=kind,transport=mode,port=test_port,forward=port,target=target)
+    profile=dict(kind=kind,transport=mode,port=test_port,forward=port,target=target,performance=performance)
     if mode=='vision':
         profile['visionDomain']=domain
     if direction is not None:
@@ -403,7 +403,7 @@ def temporary_tun(stack,src,dst,addresses,kind,carrier,port,performance,domain):
         base=(10<<24)|(secrets.randbits(22)<<2)
     inner=[str(ipaddress.ip_address(base+i)) for i in (1,2)]
     cfg=dict(kind=kind,transport='tun',ipxProfile=carrier,port=port,direction='direct',
-             mtu=1360,tunLocal=inner[0],tunRemote=inner[1],visionDomain=domain)
+             mtu=1360,performance=performance,tunLocal=inner[0],tunRemote=inner[1],visionDomain=domain)
     files=links.credentials(cfg,addresses,key)
     native=kind=='Lightnet' and carrier in ('gre','ipip')
     dev=backpack_config.device(key,carrier) if kind=='Backpack' else 'ln'+(key[:12] if native else str(port))

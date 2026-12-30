@@ -31,6 +31,7 @@ def credentials(profile,addresses,key=None):
     if profile.get('kind')=='Backpack':
         mode=profile['transport']
         check(mode in inventory.TUNNEL_CATALOG['Backpack']['modes'])
+        preset=profile.get('performance','auto')
         if mode=='tun':
             files=backpack_config.direct(profile,addresses,key)
             if profile['ipxProfile']=='masque':
@@ -40,7 +41,7 @@ def credentials(profile,addresses,key=None):
             return files
         if mode in ('native','xhttp','vision'):
             return backpack_config.https(mode,addresses,profile['port'],pairs,certificates(addresses,0,True),
-                                         inventory.vision_domain(profile) if mode=='vision' else None,bind=bind)
+                                         inventory.vision_domain(profile) if mode=='vision' else None,bind=bind,preset=preset)
         host=f'[{addresses[0]}]' if ':' in addresses[0] else addresses[0]
         address=f"{host}:{profile['port']}"
         token=secrets.token_hex(32)
@@ -49,11 +50,11 @@ def credentials(profile,addresses,key=None):
         if mode=='pck-direct':
             endpoint=f"{addresses[1]}:{profile['port']}"
             return [{'config.json':json.dumps(dict(Mode='bpraw',Peer=addresses[1-i],Carrier=mode)),
-                     'backpack.toml':backpack_config.table('l3',carrier='pck',mode='listen' if i else 'dial',
+                     'backpack.toml':backpack_config.table('l3',**backpack_config.tuning(mode,preset),carrier='pck',mode='listen' if i else 'dial',
                           addr=endpoint,token=token,ports=[] if i else [f'{bind}:{a}={b}' for a,b in pairs])}
                     for i in (0,1)]
-        server='[server]\n'+common+f'bind_addr="{address}"\nports={ports}\n'
-        client='[client]\n'+common+f'remote_addr="{address}"\n'
+        server=backpack_config.table('server',**backpack_config.tuning(mode,preset))+common+f'bind_addr="{address}"\nports={ports}\n'
+        client=backpack_config.table('client',**backpack_config.tuning(mode,preset,True))+common+f'remote_addr="{address}"\n'
         return [{'config.json':json.dumps(dict(Mode='bpraw' if mode in ('pck','xdi') else 'backpack',Peer=addresses[1-i],Carrier=mode)),
                  'backpack.toml':text} for i,text in enumerate((server,client))]
     files=[]

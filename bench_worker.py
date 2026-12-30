@@ -195,8 +195,8 @@ def diagnostic(data):
         return 'unsupported'
 
 
-def performance_env(preset):
-    if preset=='auto':
+def performance_env(preset,engine="lightnet-link"):
+    if preset=='auto' or engine=='backpack':
         return {}
     limits={'balance':64,'turbo':128,'aggressive':192}
     if preset not in limits:
@@ -271,7 +271,7 @@ def tun_trial(engine,config,guard,folder):
              '--property=MemoryMax=256M','--property=StandardOutput=null','--property=StandardError=null',
              '--property=CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW','--property=TemporaryFileSystem=/run/backpack:rw,mode=0700',
              '--setenv=CREDENTIALS_DIRECTORY='+folder]
-        for k,v in performance_env(config.get('performance','auto')).items():
+        for k,v in performance_env(config.get('performance','auto'),engine).items():
             cmd.append('--setenv='+k+'='+v)
         if not native:
             cmd+=([path,'-c','backpack.toml'] if engine=='backpack' else [path])
@@ -378,7 +378,7 @@ def main():
                 stack.enter_context(peer_only(*guard))
             with subprocess.Popen(command,cwd=folder,stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-                                  start_new_session=True,env={**performance_env(config.get('performance','auto')),'PATH':'/usr/bin:/bin','HOME':scratch,'TMPDIR':scratch,'CREDENTIALS_DIRECTORY':folder}) as child:
+                                  start_new_session=True,env={**performance_env(config.get('performance','auto'),engine),'PATH':'/usr/bin:/bin','HOME':scratch,'TMPDIR':scratch,'CREDENTIALS_DIRECTORY':folder}) as child:
                 failures=[]
                 def drain():
                     # Only allowlisted codes cross SSH. Never persist engine output.

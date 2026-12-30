@@ -93,7 +93,7 @@ def control(request):
         else:
             (folder/filename).write_text(request['files'][filename])
     env=folder/'runtime.env'
-    if limits[preset] and not unit.startswith('lightnet-native@'):
+    if limits[preset] and 'backpack.toml' not in required and not unit.startswith('lightnet-native@'):
         env.write_text(f'GOMEMLIMIT={limits[preset]}MiB\n')
     else:
         env.unlink(missing_ok=True)

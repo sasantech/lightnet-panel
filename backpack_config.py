@@ -11,6 +11,52 @@ DIRECT = {'awg':'AmneziaWG','masque':'MASQUE','xdi':'XDI','sni':'SNI','gre':'GRE
 PORTLESS = ('gre','ip6gre','xgre','ipip','sit')
 
 
+# BackPack v2.1.0 internal/manage/{tunnelspec/preset,l3preset}.go.
+# The reverse engine reads the actual knobs, not the preset label.
+def tuning(mode, preset, client=False):
+    if preset == 'auto':
+        return {}
+    levels = ('balance', 'turbo', 'aggressive')
+    check(preset in levels)
+    level = levels.index(preset)
+    mib = 1 << 20
+    buf = (4, 8, 32)[level] * mib
+    if mode == 'tun':
+        return dict(preset=preset, txqueuelen=(1024, 4096, 16384)[level],
+                    sockbuf=buf, qdisc='fq_codel')
+    if mode == 'pck-direct':
+        return dict(preset=preset)
+    plain = mode in ('tcp', 'tcpmux', 'ws', 'wss', 'wsmux', 'wssmux')
+    kcp = mode in ('kcp', 'xdi', 'pck')
+    mux = kcp or mode in ('tcpmux', 'wsmux', 'wssmux')
+    values = dict(preset=preset, nodelay=True, keepalive_period=75 if plain else (75,75,60)[level])
+    if not plain:
+        values.update(so_rcvbuf=buf, so_sndbuf=buf)
+    if client:
+        if plain:
+            pool = (8 if mux else 4, 8, 32)[level]
+            values.update(dial_timeout=10, retry_interval=3)
+        else:
+            pool = ((4,8,16) if mux else (4,16,32))[level]
+        values.update(connection_pool=pool, aggressive_pool=preset=='aggressive')
+    else:
+        values.update(channel_size=((1024,2048,4096) if plain else (2048,4096,8192))[level],
+                      heartbeat=((40,40,20) if plain else (40,40,25))[level])
+    if mux:
+        values['mux_session' if client else 'mux_con'] = ((8,8,4) if plain else (4,8,16))[level]
+        # The spelling of mux_recievebuffer is part of the engine's TOML schema.
+        values.update(mux_version=1 if plain else 2,
+                      mux_framesize=32768 if plain else (32768,32768,65535)[level],
+                      mux_recievebuffer=4*mib if plain else (4,16,32)[level]*mib,
+                      mux_streambuffer=65536 if plain else (mib//4,2*mib,16*mib)[level])
+    if kcp:
+        window = (512,1024,2048)[level]
+        values.update(kcp_mtu=1250, kcp_interval=10, kcp_resend=2, kcp_nodelay=1,
+                      kcp_nocongestion=1, kcp_acknodelay=True, kcp_sndwnd=window,
+                      kcp_rcvwnd=window, kcp_datashards=10, kcp_parityshards=level+2)
+    return values
+
+
 def device(key, mode):
     return ('bpawg' if mode=='awg' else 'bp') + key[:9]
 
@@ -28,6 +74,7 @@ def direct(profile, addresses, key):
     check(mode in DIRECT and len(key)==24)
     peers=[profile['tunLocal'],profile['tunRemote']]
     dev=device(key,mode)
+    l3=tuning("tun",profile.get("performance","auto"))
     mtu=profile['mtu']
     token=secrets.token_hex(32)
     if mode=='awg':
@@ -49,17 +96,17 @@ def direct(profile, addresses, key):
                        preshared_key=psk,mtu=mtu,keepalive=0 if i else 25)+params
         elif mode in ('xdi','sni'):
             domain=dict(sni_domain=profile['visionDomain']) if mode=='sni' else {}
-            text=table('l3',carrier=mode,mode='listen' if i else 'dial',
+            text=table('l3',**l3,carrier=mode,mode='listen' if i else 'dial',
                        addr=f"{addresses[1]}:{profile['port']}",token=token,iface=dev,
                        local_ip=local+'/32',peer_ip=peer,mtu=mtu,**domain)
         elif mode=='masque':
             tls=dict(masque_cert='host.crt',masque_key='host.key') if i else dict(masque_ca='ca.crt',masque_server_name=addresses[1])
-            text=table('l3',carrier=mode,mode='listen' if i else 'dial',
+            text=table('l3',**l3,carrier=mode,mode='listen' if i else 'dial',
                        addr=f"{addresses[1]}:{profile['port']}",token=token,iface=dev,
                        masque_target=f"127.0.0.1:{49000+int(key[:8],16)%16000}",
                        local_ip=local+'/32',peer_ip=peer,mtu=mtu,**tls)
         elif mode in ('gre','ip6gre'):
-            text=table('l3',carrier=mode,mode='listen' if i else 'dial',
+            text=table('l3',**l3,carrier=mode,mode='listen' if i else 'dial',
                        addr=addresses[1-i],gre_local=addresses[i],iface=dev,
                        gre_key=int(token[:7],16) or 1,local_ip=local+'/32',peer_ip=peer,mtu=mtu)
         else:
@@ -72,7 +119,7 @@ def direct(profile, addresses, key):
     return files
 
 
-def https(mode,addresses,port,ports,tls,domain=None,*,bind="127.0.0.1"):
+def https(mode,addresses,port,ports,tls,domain=None,*,bind="127.0.0.1",preset="auto"):
     """Managed helpers only expose their authenticated listener, never a public proxy."""
     import uuid
     import base64
@@ -81,8 +128,8 @@ def https(mode,addresses,port,ports,tls,domain=None,*,bind="127.0.0.1"):
     local=f'127.0.0.1:{inner}'
     common=dict(transport='tcp',token=secrets.token_hex(32),peer_auth='required',
                 skip_optz=True,log_level='error')
-    configs=[table('server',bind_addr=local,ports=[f'{bind}:{a}={b}' for a,b in ports],**common),
-             table('client',remote_addr=local,**common)]
+    configs=[table('server',bind_addr=local,ports=[f'{bind}:{a}={b}' for a,b in ports],**common,**tuning("tcp",preset)),
+             table('client',remote_addr=local,**common,**tuning("tcp",preset,True))]
     options=[dict(listen=endpoint),dict(server=endpoint)]
     if mode=='native':
         shared=dict(username=secrets.token_hex(12),password=secrets.token_hex(24))

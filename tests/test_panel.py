@@ -756,7 +756,7 @@ class TestPanel(unittest.TestCase):
             click("Run selected tests")
             page.wait_for_selector(".ranking tbody tr:nth-child(2)")
             self.assertEqual(len(direct_requests),2)
-            self.assertTrue(all(x['direction']=='direct' and x['performance']=='balance' and 'id' not in x for x in direct_requests))
+            self.assertTrue(all(x['direction']=='direct' and x['performance']==('auto' if x['trial']=='backpack:tun/awg' else 'balance') and 'id' not in x for x in direct_requests))
             best=page.locator('.ranking tbody tr').first
             self.assertIn('52 Mbps',best.inner_text())
             self.assertIn('ICMP 11 ms',best.inner_text())

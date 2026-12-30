@@ -2494,16 +2494,20 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
  const source=t('Source','مبدأ'),destination=t('Destination','مقصد'),kind=t('Type','نوع')
  const forwarding=v=>v.portForward||(v.forward&&v.target&&v.forward!==v.target?v.forward+'='+v.target:String(v.forward||8080))
  const port=t('Tunnel port','پورت تونل'),forward=t('Port Forward','Port Forward · انتقال پورت'),lastError=t('Last error','آخرین خطا')
+ function usesPreset(v){
+  if(v.transport!=='tun')return true
+  return v.kind==='Backpack'?['xdi','sni','masque','gre','ip6gre'].includes(v.ipxProfile):!['gre','ipip'].includes(v.ipxProfile)
+ }
  function performanceCards(parent,value){
   const presets=box(parent,'performance-cards')
-  const options=[['balance','Balance',64],['turbo','Turbo',128],['aggressive','Aggressive',192],['auto',t('Engine default','پیش‌فرض موتور'),0]]
-  for(const [key,title,limit] of options){
+  const options=[['balance','Balance',t('Light load','کم‌مصرف')],['turbo','Turbo',t('Recommended','پیشنهادی')],['aggressive','Aggressive',t('More resources','مصرف بیشتر')],['auto',t('Engine default','پیش‌فرض موتور'),t('Automatic','خودکار')]]
+  for(const [key,title,description] of options){
    const label=add(presets,'label','')
    Object.assign(add(label,'input',''),{type:'radio',name:'performance',value:key,checked:key===value})
    add(label,'strong',title)
-   add(label,'small',limit?limit+' MiB':t('Automatic','خودکار'))
+   add(label,'small',description)
   }
-  add(parent,'p',t('Soft memory target for each Go engine. Balance uses a smaller budget. Higher targets allow more memory between garbage collections, without guaranteeing higher speeds.','هدف نرم حافظه برای هر موتور Go است. Balance بودجهٔ کمتری دارد. مقادیر بالاتر فضای بیشتری بین دفعات پاک‌سازی حافظه می‌دهند و تضمین سرعت بیشتر نیستند.'))
+  add(parent,'p',t('Backpack tunes connections, buffers or queues by protocol. AWG and kernel tunnels keep their defaults. Backhaul uses soft memory targets of 64, 128 or 192 MiB. Higher settings can use more memory without improving speed.','Backpack بسته به پروتکل، اتصال‌ها، بافرها یا صف‌ها را تنظیم می‌کند. AWG و تونل‌های کرنلی با پیش‌فرض خود اجرا می‌شوند. در Backhaul هدف مصرف حافظه ۶۴، ۱۲۸ یا ۱۹۲ مگابایت است. مصرف بیشتر لزوماً سرعت را افزایش نمی‌دهد.'))
   return options
  }
  function profile(id='',v={},fromResult=false){
@@ -2693,7 +2697,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
     const el=f.elements[name]
     el.parentElement.firstChild.textContent=(name==='tunLocal'?source:destination)+' · '+(ipxMode==='sit'?'IPv6':'IPv4')
    }
-   kernel=native&&!backpack
+   kernel=!usesPreset({kind:protocol.value,transport:method.value,ipxProfile:ipxMode})
    f.elements.mtu.min=direct?1280:576
    f.elements.mtu.max=direct?1380:kernel?1476:1500
    submit.textContent=restarting?t('Save and restart','ذخیره و راه‌اندازی مجدد'):canApply()?t('Save and start','ذخیره و شروع'):save
@@ -2969,7 +2973,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
      current.textContent=t('Testing','در حال تست')+' · '+name
      session.progress(fmt(index+1)+' / '+fmt(queue.length)+' · '+name)
      error.hidden=true
-     const result=await session.measure({...pair,...path,performance:trial?trialPreset:undefined,visionDomain:needsDomain(key)?httpsDomain:undefined,[trial?'trial':'id']:key})
+     const result=await session.measure({...pair,...path,performance:trial?(usesPreset(trials.get(key))?trialPreset:'auto'):undefined,visionDomain:needsDomain(key)?httpsDomain:undefined,[trial?'trial':'id']:key})
      if(session.stopping){current.textContent=session.failed?error.textContent:labels.stopped;return}
      if(result)ranked.push({...result,name,direction,version,address:path.pathAddress,trial:trial?key:''})
      else{
@@ -2988,7 +2992,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
        }
        if(trials.has(r.trial))action(cell,t('Create tunnel','ساخت تونل'),()=>{
         if(session.running)return
-        createFromTest({...pair,...trials.get(r.trial),visionDomain:needsDomain(r.trial)?httpsDomain:'',performance:trialPreset,direction:r.direction,port:pair.testPort||46123},true)
+        createFromTest({...pair,...trials.get(r.trial),visionDomain:needsDomain(r.trial)?httpsDomain:'',performance:usesPreset(trials.get(r.trial))?trialPreset:'auto',direction:r.direction,port:pair.testPort||46123},true)
        })
       }]),...failed])
      board.querySelectorAll('button').forEach(button=>button.disabled=true)
@@ -3047,8 +3051,8 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
      add(fixed,'p',t('Running tunnels retain their current settings.','تونل‌های فعال با تنظیمات فعلی خودشان تست می‌شوند.'))
      for(const el of active){
       const v=s.tunnels[el.value]
-      const kernel=v.kind==='Lightnet'&&['gre','ipip'].includes(v.ipxProfile)
-      add(fixed,'p',el.parentElement.textContent+' · '+(kernel?t('Kernel','کرنل'):options.find(o=>o[0]===(v.performance||'auto'))?.[1]))
+      const kernel=!usesPreset(v)
+      add(fixed,'p',el.parentElement.textContent+' · '+(kernel?t('Engine default','پیش‌فرض موتور'):options.find(o=>o[0]===(v.performance||'auto'))?.[1]))
      }
     }
    }

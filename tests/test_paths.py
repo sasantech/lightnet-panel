@@ -421,3 +421,52 @@ class Paths(unittest.TestCase):
         self.assertTrue(legacy['publicForward'])
         self.assertEqual(started['src']['server']['ports'],['8.8.8.8:8083=8083','8.8.8.8:8081=8081'])
         self.assertEqual(started['dst']['client']['remote_addr'],'8.8.8.8:46124')
+
+class BackpackPerformance(unittest.TestCase):
+    def pair(self,mode,preset):
+        import links,tomllib
+        cfg=dict(kind='Backpack',transport=mode,port=46123,forward=21000,target=22000,
+                 performance=preset,visionDomain='site.example')
+        return [tomllib.loads(f['backpack.toml'])[side] for f,side in zip(
+            links.credentials(cfg,['192.0.2.1','192.0.2.2'],'a'*24),('server','client'))]
+
+    def test_reverse_presets(self):
+        import bench_worker
+        for i,preset in enumerate(('balance','turbo','aggressive')):
+            self.assertEqual(bench_worker.performance_env(preset,'backpack'),{})
+            for mode in ('tcp','ws','wss','vision','native','xhttp'):
+                server,client=self.pair(mode,preset)
+                self.assertEqual(server['channel_size'],(1024,2048,4096)[i])
+                self.assertEqual(client['connection_pool'],(4,8,32)[i])
+                self.assertNotIn('mux_session',client)
+                self.assertNotIn('so_rcvbuf',server)
+            for mode in ('tcpmux','wsmux','wssmux','kcp','pck','xdi'):
+                server,client=self.pair(mode,preset)
+                plain=mode.endswith('mux')
+                self.assertEqual(server['mux_con'],client['mux_session'])
+                self.assertEqual(client['mux_session'],((8,8,4) if plain else (4,8,16))[i])
+                for side in (server,client):
+                    self.assertEqual(side['preset'],preset)
+                    self.assertEqual(side['mux_version'],1 if plain else 2)
+                    if not plain:
+                        self.assertEqual(side['kcp_parityshards'],2+i)
+                        self.assertEqual(side['kcp_sndwnd'],512<<i)
+            server,client=self.pair('quic',preset)
+            self.assertEqual(client['connection_pool'],(4,16,32)[i])
+            self.assertEqual(server['so_sndbuf'],(4,8,32)[i]<<20)
+        for side in self.pair('kcp','auto'):
+            self.assertNotIn('preset',side)
+            self.assertNotIn('kcp_sndwnd',side)
+
+    def test_benchmark_and_saved_profile_match(self):
+        import tomllib
+        with patch.object(probe,'stage',return_value=(None,None)) as stage, patch.object(probe,'engine'):
+            with probe.ExitStack() as stack:
+                probe.temporary(stack,'src','dst','192.0.2.1',21000,'backpack','kcp',22000,
+                                '192.0.2.2',performance='aggressive')
+            for call,key,expected in zip(stage.call_args_list,('server','client'),self.pair('kcp','aggressive')):
+                actual=tomllib.loads(call.args[3]['backpack.toml'])[key]
+                for field in ('token','ports','bind_addr','remote_addr'):
+                    actual.pop(field,None)
+                    expected.pop(field,None)
+                self.assertEqual(actual,expected)

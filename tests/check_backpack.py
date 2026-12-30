@@ -15,16 +15,18 @@ for mode in list(inventory.TRIAL_MODES['backpack'])+catalog['activeOnly']+['dire
         data.update(transport='tun',ipxProfile=mode,mtu=1360)
         if mode=='sit':
             data.update(tunLocal='fd00::1',tunRemote='fd00::2')
-    cfg=inventory.profile(data,hosts)
-    for files in links.credentials(cfg,addresses,'a'*24):
-        with tempfile.TemporaryDirectory() as d:
-            config=Path(d)/'backpack.toml'
-            config.touch(mode=0o600)
-            for name in ("ca.crt","host.crt","host.key"):
-                if name in files:
-                    (Path(d)/name).write_text(files[name])
-            config.write_text(files['backpack.toml'].replace('@BIN@',str(Path(sys.argv[2]).resolve())).replace('@CRED@',d+'/'))
-            result=subprocess.run([binary,'check','-c',config],cwd=d,capture_output=True,timeout=8)
-            if result.returncode:
-                raise RuntimeError(mode+' failed configuration validation')
-    print(label,'OK',flush=True)
+    for preset in ('auto','balance','turbo','aggressive'):
+        data['performance']=preset
+        cfg=inventory.profile(data,hosts)
+        for files in links.credentials(cfg,addresses,'a'*24):
+            with tempfile.TemporaryDirectory() as d:
+                config=Path(d)/'backpack.toml'
+                config.touch(mode=0o600)
+                for name in ("ca.crt","host.crt","host.key"):
+                    if name in files:
+                        (Path(d)/name).write_text(files[name])
+                config.write_text(files['backpack.toml'].replace('@BIN@',str(Path(sys.argv[2]).resolve())).replace('@CRED@',d+'/'))
+                result=subprocess.run([binary,'check','-c',config],cwd=d,capture_output=True,timeout=8)
+                if result.returncode:
+                    raise RuntimeError(mode+' '+preset+' failed configuration validation')
+        print(label,preset,'OK',flush=True)
