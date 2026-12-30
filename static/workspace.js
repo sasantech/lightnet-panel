@@ -3974,12 +3974,13 @@ function shell(ticket,id,host){
   hint.textContent=text
   feedback=setTimeout(()=>hint.textContent='',3500)
  }
- const copy=action(tools,t('Copy','کپی'),async()=>{
+ async function copySelection(){
   const text=term.getSelection()
   if(!text)return
   try{await navigator.clipboard.writeText(text);message(t('Copied','کپی شد'))}
   catch{message(t('Use Ctrl+Shift+C','از Ctrl+Shift+C استفاده کنید'))}
- })
+ }
+ const copy=action(tools,t('Copy','کپی'),copySelection)
  copy.disabled=true
  term.onSelectionChange(()=>copy.disabled=!term.hasSelection())
  async function paste(text){
@@ -3997,10 +3998,42 @@ function shell(ticket,id,host){
   e.preventDefault();e.stopPropagation()
   paste(e.clipboardData?.getData('text/plain'))
  },true)
- const pasteButton=action(tools,t('Paste','چسباندن'),async()=>{
+ async function pasteClipboard(){
   try{await paste(await navigator.clipboard.readText())}
   catch{message(t('Use Ctrl+Shift+V','از Ctrl+Shift+V استفاده کنید'));focus()}
+ }
+ const pasteButton=action(tools,t('Paste','چسباندن'),pasteClipboard)
+ // Keep touch, modifier clicks, scrollbars and mouse-aware programs native.
+ let gesture,clickTimer
+ const mouseEvents=new AbortController()
+ const cancelClick=()=>{clearTimeout(clickTimer);gesture=null}
+ screen.addEventListener('pointerdown',e=>{
+  cancelClick()
+  if(e.pointerType!=='mouse'||e.button!==0||e.ctrlKey||e.altKey||e.metaKey||e.shiftKey||
+     !e.target.closest('.xterm-screen')||term.modes.mouseTrackingMode!=='none')return
+  gesture={x:e.clientX,y:e.clientY,id:e.pointerId}
+ },true)
+ screen.addEventListener('pointermove',e=>{
+  if(gesture&&Math.hypot(e.clientX-gesture.x,e.clientY-gesture.y)>3)gesture.dragged=true
  })
+ document.addEventListener('pointerup',e=>{
+  if(!gesture||gesture.id!==e.pointerId)return
+  const down=gesture
+  gesture=null
+  if(!dialog.open||activeTerminal!==tab)return
+  if(term.hasSelection()){copySelection();return}
+  if(down.dragged||!screen.contains(e.target)||!e.target.closest('.xterm-screen')||
+     Math.hypot(e.clientX-down.x,e.clientY-down.y)>3)return
+  // Allow a second click to select a word before reading the clipboard.
+  clickTimer=setTimeout(()=>{
+   if(!ended&&!disconnected&&dialog.open&&activeTerminal===tab&&!term.hasSelection()&&
+      screen.contains(document.activeElement)&&term.modes.mouseTrackingMode==='none')pasteClipboard()
+  },350)
+ },{signal:mouseEvents.signal})
+ screen.addEventListener('pointercancel',cancelClick)
+ screen.addEventListener('focusout',cancelClick)
+ screen.addEventListener('keydown',cancelClick,true)
+ dialog.addEventListener('close',cancelClick,{signal:mouseEvents.signal})
  action(tools,t('Clear screen','پاک کردن صفحه'),()=>{term.clear();focus()})
  const smaller=action(tools,'A−',()=>zoom(-1))
  const font=add(tools,'small','14 px')
@@ -4057,6 +4090,8 @@ function shell(ticket,id,host){
  viewport?.addEventListener('resize',resize)
  viewport?.addEventListener('scroll',resize)
  function dispose(){
+  cancelClick()
+  mouseEvents.abort()
   terminalTabs.delete(id)
   panel.remove()
   button.remove()
