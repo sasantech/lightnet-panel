@@ -2498,9 +2498,10 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   if(v.transport!=='tun')return true
   return v.kind==='Backpack'?['xdi','sni','masque','gre','ip6gre'].includes(v.ipxProfile):!['gre','ipip'].includes(v.ipxProfile)
  }
- function performanceCards(parent,value){
+ function performanceCards(parent,value,compare=false){
   const presets=box(parent,'performance-cards')
   const options=[['balance','Balance',t('Light load','کم‌مصرف')],['turbo','Turbo',t('Recommended','پیشنهادی')],['aggressive','Aggressive',t('More resources','مصرف بیشتر')],['auto',t('Engine default','پیش‌فرض موتور'),t('Automatic','خودکار')]]
+  if(compare)options.unshift(['compare','Auto',t('Compare all three','مقایسهٔ هر سه')])
   for(const [key,title,description] of options){
    const label=add(presets,'label','')
    Object.assign(add(label,'input',''),{type:'radio',name:'performance',value:key,checked:key===value})
@@ -2829,7 +2830,10 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   Object.assign(testPort,{name:'testPort',type:'number',min:1024,max:65535,step:1,placeholder:'46123',dir:'ltr'})
   const notice=add(selection,'small','')
   const presetBox=box(performanceStep,'test-presets')
-  const options=performanceCards(presetBox,'turbo')
+  const options=performanceCards(presetBox,'turbo',true)
+  const autoHint=add(presetBox,'small',t('Auto runs each supported protocol three times. Score: 60% speed, 40% tunnel RTT. Fixed and active tunnels run once.','Auto هر پروتکل قابل تنظیم را سه بار تست می‌کند. امتیاز از ۶۰٪ سرعت و ۴۰٪ تأخیر تونل محاسبه می‌شود. حالت‌های ثابت و تونل‌های فعال یک بار تست می‌شوند.'))
+  autoHint.hidden=true
+  presetBox.addEventListener('change',()=>autoHint.hidden=chosen()!=='compare')
   quick.append(presetBox)
   const chosen=()=>presetBox.querySelector(':checked').value
   const fixed=box(performanceStep,'fixed-profiles')
@@ -2917,6 +2921,8 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    if(httpsDomain===null)return
    const selected=quickRun?[...trials.keys()].filter(key=>httpsDomain||!needsDomain(key)).map(key=>({key,trial:true})):
     [...choices.querySelectorAll('input:checked')].map(el=>({key:el.value,trial:!!el.dataset.trial,label:el.parentElement.textContent}))
+   const trialPreset=chosen()
+   const comparing=trialPreset==='compare'&&!presetBox.hidden
    const queue=[]
    for(const version of versions){
     for(const direction of quickRun?['reverse','direct']:[directionChoice]){
@@ -2925,13 +2931,14 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
        const direct=trials.get(item.key).transport==='tun'
        if(direct!==(direction==='direct')||!supports(item.key,version))continue
       }else if(version!==versions[0])continue
-      queue.push({...item,direction:item.trial?direction:undefined,version:item.trial?version:null})
+      const presets=!item.trial?[undefined]:!usesPreset(trials.get(item.key))?['auto']:
+       comparing?['balance','turbo','aggressive']:[trialPreset]
+      for(const preset of presets)queue.push({...item,preset,direction:item.trial?direction:undefined,version:item.trial?version:null})
      }
     }
    }
    if(!queue.length){notify(messages.testsOff,'failure');return}
    const pair={source:from.value,destination:to.value}
-   const trialPreset=chosen()
    overview.textContent=(quickRun?'Reverse + Direct':directionNames[directionChoice])+' · '+fmt(queue.length)+(presetBox.hidden?'':' · '+options.find(o=>o[0]===trialPreset)[1])
    showStep(3)
    back.hidden=true
@@ -2950,7 +2957,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
     const current=add(results,'p',''),board=box(results,'ranking')
     const paths=new Map()
     progress.textContent=''
-    for(const [index,{key,trial,label,direction,version}] of queue.entries()){
+    for(const [index,{key,trial,label,direction,version,preset}] of queue.entries()){
      const pathKey=version+'-'+direction
      const path=version?{pathVersion:version,sourceAddress:addressFor(version),direction}:{}
      if(!paths.has(pathKey)){
@@ -2969,22 +2976,29 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
      }
      if(!paths.get(pathKey))continue
      if(version&&paths.get(pathKey).address)path.pathAddress=paths.get(pathKey).address
-     const name=(version?'IPv'+version+' · ':'')+(trial?trials.get(key).name:label)+(direction?' · '+directionNames[direction]:'')
+     const name=(version?'IPv'+version+' · ':'')+(trial?trials.get(key).name:label)+(direction?' · '+directionNames[direction]:'')+
+      (trial?' · '+options.find(o=>o[0]===preset)[1]:'')
      current.textContent=t('Testing','در حال تست')+' · '+name
      session.progress(fmt(index+1)+' / '+fmt(queue.length)+' · '+name)
      error.hidden=true
-     const result=await session.measure({...pair,...path,performance:trial?(usesPreset(trials.get(key))?trialPreset:'auto'):undefined,visionDomain:needsDomain(key)?httpsDomain:undefined,[trial?'trial':'id']:key})
+     const result=await session.measure({...pair,...path,performance:preset,visionDomain:needsDomain(key)?httpsDomain:undefined,[trial?'trial':'id']:key})
      if(session.stopping){current.textContent=session.failed?error.textContent:labels.stopped;return}
-     if(result)ranked.push({...result,name,direction,version,address:path.pathAddress,trial:trial?key:''})
+     if(result)ranked.push({...result,name,preset,direction,version,address:path.pathAddress,trial:trial?key:''})
      else{
       const noResponse=error.textContent===messages.noPath&&trial
       const hint=noResponse?t('No verified response. Check the source port and peer access.','پاسخ معتبر دریافت نشد. پورت مبدأ و دسترسی سرور مقابل را بررسی کنید.'):error.textContent
       failed.push(['—',name,hint||t('Failed','ناموفق'),'—',''])
      }
-     ranked.sort((a,b)=>b.mbps-a.mbps||a.ms-b.ms)
+     if(comparing&&ranked.length){
+      // ICMP measures the underlying path. RTT measures this tunnel and preset.
+      const peak=Math.max(Number.EPSILON,...ranked.map(r=>r.mbps))
+      const fastest=Math.min(...ranked.map(r=>r.ms))
+      for(const r of ranked)r.score=60*r.mbps/peak+40*(1+fastest)/(1+r.ms)
+     }
+     ranked.sort((a,b)=>(comparing?b.score-a.score:0)||b.mbps-a.mbps||a.ms-b.ms)
      board.replaceChildren()
      table(board,['#',kind,t('Download','دانلود'),'RTT',''],[
-      ...ranked.map((r,i)=>[i+1,r.name,r.mbps+' Mbps',r.ms+' ms'+(r.ping!=null?' · ICMP '+r.ping+' ms':''),cell=>{
+      ...ranked.map((r,i)=>[i+1,comparing?r.name+' · '+t('Score','امتیاز')+' '+r.score.toFixed(1)+'/100':r.name,r.mbps+' Mbps',r.ms+' ms'+(r.ping!=null?' · ICMP '+r.ping+' ms':''),cell=>{
        const listener=s.servers[r.direction==='reverse'?from.value:to.value]
        if((r.address&&r.address!==listener.address)||(r.version===6&&r.trial!=='backpack:tun/ip6gre')){
         add(cell,'small',t('Test address only','فقط آدرس تست'))
@@ -2992,7 +3006,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
        }
        if(trials.has(r.trial))action(cell,t('Create tunnel','ساخت تونل'),()=>{
         if(session.running)return
-        createFromTest({...pair,...trials.get(r.trial),visionDomain:needsDomain(r.trial)?httpsDomain:'',performance:usesPreset(trials.get(r.trial))?trialPreset:'auto',direction:r.direction,port:pair.testPort||46123},true)
+        createFromTest({...pair,...trials.get(r.trial),visionDomain:needsDomain(r.trial)?httpsDomain:'',performance:r.preset,direction:r.direction,port:pair.testPort||46123},true)
        })
       }]),...failed])
      board.querySelectorAll('button').forEach(button=>button.disabled=true)
@@ -3001,7 +3015,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
      if(stop){current.textContent=messages.cleanup;return}
     }
     if(ranked.length)notify(t('Tunnel tests complete','آزمون تونل‌ها تمام شد'))
-    current.textContent=ranked.length?t('Best measured','بهترین نتیجه')+' · '+ranked[0].name:''
+    current.textContent=ranked.length?t('Best measured','بهترین نتیجه')+' · '+ranked[0].name+' · '+ranked[0].mbps+' Mbps · '+ranked[0].ms+' ms':''
    }finally{session.finish();back.hidden=false;controls.forEach(el=>el.disabled=false);pickers.forEach(el=>el.inert=false)}
   })
   run.dataset.testRun='1'

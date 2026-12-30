@@ -716,6 +716,15 @@ class TestPanel(unittest.TestCase):
             click('Start test')
             page.wait_for_selector('.ranking tbody tr:nth-child(8)')
             self.assertEqual([x['pathVersion'] for x in quick_calls],[6]*10)
+            page.click('#test-window .wizard-back')
+            quick_calls.clear()
+            page.check('[name=performance][value=compare]')
+            click('Start test')
+            page.wait_for_selector('.ranking tbody tr:nth-child(24)')
+            self.assertEqual(len(quick_calls),26)
+            for key in {x['trial'] for x in quick_calls if 'trial' in x}:
+                self.assertEqual([x['performance'] for x in quick_calls if x.get('trial')==key],
+                                 ['balance','turbo','aggressive'])
             page.unroute("**/api/pathTest",quick_probe)
             page.click('#test-window .wizard-back')
             page.click('[data-path="6"]')
@@ -897,9 +906,26 @@ class TestPanel(unittest.TestCase):
             page.check('input[value="backpack:quic"]')
             page.fill("[name=testPort]","47659")
             page.click('#test-window .wizard-next')
-            page.check('[name=performance][value=balance]')
+            compared=[]
+            def compare_probe(route):
+                payload=route.request.post_data_json
+                if not payload.get('trial'):
+                    return route.fulfill(json={'data':{'ping':16}})
+                compared.append(payload['performance'])
+                speed,ms={'balance':(45,8),'turbo':(95,10),'aggressive':(100,90)}[payload['performance']]
+                route.fulfill(json={'data':{'mbps':speed,'ms':ms,'ping':16}})
+            page.route("**/api/pathTest",compare_probe)
+            page.check('[name=performance][value=compare]')
             click("Run selected tests")
-            page.locator(".ranking tbody tr").first.get_by_role("button",name="Create tunnel").click()
+            page.wait_for_selector('.ranking tbody tr:nth-child(3)')
+            self.assertEqual(compared,['balance','turbo','aggressive'])
+            winner=page.locator(".ranking tbody tr").first
+            self.assertIn('Turbo',winner.inner_text())
+            self.assertIn('Score',winner.inner_text())
+            winner.get_by_role("button",name="Create tunnel").click()
+            page.unroute("**/api/pathTest",compare_probe)
+            self.assertTrue(page.is_checked('[name=performance][value=turbo]'))
+            self.assertEqual(page.input_value("[name=port]"),"47659")
             self.assertEqual(page.input_value("[name=kind]"),"Backpack")
             self.assertEqual(page.input_value("[name=transport]"),"quic")
             self.assertEqual(page.input_value("[name=direction]:checked"),"reverse")

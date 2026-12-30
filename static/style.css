@@ -882,6 +882,7 @@ dialog:has(.tunnel-wizard){width:min(720px,96vw)}
 #test-window .path-switch button{background:transparent;color:var(--muted);border:1px solid transparent;margin:0;padding:6px 3px;line-height:1.3}
 #test-window .path-switch button:is(:hover,[aria-pressed=true]){background:var(--surface);color:var(--text);border-color:var(--edge)}
 .quick-paths label{margin:0;min-width:0}
+.test-presets .performance-cards label:first-child{grid-column:1/-1}
 .quick-paths .performance-cards{grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
 .quick-paths .performance-cards label{padding:9px 3px;display:flex;flex-direction:column;align-items:center;font-size:12px;gap:2px;text-align:center}
 .quick-paths .performance-cards input{position:absolute;opacity:0}
