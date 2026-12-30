@@ -717,6 +717,7 @@ function workspace(s){
  }
  const serverFilters={}
  update(s)
+ resumeTerminals()
  if(s.liveFrame)subscribeStatus(display,s.liveFrame)
  setTimeout(checkImported,0)
  let timer,busy=false,queued=false,delay=1500
@@ -1834,8 +1835,6 @@ function serverPage(s,monitor,signal,filtersState){
  const tools=box(root,'tools')
  action(tools,addServer,()=>serverForm(monitor,s.sshIdentities||{})).className='primary'
  action(tools,t('Import servers','ورود از سرویس ابری'),()=>location.hash='accounts')
- terminalButton=action(tools,'',()=>showTerminal(activeTerminal))
- updateTerminalButton()
  const rows=entries(s.servers).map(([id,v])=>[id,{...v,country:v.sshCountry||v.country}])
  const waiting=rows.filter(([,v])=>(v.pendingSince||v.deletingSince)&&Date.now()/1000-(v.deletingSince||v.pendingSince)<900).map(([id])=>id)
  let selectedCountry=''
@@ -3851,7 +3850,7 @@ Object.assign(messages,{
  busySSH:t('Close an existing terminal first.','ابتدا یکی از ترمینال‌ها را ببندید.')
 })
 function access(id,terminal,onConnected,host){
- return commit(terminal?'terminal':'ssh',{id},result=>{
+ return commit(terminal?'terminal':'ssh',terminal?{id,workspace:terminalWorkspace()}:{id},result=>{
   if(terminal)return shell(result.ticket,id,host)
   notify(t('SSH successful','اتصال SSH موفق بود')+' · '+(result.country?countryName(result.country):t('Country unknown','کشور نامشخص')))
   onConnected()
@@ -3859,10 +3858,44 @@ function access(id,terminal,onConnected,host){
 }
 const terminalTabs=new Map()
 let terminalWindow,terminalButton,terminalHosts={},activeTerminal
+function terminalWorkspace(){
+ return sessionStorage.terminalWorkspace ||= crypto.randomUUID()
+}
 function updateTerminalButton(){
- if(!terminalButton)return
- terminalButton.hidden=!terminalTabs.size
- terminalButton.textContent=t('Terminals','ترمینال‌ها')+' · '+fmt(terminalTabs.size)
+ const visible=!!terminalWindow?.dialog.open
+ if(!terminalButton){
+  terminalButton=action(document.body,'',()=>showTerminal(activeTerminal))
+  terminalButton.className='terminal-launch'
+  add(terminalButton,'span','>_').dir='ltr'
+  add(terminalButton,'small','')
+ }
+ terminalButton.hidden=visible||!terminalTabs.size
+ terminalButton.title=t('Terminals','ترمینال‌ها')+' · '+fmt(terminalTabs.size)
+ terminalButton.setAttribute('aria-label',terminalButton.title)
+ terminalButton.lastChild.textContent=fmt(terminalTabs.size)
+ if(!terminalTabs.size){delete sessionStorage.terminalView;return}
+ sessionStorage.terminalView=JSON.stringify({visible,active:activeTerminal.id,full:terminalWindow.dialog.classList.contains('term-full')})
+}
+async function resumeTerminals(){
+ if(!sessionStorage.terminalWorkspace||!sessionStorage.terminalView)return
+ // A duplicated browser tab inherits sessionStorage. Only reloads should reclaim a PTY.
+ if(performance.getEntriesByType('navigation')[0]?.type==='navigate'){
+  delete sessionStorage.terminalWorkspace
+  delete sessionStorage.terminalView
+  return
+ }
+ const view=JSON.parse(sessionStorage.terminalView)
+ const result=await api('terminalIO',{resume:terminalWorkspace()},false,true)
+ if(!result||terminalTabs.size)return
+ for(const item of result.tabs){
+  const host=terminalHosts[item.id]
+  if(host)shell(item.ticket,item.id,host,item)
+ }
+ if(!terminalWindow){delete sessionStorage.terminalView;return}
+ activeTerminal=terminalTabs.get(view.active)||terminalTabs.values().next().value
+ if(view.full)terminalWindow.expand.click()
+ if(view.visible)showTerminal(activeTerminal)
+ else updateTerminalButton()
 }
 function openTerminal(id){
  const tab=terminalTabs.get(id)
@@ -3871,7 +3904,7 @@ function openTerminal(id){
  if(host)return access(id,true,null,host)
 }
 function showTerminal(tab){
- const {dialog,list,picker,title}=terminalWindow
+ const {dialog,picker,title}=terminalWindow
  activeTerminal=tab
  for(const item of terminalTabs.values()){
   const selected=item===tab
@@ -3886,7 +3919,7 @@ function showTerminal(tab){
    picker.add(new Option((v.label||v.name||v.address)+' · '+v.address,id))
  }
  picker.disabled=picker.length===1
- if(!dialog.open)openWindow(dialog)
+ if(!dialog.open)dialog.showModal()
  dialog.setAttribute('aria-label',dialog.querySelector('h2').textContent)
  tab.button.scrollIntoView({block:'nearest',inline:'nearest'})
  tab.activate()
@@ -3896,6 +3929,8 @@ function makeTerminalWindow(){
  const dialog=add(document.body,'dialog','')
  dialog.className='terminal'
  const title=add(add(dialog,'h2',t('Terminal','ترمینال')+' · '),'bdi','')
+ title.parentElement.hidden=true
+ dialog.classList.add('large-window')
  const bar=box(dialog,'term-bar')
  const list=box(bar,'term-tabs')
  list.setAttribute('role','tablist')
@@ -3907,7 +3942,25 @@ function makeTerminalWindow(){
   const delta=(e.key==='ArrowRight')!==fa?1:-1
   showTerminal(tabs[(tabs.indexOf(activeTerminal)+delta+tabs.length)%tabs.length])
  }
- const picker=add(bar,'select','')
+ const plus=box(bar,'term-add')
+ add(plus,'span','+')
+ const picker=add(plus,'select','')
+ const expand=action(bar,'⛶',()=>{
+  const full=dialog.classList.toggle('term-full')
+  expand.textContent=full?'⤢':'⛶'
+  expand.title=full?t('Restore size','اندازهٔ قبلی'):t('Full screen','تمام‌صفحه')
+  expand.setAttribute('aria-label',expand.title)
+  expand.setAttribute('aria-pressed',String(full))
+  updateTerminalButton()
+  activeTerminal?.focus()
+ })
+ expand.className='term-expand'
+ expand.title=t('Full screen','تمام‌صفحه')
+ expand.setAttribute('aria-label',expand.title)
+ const hide=action(bar,'−',()=>dialog.close())
+ hide.title=t('Hide','مخفی کردن')
+ hide.setAttribute('aria-label',hide.title)
+ dialog.onclose=updateTerminalButton
  picker.setAttribute('aria-label',t('Open another server','باز کردن سرور دیگر'))
  picker.onchange=async()=>{
   const id=picker.value
@@ -3917,9 +3970,9 @@ function makeTerminalWindow(){
   try{await openTerminal(id)}
   finally{picker.disabled=picker.length===1}
  }
- return {dialog,list,picker,title}
+ return {dialog,list,picker,title,expand}
 }
-function shell(ticket,id,host){
+function shell(ticket,id,host,resume){
  if(!terminalWindow)terminalWindow=makeTerminalWindow()
  const {dialog,list}=terminalWindow
  const previous=terminalTabs.get(id)
@@ -3927,15 +3980,19 @@ function shell(ticket,id,host){
  const panel=box(dialog,'term-panel')
  panel.id='term-panel-'+id
  panel.setAttribute('role','tabpanel')
- const button=action(list,'',()=>showTerminal(tab))
+ const group=box(list,'term-tab')
+ const closeTab=action(group,'×',()=>disconnectTab())
+ const button=action(group,'',()=>showTerminal(tab))
  button.setAttribute('role','tab')
  button.setAttribute('aria-controls',panel.id)
  button.title=host.address
  const dot=add(button,'i','')
  const label=host.label||host.name||host.address
+ closeTab.title=t('Disconnect','قطع اتصال')+' · '+label
+ closeTab.setAttribute('aria-label',closeTab.title)
  add(button,'bdi',label)
  panel.setAttribute('aria-label',label)
- const tab={panel,button,label,dispose,activate(){
+ const tab={id,panel,button,label,dispose,focus,activate(){
   resize()
   if(!initialized){term.open(screen);initialized=true}
   fit.fit()
@@ -4003,38 +4060,24 @@ function shell(ticket,id,host){
   catch{message(t('Use Ctrl+Shift+V','از Ctrl+Shift+V استفاده کنید'));focus()}
  }
  const pasteButton=action(tools,t('Paste','چسباندن'),pasteClipboard)
- // Keep touch, modifier clicks, scrollbars and mouse-aware programs native.
- let gesture,clickTimer
  const mouseEvents=new AbortController()
- const cancelClick=()=>{clearTimeout(clickTimer);gesture=null}
+ let selecting=false
  screen.addEventListener('pointerdown',e=>{
-  cancelClick()
-  if(e.pointerType!=='mouse'||e.button!==0||e.ctrlKey||e.altKey||e.metaKey||e.shiftKey||
-     !e.target.closest('.xterm-screen')||term.modes.mouseTrackingMode!=='none')return
-  gesture={x:e.clientX,y:e.clientY,id:e.pointerId}
+  selecting=e.pointerType==='mouse'&&e.button===0&&term.modes.mouseTrackingMode==='none'
  },true)
- screen.addEventListener('pointermove',e=>{
-  if(gesture&&Math.hypot(e.clientX-gesture.x,e.clientY-gesture.y)>3)gesture.dragged=true
- })
- document.addEventListener('pointerup',e=>{
-  if(!gesture||gesture.id!==e.pointerId)return
-  const down=gesture
-  gesture=null
-  if(!dialog.open||activeTerminal!==tab)return
-  if(term.hasSelection()){copySelection();return}
-  if(down.dragged||!screen.contains(e.target)||!e.target.closest('.xterm-screen')||
-     Math.hypot(e.clientX-down.x,e.clientY-down.y)>3)return
-  // Allow a second click to select a word before reading the clipboard.
-  clickTimer=setTimeout(()=>{
-   if(!ended&&!disconnected&&dialog.open&&activeTerminal===tab&&!term.hasSelection()&&
-      screen.contains(document.activeElement)&&term.modes.mouseTrackingMode==='none')pasteClipboard()
-  },350)
+ screen.addEventListener('pointercancel',()=>selecting=false)
+ document.addEventListener('pointerup',()=>{
+  if(selecting&&dialog.open&&activeTerminal===tab&&term.hasSelection())copySelection()
+  selecting=false
  },{signal:mouseEvents.signal})
- screen.addEventListener('pointercancel',cancelClick)
- screen.addEventListener('focusout',cancelClick)
- screen.addEventListener('keydown',cancelClick,true)
- dialog.addEventListener('close',cancelClick,{signal:mouseEvents.signal})
- action(tools,t('Clear screen','پاک کردن صفحه'),()=>{term.clear();focus()})
+ screen.addEventListener('contextmenu',e=>{
+  if(e.shiftKey||e.ctrlKey||e.altKey||e.metaKey||e.button!==2||
+     e.pointerType==='touch'||term.modes.mouseTrackingMode!=='none'||!e.target.closest('.xterm-screen'))return
+  e.preventDefault()
+  e.stopPropagation()
+  if(!disconnected)pasteClipboard()
+ },true)
+ action(tools,t('Clear screen','پاک کردن صفحه'),()=>{term.clear();clearHistory=true;focus()})
  const smaller=action(tools,'A−',()=>zoom(-1))
  const font=add(tools,'small','14 px')
  const larger=action(tools,'A+',()=>zoom(1))
@@ -4047,25 +4090,20 @@ function shell(ticket,id,host){
   smaller.disabled=n===10;larger.disabled=n===24
   fit.fit();focus()
  }
- const expand=action(tools,t('Full screen','تمام‌صفحه'),()=>{
-  const full=dialog.classList.toggle('term-full')
-  expand.textContent=full?t('Restore size','اندازهٔ قبلی'):t('Full screen','تمام‌صفحه')
-  expand.setAttribute('aria-pressed',String(full))
-  focus()
- })
+ controls.prepend(top)
+ controls.append(tools)
  const reconnect=action(controls,t('Reconnect','اتصال مجدد'),async()=>access(id,true,null,terminalHosts[id]||host))
  reconnect.hidden=true
- action(controls,t('Disconnect','قطع اتصال'),()=>{
+ function disconnectTab(){
   dispose()
-  if(terminalTabs.size)showTerminal([...terminalTabs.values()].at(-1))
+  if(terminalTabs.size)showTerminal(activeTerminal===tab?[...terminalTabs.values()].at(-1):activeTerminal)
   else{
    dialog.close()
    dialog.remove()
    terminalWindow=activeTerminal=null
    updateTerminalButton()
   }
- }).className='danger'
- action(controls,t('Hide','مخفی کردن'),()=>dialog.close())
+ }
  function send(data){
   if(ended||disconnected)return
   pending+=data
@@ -4074,7 +4112,10 @@ function shell(ticket,id,host){
  for(const [key,value] of [['Ctrl+C','\x03'],['Tab','\t'],['Esc','\x1b'],['←','\x1b[D'],['↑','\x1b[A'],['↓','\x1b[B'],['→','\x1b[C'],['Home','\x1b[H'],['End','\x1b[F'],['Ctrl+L','\x0c'],['Enter','\r']]){
   action(keys,key,()=>{send(value);focus()})
  }
- term.onData(send)
+ let clearHistory=false
+ if(resume?.output){
+  term.write(Uint8Array.from(atob(resume.output),ch=>ch.charCodeAt(0)),()=>{if(!ended)term.onData(send)})
+ }else term.onData(send)
  term.onResize(({cols,rows})=>{
   size={cols:Math.min(cols,500),rows:Math.min(rows,200)}
   dimensions.textContent=size.cols+' × '+size.rows
@@ -4090,11 +4131,10 @@ function shell(ticket,id,host){
  viewport?.addEventListener('resize',resize)
  viewport?.addEventListener('scroll',resize)
  function dispose(){
-  cancelClick()
   mouseEvents.abort()
   terminalTabs.delete(id)
   panel.remove()
-  button.remove()
+  group.remove()
   ended=true
   clearTimeout(timer);clearTimeout(feedback)
   viewport?.removeEventListener('resize',resize)
@@ -4108,6 +4148,7 @@ function shell(ticket,id,host){
   inFlight=true
   const limit=/[\uD800-\uDBFF]/.test(pending[15999]||'')?15999:16000
   const data={ticket,input:pending.slice(0,limit),...size}
+  if(clearHistory){data.clear=true;clearHistory=false}
   size={}
   pending=pending.slice(data.input.length)
   const result=await api('terminalIO',data,false,true)
@@ -4127,7 +4168,7 @@ function shell(ticket,id,host){
   if(!light.classList.contains('online'))showState('online',t('Connected','متصل'))
   timer=setTimeout(poll,pending?0:dialog.open&&activeTerminal===tab?120:result.output?300:1500)
  }
- showTerminal(tab)
+ if(resume){panel.hidden=true;poll()}else showTerminal(tab)
 }
 
 function monitorInventory(root,sync,onMetrics,background){

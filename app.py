@@ -379,7 +379,7 @@ def dispatch(op, d, state, tokens, db):
             db.execute("delete from config where k=?", (ticket,))
             db.commit()
             return ssh.open_session(app.config["DATA"],key,server,tokens,None,False,None,monitor=ssh.reboot)
-        return ssh.open_session(app.config["DATA"],key,server,tokens,session["csrf"],op=="terminal",confirm)
+        return ssh.open_session(app.config["DATA"],key,server,tokens,session["csrf"],op=="terminal",confirm,workspace=d.get("workspace"))
     if op == "export":
         return dict(file=pack(state, d["password"]))
     if op == "restore":

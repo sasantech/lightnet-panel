@@ -96,7 +96,7 @@ def reap():
         disconnect(expired=True)
 
 
-def open_session(directory,sid,server,tokens,owner,terminal,confirm,monitor=None):
+def open_session(directory,sid,server,tokens,owner,terminal,confirm,monitor=None,workspace=None):
     access = read_access(directory,sid,server,tokens)
     if monitor and not access.get("pin"):
         raise Failure("unverified")
@@ -148,7 +148,10 @@ def open_session(directory,sid,server,tokens,owner,terminal,confirm,monitor=None
         server.update(sshCountry=country,sshChecked=int(time.time()))
         if not terminal:
             return dict(country=country)
+        check(workspace is None or isinstance(workspace,str) and len(workspace)==36)
         channel=transport.open_session(timeout=6)
+        channel.panel_workspace=workspace
+        channel.panel_output=bytearray()
         channel.get_pty(term="xterm-256color")
         channel.invoke_shell()
         channel.settimeout(3)
@@ -176,6 +179,14 @@ def open_session(directory,sid,server,tokens,owner,terminal,confirm,monitor=None
 
 
 def exchange(owner,data):
+    if "resume" in data:
+        workspace=data["resume"]
+        check(isinstance(workspace,str) and len(workspace)==36)
+        with _lock:
+            disconnect(expired=True)
+            return dict(tabs=[dict(ticket=ticket,id=sid,output=base64.b64encode(channel.panel_output).decode())
+                              for ticket,(who,sid,channel,_) in _sessions.items()
+                              if who==owner and channel.panel_workspace==workspace and not channel.closed])
     ticket=data["ticket"]
     with _lock:
         row=_sessions.get(ticket)
@@ -194,6 +205,12 @@ def exchange(owner,data):
             check(len(data["input"])<=32768)
             channel.sendall(data["input"].encode())
         output=channel.recv(65536) if channel.recv_ready() else b""
+        with _lock:
+            if data.get("clear"):
+                channel.panel_output.clear()
+            if output:
+                channel.panel_output.extend(output)
+                del channel.panel_output[:-131072]
         return dict(output=base64.b64encode(output).decode(),closed=channel.closed and not channel.recv_ready())
     except (OSError,EOFError,paramiko.SSHException):
         disconnect(owner,sid)
