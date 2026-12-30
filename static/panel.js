@@ -5,6 +5,8 @@ const $ = s => document.querySelector(s)
 const messages = {
   denied:t('Sign-in failed','ورود ناموفق بود'),
   rate:t('Rate limit reached. Try again later.','تعداد درخواست‌ها زیاد است. کمی بعد دوباره تلاش کنید.'),
+  backupRunning:t('Stop all tunnels before restoring a backup.','قبل از بازیابی بکاپ، همهٔ تونل‌ها را متوقف کنید.'),
+  backupUnavailable:t('Automatic backup unavailable. Check the backup service and file.','بکاپ خودکار در دسترس نیست. سرویس بکاپ و فایل را بررسی کنید.'),
   backupSize:t('Backup exceeds the restore limit.','حجم بکاپ از حد مجاز بازیابی بیشتر است.'),
   invalid:t('Check the input and try again.','ورودی را بررسی و دوباره تلاش کنید.'),
   label:t('Enter a name of 1–80 characters.','نام باید بین ۱ تا ۸۰ نویسه باشد.'),
@@ -90,6 +92,7 @@ sessionStorage.removeItem('tunnelApplyError')
 if(applyFailure)setTimeout(()=>notify(messages[applyFailure]||t('Could not apply tunnel settings. Check the tunnel status.','اعمال تنظیمات ناموفق بود. وضعیت تونل را بررسی کنید.'),'failure'),0)
 function apiNotice(op,payload,result){
  if(result.confirm)return
+ if(op==='autoBackup'&&payload.action==='restore')sessionStorage.panelFlash='restore'
  if(op==='note'&&payload.action==='delete')return notify(t('Note deleted','یادداشت حذف شد'))
  if(op==='tunnel'&&payload.apply){
   if(result.data?.error)sessionStorage.tunnelApplyError=result.data.error
@@ -397,7 +400,120 @@ if ($('#backup')) $('#backup').onsubmit = async e => {
   }else file=(await archive.text()).trim()
   const payload={password,file}
   if(JSON.stringify(payload).length>8*1024*1024-256)return notify(messages.backupSize,'failure')
-  const preview = await api('restore',payload,true)
+  await previewBackup('restore',payload)
+}
+function backupPrompt(title,detail,accept){
+ const dialog=add(document.body,'dialog','')
+ dialog.className='panel-question backup-dialog'
+ const form=add(dialog,'form','')
+ add(form,'h2',title)
+ add(form,'p',detail).dir='auto'
+ const input=add(add(form,'label',t('Admin password','رمز مدیر')),'input','')
+ input.type='password'
+ input.autocomplete='current-password'
+ input.required=true
+ const footer=box(form,'confirm-actions')
+ action(footer,t('Cancel','انصراف'),()=>dialog.close())
+ add(footer,'button',accept).type='submit'
+ return new Promise(resolve=>{
+  form.onsubmit=e=>{e.preventDefault();dialog.close('yes')}
+  dialog.onclose=()=>{
+   const value=dialog.returnValue==='yes'?input.value:''
+   input.value=''
+   dialog.remove()
+   resolve(value)
+  }
+  openWindow(dialog)
+  input.focus()
+ })
+}
+
+async function viewBackupKey(){
+ const password=await backupPrompt(t('Automatic backup key','رمز بکاپ خودکار'),
+  t('This key unlocks all automatic backups created with it.','این رمز همهٔ بکاپ‌های خودکار ساخته‌شده با آن را باز می‌کند.'),t('Show','نمایش'))
+ if(!password)return
+ const data=await api('autoBackup',{action:'key',password})
+ if(!data||location.hash.split('?')[0]!=='#backup')return
+ const dialog=add(document.body,'dialog','')
+ dialog.className='panel-question backup-dialog'
+ add(dialog,'h2',t('Automatic backup key','رمز بکاپ خودکار'))
+ const key=add(dialog,'input','')
+ key.readOnly=true
+ key.dir='ltr'
+ key.setAttribute('aria-label',t('Recovery key','کلید بازیابی'))
+ key.value=data.key
+ add(dialog,'small',t('Closes in 30 seconds. Save the key separately.','تا ۳۰ ثانیهٔ دیگر بسته می‌شود. کلید را جدا نگه دارید.'))
+ const footer=box(dialog,'confirm-actions')
+ action(footer,t('Copy','کپی'),async()=>{
+  try{await navigator.clipboard.writeText(key.value);notify(t('Copied','کپی شد'))}
+  catch{key.select();notify(t('Copy manually','دستی کپی کنید'),'failure')}
+ })
+ action(footer,t('Close','بستن'),()=>dialog.close())
+ const hide=()=>dialog.close()
+ const timer=setTimeout(hide,30000)
+ window.addEventListener('hashchange',hide)
+ dialog.onclose=()=>{
+  window.removeEventListener('hashchange',hide)
+  clearTimeout(timer)
+  key.value=data.key=''
+  dialog.remove()
+ }
+ openWindow(dialog)
+}
+
+async function loadBackups(section){
+ let panel=section.querySelector('.auto-backups')
+ if(!panel){
+  panel=box(section,'auto-backups')
+  const head=box(panel,'auto-head')
+  add(head,'h2',t('Automatic backups','بکاپ‌های خودکار'))
+  action(head,t('Show backup key','نمایش رمز بکاپ'),viewBackupKey)
+  action(head,t('Refresh','تازه‌سازی'),()=>loadBackups(section))
+  add(panel,'small',t('Encrypted ZIP files only. Older unencrypted TAR files are not listed.','فقط فایل‌های ZIP رمزگذاری‌شده نمایش داده می‌شوند. فایل‌های TAR قدیمی در این فهرست نیستند.'))
+  box(panel,'auto-list')
+ }
+ if(panel.dataset.busy==='yes')return
+ panel.dataset.busy='yes'
+ const list=panel.querySelector('.auto-list')
+ list.textContent=t('Loading…','در حال بارگذاری…')
+ const result=await api('autoBackup',{action:'list'},false,true)
+ panel.dataset.busy='no'
+ panel.querySelector('button').disabled=!result?.items.length
+ list.textContent=!result?messages.backupUnavailable:result.items.length?'':t('No automatic ZIP backups yet.','هنوز بکاپ خودکار ZIP ساخته نشده است.')
+ for(const item of result?.items||[]){
+  const row=box(list,'auto-row')
+  const info=box(row,'auto-info')
+  add(info,'strong',date(item.created))
+  add(info,'small',item.name+' · '+Math.ceil(item.size/1024)+' KiB').dir='ltr'
+  const controls=box(row,'auto-controls')
+  const ref={name:item.name,revision:item.revision}
+  action(controls,t('Download','دانلود'),async()=>{
+   try{
+    const response=await fetch('/api/autoBackup',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':$('meta[name=csrf]').content},body:JSON.stringify({...ref,action:'download'})})
+    if(!response.ok)throw Error()
+    const link=document.createElement('a')
+    link.href=URL.createObjectURL(await response.blob())
+    link.download=item.name
+    link.click()
+    setTimeout(()=>URL.revokeObjectURL(link.href),10000)
+   }catch{notify(messages.backupUnavailable,'failure')}
+  })
+  action(controls,t('Restore','بازیابی'),async()=>{
+   const password=await backupPrompt(t('Preview restore','پیش‌نمایش بازیابی'),item.name,t('Continue','ادامه'))
+   if(password)await previewBackup('autoBackup',{...ref,action:'restore',password})
+  })
+  action(controls,t('Delete','حذف'),async()=>{
+   const password=await backupPrompt(t('Permanently delete this backup?','این بکاپ برای همیشه حذف شود؟'),item.name,t('Delete backup','حذف بکاپ'))
+   if(password&&await api('autoBackup',{...ref,action:'delete',password,confirm:true})){
+    notify(t('Backup deleted','بکاپ حذف شد'))
+    await loadBackups(section)
+   }
+  }).className='danger'
+ }
+}
+
+async function previewBackup(op,payload){
+  const preview = await api(op,payload,true)
   if (!preview) return
   const labels = {credentials:t('Saved credentials','دسترسی‌های ذخیره‌شده'),servers:t('Servers','سرورها'), notes:t('Notes','یادداشت‌ها'),
     settings:t('Settings','تنظیمات'), tunnels:t('Tunnels','تونل‌ها'), accounts:t('Accounts','حساب‌ها')}
@@ -406,7 +522,7 @@ if ($('#backup')) $('#backup').onsubmit = async e => {
     'credentials' in preview.data ? t('Replace panel data and credentials, including saved SSH logins? Verify SSH fingerprints again. Tunnels and Telegram stay off. Admin login is unchanged.','داده‌ها و دسترسی‌ها از جمله ورودهای SSH جایگزین شوند؟ اثر انگشت SSH را دوباره بررسی کنید. تونل‌ها و تلگرام خاموش می‌مانند. حساب مدیر تغییر نمی‌کند.') :
     t('This replaces panel data and clears saved integration and SSH credentials. Restored tunnels stay stopped.','داده‌های پنل جایگزین و دسترسی‌های ذخیره‌شدهٔ سرویس‌ها و SSH پاک می‌شوند. تونل‌های بازیابی‌شده متوقف می‌مانند.'),
     t('Restore backup','بازیابی پشتیبان'),fields,true)) {
-    if (await api('restore',{...payload,confirm:preview.confirm})) location.reload()
+    if (await api(op,{...payload,confirm:preview.confirm})) location.reload()
   }
 }
 

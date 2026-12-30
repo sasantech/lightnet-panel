@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 case "$PWD" in /srv/lightnet-panel|/srv/lightnet-panel-new) ;; *) echo 'Unexpected installation directory'; exit 1 ;; esac
 unit=/etc/systemd/system/lightnet-updater.service
 if [ "$1" = remove ]; then
+    sh personal/backup-service.sh remove
     if [ -f "$unit" ]; then
         systemctl disable --now lightnet-updater.service
         rm -- "$unit"

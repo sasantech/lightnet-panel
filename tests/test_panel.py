@@ -71,6 +71,87 @@ class TestPanel(unittest.TestCase):
         self.post('note',expected=400,text=' ',servers=[])
         self.post('note',expected=400,text='ok',title='a'*121)
 
+    def test_auto_backups(self):
+        import socketserver,json,base64,auto_backups
+        from pathlib import Path
+        from personal import backup_access as helper
+        root=Path(app.config['DATA'])
+        key=secrets.token_urlsafe(32)
+        path=root/'pre-change-abcDEF123456.zip'
+        self.post('note',text='backup fixture')
+        raw=base64.b64decode(self.post('export',password=key,includeSecrets=True)['file'])
+        path.write_bytes(raw)
+        path.chmod(0o600)
+        (root/'key').write_text(key)
+        (root/'key').chmod(0o600)
+        (root/'pre-change-123456abcdef.zip').symlink_to(root/'key')
+        self.enterContext(patch.multiple(helper,OWNER=os.getuid(),ROOT=root,KEY=root/'key'))
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                try:
+                    helper.serve(json.loads(self.rfile.readline()),self.wfile)
+                except (ValueError,OSError):
+                    pass
+        sock=str(root/'test.sock')
+        self.enterContext(patch.object(auto_backups,'SOCKET',sock))
+        worker=self.enterContext(socketserver.UnixStreamServer(sock,Handler))
+        threading.Thread(target=worker.serve_forever,daemon=True).start()
+        self.addCleanup(worker.shutdown)
+        items=self.post('autoBackup',action='list')['items']
+        self.assertEqual(len(items),1)
+        self.assertNotIn(key,str(items))
+        self.post('autoBackup',action='key',password='wrong',expected=400)
+        self.post('autoBackup',action='delete',password=self.password,expected=400,**items[0])
+        self.post('autoBackup',action='download',name='../key',revision='x',expected=400)
+        self.post('autoBackup',action='download',name='pre-change-123456abcdef.zip',revision='x',expected=400)
+        server=make_server('127.0.0.1',0,app,threaded=True)
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path='/usr/bin/chromium',args=['--no-sandbox'])
+            page=browser.new_page(permissions=['clipboard-write','clipboard-read'])
+            page.set_default_timeout(5000)
+            page.goto(f'http://127.0.0.1:{server.server_port}')
+            page.click('#lang')
+            page.wait_for_selector('html[dir=ltr]')
+            page.fill('[name=username]','admin')
+            page.fill('[name=password]',self.password)
+            page.click('#login button[type=submit]')
+            navigate(page,"nav a[href='#backup']")
+            page.wait_for_selector('.auto-row')
+            def click(label):
+                page.get_by_role('button',name=label,exact=True).click()
+            def authorize(label):
+                page.fill('.backup-dialog input',self.password)
+                page.locator('.backup-dialog').get_by_role('button',name=label,exact=True).click()
+            click('Show backup key')
+            authorize('Show')
+            page.wait_for_selector('.backup-dialog input[readonly]')
+            page.locator('.backup-dialog').get_by_role('button',name='Copy').click()
+            self.assertEqual(page.evaluate('navigator.clipboard.readText()'),key)
+            page.locator('.backup-dialog').get_by_role('button',name='Close',exact=True).click()
+            with page.expect_download() as download:
+                click('Download')
+            self.assertEqual(download.value.path().read_bytes(),raw)
+            self.post('note',text='after backup')
+            click('Restore')
+            authorize('Continue')
+            with page.expect_navigation():
+                click('Restore backup')
+            self.assertEqual(len(self.post('state')['notes']),1)
+            page.set_viewport_size(dict(width=375,height=760))
+            page.wait_for_selector('.auto-row')
+            self.assertTrue(page.eval_on_selector('.auto-row','e=>e.scrollWidth<=e.clientWidth'))
+            click('Delete')
+            authorize('Delete backup')
+            page.wait_for_selector('.auto-row',state='detached')
+            self.assertFalse(path.exists())
+            self.assertTrue((root/'key').exists())
+            browser.close()
+        self.post('logout')
+        self.post('autoBackup',action='list',expected=401)
+
     def test_legacy_backup(self):
         import json,base64,backup_zip
         from app import connect,pack

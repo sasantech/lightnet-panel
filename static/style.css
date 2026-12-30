@@ -994,3 +994,27 @@ dialog.terminal .window-actions{direction:ltr;align-items:center;justify-content
 .note-actions .danger{margin-inline-start:auto}
 @media(max-width:850px){.notes-layout{grid-template-columns:minmax(0,1fr)}#note{grid-row:1}}
 .backup-tools{display:flex;flex-wrap:wrap;gap:6px;margin-block:6px 12px}#backup input[name=key]{direction:ltr}
+/* Neutral navigation and backup controls */
+.dark #side-menu,.dark .drawer{background:#191919}
+.dark #side-menu a{color:#bbb}
+.dark #side-menu a svg{color:#aaa}
+.dark #side-menu a:is(.current,:hover){background:#272727;box-shadow:none;color:white}
+.dark #side-menu a:is(.current,:hover) svg{color:white}
+body:not(.dark) #side-menu a:is(.current,:hover){background:#eee;box-shadow:none;color:#181818}
+body:not(.dark) #side-menu a svg,body:not(.dark) #side-menu a:is(.current,:hover) svg{color:#525252}
+[data-view=backup],.backup-dialog{--accent:#191919;--backup-bg:#191919;--backup-fg:white}
+.dark [data-view=backup],.dark .backup-dialog{--accent:#eee;--backup-bg:#f5f5f5;--backup-fg:#141414;--surface:#191919;--line:#343434}
+.dark #backup,.dark .auto-backups{background:#191919;border-color:#343434}
+#backup button,.auto-backups button,.backup-dialog button{color:var(--text);background:transparent;border:1px solid var(--line);box-shadow:none}
+#backup button[value=export],#backup button:hover,.auto-backups button:hover,.backup-dialog .confirm-actions button:last-child{background:var(--backup-bg);color:var(--backup-fg);border-color:var(--backup-bg)}
+#backup input{accent-color:var(--backup-bg)}
+.auto-backups{border:1px solid var(--line);padding:16px;border-radius:12px;background:var(--surface);margin-block:14px;min-width:0}
+.auto-head,.auto-row,.auto-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.auto-head h2,.auto-info{margin:0 auto 0 0;margin-inline:0 auto}
+.auto-info{min-width:0;overflow-wrap:anywhere;display:grid;gap:4px}
+.auto-head{margin-bottom:6px}
+.auto-list{margin-top:14px}
+.auto-row{border-top:1px solid var(--line);padding-block:12px}
+.auto-controls button,.auto-head button{font-size:13px;padding:6px 10px}
+.auto-controls .danger{color:var(--text)}
+.backup-dialog input{width:100%;margin-block:10px}

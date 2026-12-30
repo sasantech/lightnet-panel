@@ -12,6 +12,7 @@ import click
 from flask import Flask, g, request, session, render_template, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
+import auto_backups
 import backup_zip
 import cloud_ops
 import vm_cloud
@@ -125,7 +126,7 @@ def pack(data, password, restore=False, *, private=None):
         if len(result)>7*1024*1024:
             raise Failure("backupSize")
         return result
-    raw=base64.b64decode(data,validate=True)
+    raw=data if isinstance(data,bytes) else base64.b64decode(data,validate=True)
     if raw.startswith(b"PK"):
         state, credentials=backup_zip.decode(raw,password)
         if private is not None:
@@ -393,11 +394,25 @@ def dispatch(op, d, state, tokens, db):
     if op == "export":
         private = backup_zip.credentials(app.config["DATA"],db,state,tokens) if d.get("includeSecrets") is True else {}
         return dict(file=pack(state, d["password"],private=private))
-    if op == "restore":
+    if op == "autoBackup":
+        action=d["action"]
+        if action=="key":
+            return auto_backups.fetch("key",d)
+        if action=="delete":
+            check(d.get("confirm") is True)
+            return auto_backups.fetch("delete",d)
+        check(action=="restore")
+    if op in ("restore","autoBackup"):
         private={}
-        restored = pack(d["file"], d["password"], True,private=private)
-        check(all(t["status"] == "stopped" for t in tunnels.values()))
-        if confirm([d["file"], state,tokens]):
+        if op=="autoBackup":
+            archive=auto_backups.fetch("read",d)
+            password=auto_backups.fetch("key",d)["key"]
+        else:
+            archive,password=d["file"],d["password"]
+        restored = pack(archive,password,True,private=private)
+        if any(t["status"]!="stopped" for t in tunnels.values()):
+            raise Failure("backupRunning")
+        if confirm([hashlib.sha256(archive).hexdigest() if op=="autoBackup" else archive, state,tokens]):
             saved, config = backup_zip.rekey(app.config["DATA"],restored,private) if private else ({},{})
             ssh.disconnect()
             telegram_alerts.clear(db)
@@ -796,7 +811,7 @@ def workspace_state(d):
 
 @app.post("/api/<op>")
 def handle(op):
-    if op not in {"stopPathTest","telegram","telegramTest","recoveryDefaults","autoRecovery","removeEngine","engineStatus","installEngine","panelUpdate","sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
+    if op not in {"autoBackup","stopPathTest","telegram","telegramTest","recoveryDefaults","autoRecovery","removeEngine","engineStatus","installEngine","panelUpdate","sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
                   "zones","records","dns","note","export","restore","tunnel"}:
         return {"error":"unknown"},404
     if not session.get("csrf") or request.headers.get("X-CSRF") != session["csrf"]:
@@ -824,6 +839,17 @@ def handle(op):
             return jsonify(data=True)
         except Failure:
             return {"error":"telegramFailed"},400
+    if op=="autoBackup" and d.get("action") in ("list","download"):
+        try:
+            if d["action"]=="list":
+                return jsonify(data=auto_backups.fetch("list",d))
+            from werkzeug.wsgi import FileWrapper
+            body,size=auto_backups.fetch("download",d)
+            return app.response_class(FileWrapper(body,65536),mimetype="application/zip",headers={
+                "Content-Length":str(size),
+                "Content-Disposition":f'attachment; filename="{d["name"]}"'})
+        except (Failure,KeyError) as exc:
+            return {"error":str(exc) if isinstance(exc,Failure) else "invalid"},400
     if op=="panelUpdate":
         import panel_update
         return jsonify(data=panel_update.request(d))
@@ -897,7 +923,7 @@ def handle(op):
             forgetting = saved_ssh and d.get("forget")
             if saved_ssh and d.get("sshPassword") and not forgetting:
                 check(d.get("confirmPasswordChange") is True)
-            if op in ("login","security") or forgetting:
+            if op in ("login","security","autoBackup") or forgetting:
                 failures = [x for x in json.loads(cfg["failures"]) if x > time.time()-300]
                 if len(failures)>=8:
                     raise Failure("rate")
@@ -935,7 +961,7 @@ def handle(op):
                 session["admin"] = True
             else:
                 result = dispatch(op,d,state,tokens,db)
-                if op not in ("providerServers","reboot","cloud") and not (op in ("zones","records","dns") and state["accounts"].get(d.get("id"),{}).get("cdnLive")):
+                if (op!="autoBackup" or d.get("action")=="restore") and op not in ("providerServers","reboot","cloud") and not (op in ("zones","records","dns") and state["accounts"].get(d.get("id"),{}).get("cdnLive")):
                     save("state",state)
                     save("tokens",tokens)
                 if op in ("link","removeTunnel","tunnel"):

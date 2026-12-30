@@ -329,6 +329,7 @@ function route(){
   link.setAttribute('aria-current',active===k?'page':'false')
  }
  updatePin(active)
+ if(key==='backup')loadBackups(sections.backup)
  if(key==='update'&&sections.update.dataset.open!=='yes')openUpdates()
  sections.update.dataset.open=key==='update'?'yes':'no'
  const notice=$('#service-notice')
