@@ -9,10 +9,10 @@ import time
 from pathlib import Path
 
 import click
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from flask import Flask, g, request, session, render_template, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
+import backup_zip
 import cloud_ops
 import vm_cloud
 import cdn_ops
@@ -118,33 +118,36 @@ def validate_note(note, state):
         check(isinstance(links, list) and all(isinstance(k, str) and k in state[group] for k in links))
 
 
-def pack(data, password, restore=False):
-    version = b"LN01"
-    check(len(password) >= 16)
-    if restore:
-        raw = base64.b64decode(data, validate=True)
-        check(raw[:4] == version)
-        salt, nonce = raw[4:20], raw[20:32]
+def pack(data, password, restore=False, *, private=None):
+    check(isinstance(password,str) and len(password)>=16)
+    if not restore:
+        result=backup_zip.encode(data, private or {}, password)
+        if len(result)>7*1024*1024:
+            raise Failure("backupSize")
+        return result
+    raw=base64.b64decode(data,validate=True)
+    if raw.startswith(b"PK"):
+        state, credentials=backup_zip.decode(raw,password)
+        if private is not None:
+            private.update(credentials)
     else:
-        salt, nonce = os.urandom(16), os.urandom(12)
-    cipher = AESGCM(hashlib.scrypt(password.encode(), salt=salt, n=65536, r=8, p=1, dklen=32, maxmem=128<<20))
-    if restore:
-        state = json.loads(cipher.decrypt(nonce, raw[32:], version))
-        state.setdefault("notes", {})  # Older LN01 archives predate notes.
-        check(set(state) == set(tables) and all(isinstance(v, dict) for v in state.values()))
-        for note in state["notes"].values():
-            validate_note(note, state)
-        for t in state["tunnels"].values():
-            t.update(status="stopped", checked=None, error="")
-            if "recovery" in t or "armed" in t:
-                t.update(armed=False, manualStop=True)
-        for s in state["servers"].values():
-            s["status"] = "stale"
-            s.pop("sshChecked",None)
-            s.pop("pendingSince",None)
-            s.pop("deletingSince",None)
-        return state
-    return base64.b64encode(version + salt + nonce + cipher.encrypt(nonce, json.dumps(data).encode(), version)).decode()
+        check(raw[:4]==b"LN01")
+        cipher=backup_zip.cipher(password,raw[4:20])
+        state=json.loads(cipher.decrypt(raw[20:32],raw[32:],b"LN01"))
+    state.setdefault("notes", {})  # Older LN01 archives predate notes.
+    check(set(state) == set(tables) and all(isinstance(v, dict) for v in state.values()))
+    for note in state["notes"].values():
+        validate_note(note, state)
+    for t in state["tunnels"].values():
+        t.update(status="stopped", checked=None, error="")
+        if "recovery" in t or "armed" in t:
+            t.update(armed=False, manualStop=True)
+    for s in state["servers"].values():
+        s["status"] = "stale"
+        s.pop("sshChecked",None)
+        s.pop("pendingSince",None)
+        s.pop("deletingSince",None)
+    return state
 
 
 def identity_list(profiles):
@@ -388,17 +391,25 @@ def dispatch(op, d, state, tokens, db):
             return ssh.open_session(app.config["DATA"],key,server,tokens,None,False,None,monitor=ssh.reboot)
         return ssh.open_session(app.config["DATA"],key,server,tokens,session["csrf"],op=="terminal",confirm,workspace=d.get("workspace"))
     if op == "export":
-        return dict(file=pack(state, d["password"]))
+        private = backup_zip.credentials(app.config["DATA"],db,state,tokens) if d.get("includeSecrets") is True else {}
+        return dict(file=pack(state, d["password"],private=private))
     if op == "restore":
-        restored = pack(d["file"], d["password"], True)
+        private={}
+        restored = pack(d["file"], d["password"], True,private=private)
         check(all(t["status"] == "stopped" for t in tunnels.values()))
-        if confirm([d["file"], state]):
+        if confirm([d["file"], state,tokens]):
+            saved, config = backup_zip.rekey(app.config["DATA"],restored,private) if private else ({},{})
             ssh.disconnect()
             telegram_alerts.clear(db)
+            db.executemany("insert or replace into config values(?,?)",config.items())
             state.update(restored)
             tokens.clear()
+            tokens.update(saved)
             return {}
-        return {k:len(v) for k,v in restored.items()}
+        counts={k:len(v) for k,v in restored.items()}
+        if private:
+            counts["credentials"]=sum(len(private[k]) for k in ("accounts","ssh","profiles"))+int(bool(private["telegram"]))
+        return counts
     if op == "note":
         old=notes.get(key,{})
         action=d.get("action","save")

@@ -62,10 +62,11 @@
 </form>
 <form hidden id="backup">
 <h2>{{ t('Encrypted backup','پشتیبان رمزگذاری‌شده') }}</h2>
-<p>{{ t('Store your recovery key separately. Restore replaces panel data and clears integration credentials. Tunnels stay stopped.','کلید بازیابی را جدا نگه دارید. بازیابی داده‌های پنل را جایگزین و اطلاعات احراز هویت سرویس‌ها را پاک می‌کند. تونل‌ها متوقف می‌مانند.') }}</p>
+<p>{{ t('ZIP contains encrypted panel.enc and .env. Keep the recovery key separately. Your admin login stays on this installation.', 'فایل ZIP شامل panel.enc و ‎.env رمزگذاری‌شده است. کلید بازیابی را جدا نگه دارید. حساب مدیر به بکاپ منتقل نمی‌شود.') }}</p>
 <label>{{ t('Recovery key (16+ characters)','کلید بازیابی (حداقل ۱۶ نویسه)') }}<input type="password" name="key" autocomplete="new-password" minlength="16" required></label>
-<button value="export">{{ t('Download backup','دانلود پشتیبان') }}</button>
-<label>{{ t('Backup to restore','پشتیبان برای بازیابی') }}<input type="file" accept=".lnb" name="archive"></label>
+<label><input type="checkbox" name="includeSecrets" checked> {{ t('Include provider and CDN tokens, SSH passwords, saved logins and Telegram in encrypted .env','ذخیرهٔ توکن‌های ارائه‌دهندگان و CDN، رمزهای SSH، ورودهای ذخیره‌شده و تلگرام در ‎.env رمزگذاری‌شده') }}</label>
+<button value="export">{{ t('Download ZIP','دانلود ZIP') }}</button>
+<label>{{ t('Backup to restore','پشتیبان برای بازیابی') }}<input type="file" accept=".zip,.lnb" name="archive"></label>
 <button value="restore">{{ t('Preview restore','پیش‌نمایش بازیابی') }}</button>
 </form>
 {% endif %}

@@ -5,6 +5,7 @@ const $ = s => document.querySelector(s)
 const messages = {
   denied:t('Sign-in failed','ورود ناموفق بود'),
   rate:t('Rate limit reached. Try again later.','تعداد درخواست‌ها زیاد است. کمی بعد دوباره تلاش کنید.'),
+  backupSize:t('Backup exceeds the restore limit.','حجم بکاپ از حد مجاز بازیابی بیشتر است.'),
   invalid:t('Check the input and try again.','ورودی را بررسی و دوباره تلاش کنید.'),
   label:t('Enter a name of 1–80 characters.','نام باید بین ۱ تا ۸۰ نویسه باشد.'),
   address:t('Enter an IP address or hostname without a port or scheme.','IP یا نام میزبان را بدون پورت و پروتکل وارد کنید.'),
@@ -345,11 +346,11 @@ if ($('#backup')) $('#backup').onsubmit = async e => {
   const form = e.target
   const password = form.elements.key.value
   if (e.submitter?.value === 'export') {
-    const result = await api('export',{password})
+    const result = await api('export',{password,includeSecrets:form.elements.includeSecrets.checked})
     if (!result) return
     const a = document.createElement('a')
-    a.href = URL.createObjectURL(new Blob([result.file],{type:'application/octet-stream'}))
-    a.download = 'lightnet.lnb'
+    a.href = URL.createObjectURL(new Blob([Uint8Array.from(atob(result.file),c=>c.charCodeAt(0))],{type:'application/zip'}))
+    a.download = 'lightnet-'+new Date().toISOString().slice(0,10)+'.zip'
     a.click()
     setTimeout(() => URL.revokeObjectURL(a.href),10000)
     form.reset()
@@ -357,13 +358,23 @@ if ($('#backup')) $('#backup').onsubmit = async e => {
   }
   const archive = form.elements.archive.files[0]
   if (!archive || archive.size > 8*1024*1024) return notify(t('Select a backup under 8 MiB','پشتیبان کوچک‌تر از ۸ مگابایت انتخاب کنید'),'failure')
-  const payload = {password,file:await archive.text()}
+  const isZip=await archive.slice(0,2).text()==='PK'
+  let file
+  if(isZip){
+    const bytes=new Uint8Array(await archive.arrayBuffer())
+    let binary=''
+    for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768))
+    file=btoa(binary)
+  }else file=(await archive.text()).trim()
+  const payload={password,file}
+  if(JSON.stringify(payload).length>8*1024*1024-256)return notify(messages.backupSize,'failure')
   const preview = await api('restore',payload,true)
   if (!preview) return
-  const labels = {servers:t('Servers','سرورها'), notes:t('Notes','یادداشت‌ها'),
+  const labels = {credentials:t('Saved credentials','دسترسی‌های ذخیره‌شده'),servers:t('Servers','سرورها'), notes:t('Notes','یادداشت‌ها'),
     settings:t('Settings','تنظیمات'), tunnels:t('Tunnels','تونل‌ها'), accounts:t('Accounts','حساب‌ها')}
   const fields = Object.entries(preview.data).filter(([k])=>labels[k]).map(([k,v])=>[labels[k],v])
   if (await askPanel(t('Restore backup?','پشتیبان بازیابی شود؟'),
+    'credentials' in preview.data ? t('Replace panel data and credentials, including saved SSH logins? Verify SSH fingerprints again. Tunnels and Telegram stay off. Admin login is unchanged.','داده‌ها و دسترسی‌ها از جمله ورودهای SSH جایگزین شوند؟ اثر انگشت SSH را دوباره بررسی کنید. تونل‌ها و تلگرام خاموش می‌مانند. حساب مدیر تغییر نمی‌کند.') :
     t('This replaces panel data and clears saved integration and SSH credentials. Restored tunnels stay stopped.','داده‌های پنل جایگزین و دسترسی‌های ذخیره‌شدهٔ سرویس‌ها و SSH پاک می‌شوند. تونل‌های بازیابی‌شده متوقف می‌مانند.'),
     t('Restore backup','بازیابی پشتیبان'),fields,true)) {
     if (await api('restore',{...payload,confirm:preview.confirm})) location.reload()

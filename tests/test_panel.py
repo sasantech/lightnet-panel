@@ -71,6 +71,63 @@ class TestPanel(unittest.TestCase):
         self.post('note',expected=400,text=' ',servers=[])
         self.post('note',expected=400,text='ok',title='a'*121)
 
+    def test_legacy_backup(self):
+        import json,base64,backup_zip
+        from app import connect,pack
+        with connect() as db:
+            state=json.loads(db.execute("select v from config where k='state'").fetchone()[0])
+        state.pop('notes',None)
+        salt,nonce,key=os.urandom(16),os.urandom(12),secrets.token_urlsafe()
+        body=backup_zip.cipher(key,salt).encrypt(nonce,json.dumps(state).encode(),b'LN01')
+        old=base64.b64encode(b'LN01'+salt+nonce+body).decode()
+        self.assertEqual(pack(old,key,True)['notes'],{})
+        self.post('restore',password=key,file=old)
+
+    def test_portable_zip(self):
+        import base64, io, json, zipfile
+        from pathlib import Path
+        from app import connect, pack
+        import inventory, telegram_alerts
+        password,token,key,bot=[secrets.token_urlsafe() for _ in range(4)]
+        directory=app.config['DATA']
+        account=self.post('account',label='Test',provider='Hetzner',token=token)['id']
+        profile=self.post('sshIdentity',action='save',user='tester',label='Test',password=password)['id']
+        sid=self.post('server',label='Test',address='ssh.example.test',sshIdentity=profile)['id']
+        with connect() as db:
+            telegram_alerts.configure(db,directory,dict(botToken='123456:'+bot,chat='1234',enabled=True,
+                                                      servers=True,tunnels=False,recovery=False))
+            admin=db.execute("select v from config where k='admin'").fetchone()
+        payload=dict(password=key,file=self.post('export',password=key,includeSecrets=True)['file'])
+        raw=base64.b64decode(payload['file'])
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            self.assertEqual(archive.namelist(),['panel.enc','.env'])
+            self.assertTrue(archive.read('.env').startswith(b'LIGHTNET_SECRETS_V1='))
+        for secret in (password,token,key,bot,admin[0]):
+            self.assertNotIn(secret.encode(),raw)
+        self.assertNotIn(password,str(pack(payload['file'],key,True)))
+        with connect() as db:
+            db.execute("delete from config where k in ('ssh_identities','telegram')")
+            db.execute("update config set v='{}' where k='tokens'")
+        (Path(directory)/'credentials.key').unlink()
+        with self.client.session_transaction() as session:
+            headers={'X-CSRF':session['csrf']}
+        preview=self.client.post('/api/restore',json=payload,headers=headers).json
+        self.assertEqual(preview['data']['credentials'],4)
+        self.assertFalse((Path(directory)/'credentials.key').exists())
+        self.post('restore',confirm=preview['confirm'],**payload)
+        self.assertEqual(self.post('revealSSH',id=sid)['password'],password)
+        with connect() as db:
+            cfg=dict(db.execute("select * from config"))
+            self.assertEqual(cfg['admin'],admin[0])
+            self.assertEqual(inventory.decrypt(directory,json.loads(cfg['tokens'])[account]),token)
+            vault=inventory.vault(directory)
+            self.assertEqual(vault.decrypt(json.loads(cfg['ssh_identities'])[profile]['secret'].encode()).decode(),password)
+            tg=telegram_alerts.load(db)
+            self.assertFalse(tg['enabled'])
+            self.assertEqual(vault.decrypt(tg['secret'].encode()).decode(),'123456:'+bot)
+            for secret in (password,token,bot):
+                self.assertNotIn(secret,str(cfg))
+
     def test_saved_logins(self):
         from app import connect
         password=secrets.token_urlsafe()
