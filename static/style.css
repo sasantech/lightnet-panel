@@ -941,3 +941,12 @@ dialog.terminal .window-actions{margin-top:0;padding-block:6px}
 @media(max-height:400px){
  .terminal .window-title,.terminal .window-actions{padding-block:0}
 }
+.terminal .term-panel:not([hidden]){display:flex;flex-direction:column;flex:1;min-height:0}
+.terminal .term-bar,.terminal .term-tabs{display:flex;align-items:center;gap:6px;min-width:0}
+.terminal .term-bar{padding-block:6px;border-bottom:1px solid var(--line);flex:none}
+.terminal .term-tabs{flex:1;overflow-x:auto;scrollbar-width:thin}
+.terminal .term-tabs button{display:flex;align-items:center;flex:none;margin:0;padding:7px 10px;background:transparent;color:var(--muted);border:1px solid var(--line)}
+.terminal .term-tabs button[aria-selected=true]{color:var(--text);background:var(--tint);border-color:var(--accent)}
+.terminal .term-tabs bdi{max-width:min(36vw,190px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.terminal .term-bar select{flex:none;margin:0;width:112px;padding:6px;font-size:13px}
+.terminal .term-bar select:disabled{display:none}

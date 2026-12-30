@@ -17,7 +17,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/sasantech/lightnet-panel/mai
 
 ### دریافت تصاویر فقط از GitHub
 
-نصب اولیه، آپدیت و نصب مجدد مستقیماً [بستهٔ تصاویر Linux amd64](https://github.com/sasantech/lightnet-panel/releases/tag/v1.2.18) را از GitHub Releases می‌گیرند. حجم دانلود حدود ۱۸۰ مگابایت است. تصویر آمادهٔ پنل شامل Python و وابستگی‌هاست و برای سرویس‌های SSH و ارائه‌دهنده‌ها هم استفاده می‌شود. Nginx و Certbot نیز در همین بسته‌اند.
+نصب اولیه، آپدیت و نصب مجدد مستقیماً [بستهٔ تصاویر Linux amd64](https://github.com/sasantech/lightnet-panel/releases/tag/v1.2.19) را از GitHub Releases می‌گیرند. حجم دانلود حدود ۱۸۰ مگابایت است. تصویر آمادهٔ پنل شامل Python و وابستگی‌هاست و برای سرویس‌های SSH و ارائه‌دهنده‌ها هم استفاده می‌شود. Nginx و Certbot نیز در همین بسته‌اند.
 
 - [اسکریپت دریافت](personal/runtime.sh) قبل از بارگذاری، SHA-256 فایل را بررسی می‌کند. در صورت شکست دانلود یا مغایرت فایل، نصب متوقف می‌شود.
 - [تنظیمات Compose](personal/runtime.yaml) ساخت تصویر و دریافت از رجیستری را غیرفعال می‌کند. نصب‌کننده به Docker Hub مراجعه نمی‌کند و نیازی به ورود به Docker ندارد.
@@ -89,6 +89,14 @@ Never commit credentials, production data, certificates or backups.
 ### Publishing a new application version
 
 The installer uses prebuilt images. For application changes, increment the numeric major.minor.patch in version.py before building and publish a new Linux amd64 archive to a versioned GitHub Release, update the image tags in `personal/runtime.yaml` and the URL, checksum and image names in `personal/runtime.sh` together, then run `bash tests/github-images.sh`. A source-only change does not update the packaged application.
+
+### تب‌های ترمینال SSH
+
+در **Servers** روی **Terminal** بزنید. از «+ سرور» برای باز کردن سرور بعدی استفاده کنید. هر سرور یک تب با خروجی و اتصال مستقل دارد. انتخاب دوبارهٔ همان سرور تب قبلی را باز می‌کند.
+
+«مخفی کردن» و × فقط پنجره را می‌بندند. برای برگشت از دکمهٔ «ترمینال‌ها» در بالای فهرست سرورها استفاده کنید. «قطع اتصال» فقط تب فعال را می‌بندد. برای پایان همهٔ اتصال‌ها از حساب خارج شوید.
+
+صفحهٔ پنل را در همان تب مرورگر باز نگه دارید. با بارگذاری دوباره، بستن تب مرورگر یا خروج از حساب، تب‌های ترمینال بازیابی نمی‌شوند. اگر مرورگر اجرای صفحه را متوقف کند و تا ۹۰ ثانیه هیچ درخواستی از نشست نرسد، اتصال ممکن است قطع شود.
 
 ### دسترسی به موتورهای تونل
 

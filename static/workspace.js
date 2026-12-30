@@ -1830,9 +1830,12 @@ function manageEngines(id,v){
 }
 function serverPage(s,monitor,signal,filtersState){
  const root=sections.servers
+ terminalHosts=s.servers
  const tools=box(root,'tools')
  action(tools,addServer,()=>serverForm(monitor,s.sshIdentities||{})).className='primary'
  action(tools,t('Import servers','ورود از سرویس ابری'),()=>location.hash='accounts')
+ terminalButton=action(tools,'',()=>showTerminal(activeTerminal))
+ updateTerminalButton()
  const rows=entries(s.servers).map(([id,v])=>[id,{...v,country:v.sshCountry||v.country}])
  const waiting=rows.filter(([,v])=>(v.pendingSince||v.deletingSince)&&Date.now()/1000-(v.deletingSince||v.pendingSince)<900).map(([id])=>id)
  let selectedCountry=''
@@ -1968,7 +1971,7 @@ function serverPage(s,monitor,signal,filtersState){
     if(hardware(v))add(cell,'small',hardware(v))
    },cell=>{
      cell=box(cell,'server-actions')
-     action(cell,t('Terminal','ترمینال'),()=>access(id,true,null,v)).disabled=v.sample||!!v.pendingSince
+     action(cell,t('Terminal','ترمینال'),()=>openTerminal(id)).disabled=v.sample||!!v.pendingSince
      action(cell,t('Reconnect','اتصال مجدد'),()=>monitor.reconnect(id)).disabled=v.sample||!!v.pendingSince
      const menu=moreMenu(cell)
      action(menu,t('Details','جزئیات'),()=>monitor.details(id,v)).className='details-button'
@@ -3854,28 +3857,110 @@ function access(id,terminal,onConnected,host){
   onConnected()
  })
 }
-function shell(ticket,id,host){
+const terminalTabs=new Map()
+let terminalWindow,terminalButton,terminalHosts={},activeTerminal
+function updateTerminalButton(){
+ if(!terminalButton)return
+ terminalButton.hidden=!terminalTabs.size
+ terminalButton.textContent=t('Terminals','ترمینال‌ها')+' · '+fmt(terminalTabs.size)
+}
+function openTerminal(id){
+ const tab=terminalTabs.get(id)
+ if(tab)return showTerminal(tab)
+ const host=terminalHosts[id]
+ if(host)return access(id,true,null,host)
+}
+function showTerminal(tab){
+ const {dialog,list,picker,title}=terminalWindow
+ activeTerminal=tab
+ for(const item of terminalTabs.values()){
+  const selected=item===tab
+  item.panel.hidden=!selected
+  item.button.setAttribute('aria-selected',String(selected))
+  item.button.tabIndex=selected?0:-1
+ }
+ title.textContent=tab.label
+ picker.replaceChildren(new Option(t('+ Server','+ سرور'),''))
+ for(const [id,v] of entries(terminalHosts)){
+  if(!terminalTabs.has(id)&&!v.sample&&!v.pendingSince&&!v.deletingSince)
+   picker.add(new Option((v.label||v.name||v.address)+' · '+v.address,id))
+ }
+ picker.disabled=picker.length===1
+ if(!dialog.open)openWindow(dialog)
+ dialog.setAttribute('aria-label',dialog.querySelector('h2').textContent)
+ tab.button.scrollIntoView({block:'nearest',inline:'nearest'})
+ tab.activate()
+ updateTerminalButton()
+}
+function makeTerminalWindow(){
  const dialog=add(document.body,'dialog','')
  dialog.className='terminal'
- const title=add(dialog,'h2',t('Terminal','ترمینال')+' · ')
- add(title,'bdi',host.label||host.address)
- const top=box(dialog,'term-info')
+ const title=add(add(dialog,'h2',t('Terminal','ترمینال')+' · '),'bdi','')
+ const bar=box(dialog,'term-bar')
+ const list=box(bar,'term-tabs')
+ list.setAttribute('role','tablist')
+ list.setAttribute('aria-label',t('Server terminals','ترمینال‌های سرورها'))
+ list.onkeydown=e=>{
+  if(!['ArrowLeft','ArrowRight'].includes(e.key))return
+  e.preventDefault()
+  const tabs=[...terminalTabs.values()]
+  const delta=(e.key==='ArrowRight')!==fa?1:-1
+  showTerminal(tabs[(tabs.indexOf(activeTerminal)+delta+tabs.length)%tabs.length])
+ }
+ const picker=add(bar,'select','')
+ picker.setAttribute('aria-label',t('Open another server','باز کردن سرور دیگر'))
+ picker.onchange=async()=>{
+  const id=picker.value
+  picker.value=''
+  if(!id)return
+  picker.disabled=true
+  try{await openTerminal(id)}
+  finally{picker.disabled=picker.length===1}
+ }
+ return {dialog,list,picker,title}
+}
+function shell(ticket,id,host){
+ if(!terminalWindow)terminalWindow=makeTerminalWindow()
+ const {dialog,list}=terminalWindow
+ const previous=terminalTabs.get(id)
+ previous?.dispose()
+ const panel=box(dialog,'term-panel')
+ panel.id='term-panel-'+id
+ panel.setAttribute('role','tabpanel')
+ const button=action(list,'',()=>showTerminal(tab))
+ button.setAttribute('role','tab')
+ button.setAttribute('aria-controls',panel.id)
+ button.title=host.address
+ const dot=add(button,'i','')
+ const label=host.label||host.name||host.address
+ add(button,'bdi',label)
+ panel.setAttribute('aria-label',label)
+ const tab={panel,button,label,dispose,activate(){
+  resize()
+  if(!initialized){term.open(screen);initialized=true}
+  fit.fit()
+  focus()
+  if(!inFlight&&!disconnected){clearTimeout(timer);poll()}
+ }}
+ terminalTabs.set(id,tab)
+ let initialized=false
+ const top=box(panel,'term-info')
  const status=add(top,'span','')
  status.setAttribute('role','status')
  const light=add(status,'i','')
  const state=add(status,'span','')
- function showState(key,text){light.className='signal '+key;state.textContent=text}
+ function showState(key,text){dot.className=light.className='signal '+key;state.textContent=text}
  showState('pending',t('Connecting…','در حال اتصال…'))
  const address=add(top,'bdi',host.address+' · SSH '+(host.sshPort||22))
  address.dir='ltr'
  const dimensions=add(top,'small','')
  dimensions.dir='ltr'
- const tools=box(dialog,'term-tools')
- const screen=box(dialog,'screen')
+ const tools=box(panel,'term-tools')
+ const screen=box(panel,'screen')
  screen.dir='ltr'
- const keys=box(dialog,'term-keys')
+ const keys=box(panel,'term-keys')
  keys.dir='ltr'
- const controls=box(dialog,'window-actions')
+ const controls=box(panel,'window-actions')
  const hint=add(controls,'small','')
  hint.setAttribute('role','status')
  let pending='',size={},timer,ended=false,disconnected=false,inFlight=false,feedback
@@ -3883,7 +3968,7 @@ function shell(ticket,id,host){
   fontFamily:'Consolas, "Liberation Mono", monospace',theme:{background:'#0c111b',foreground:'#e1e8f4',cursor:'#83c7ff',selectionBackground:'#365681'}})
  const fit=new FitAddon.FitAddon()
  term.loadAddon(fit)
- function focus(){if(dialog.open&&!disconnected)term.focus()}
+ function focus(){if(dialog.open&&activeTerminal===tab&&!disconnected)term.focus()}
  function message(text){
   clearTimeout(feedback)
   hint.textContent=text
@@ -3898,12 +3983,12 @@ function shell(ticket,id,host){
  copy.disabled=true
  term.onSelectionChange(()=>copy.disabled=!term.hasSelection())
  async function paste(text){
-  if(!text||disconnected||!dialog.open)return
+  if(!text||disconnected||activeTerminal!==tab||!dialog.open)return
   if(/[\r\n\x00-\x08\x0b-\x1f\x7f]/.test(text)){
    const ok=await askPanel(t('Paste into terminal?','چسباندن در ترمینال؟'),
     t('This text contains line breaks or control characters and may run commands immediately.','این متن شامل خط جدید یا نویسهٔ کنترلی است و ممکن است بلافاصله دستور اجرا کند.'),
     t('Paste','چسباندن'),[[t('Server','سرور'),host.address],[t('Characters','تعداد نویسه'),fmt(text.length)]],true)
-   if(!ok||disconnected||!dialog.open)return
+   if(!ok||disconnected||activeTerminal!==tab||!dialog.open)return
   }
   term.paste(text)
   focus()
@@ -3935,12 +4020,19 @@ function shell(ticket,id,host){
   expand.setAttribute('aria-pressed',String(full))
   focus()
  })
- const reconnect=action(controls,t('Reconnect','اتصال مجدد'),()=>{
-  dialog.close()
-  access(id,true,null,host)
- })
+ const reconnect=action(controls,t('Reconnect','اتصال مجدد'),async()=>access(id,true,null,terminalHosts[id]||host))
  reconnect.hidden=true
- action(controls,t('Close terminal','بستن ترمینال'),()=>dialog.close())
+ action(controls,t('Disconnect','قطع اتصال'),()=>{
+  dispose()
+  if(terminalTabs.size)showTerminal([...terminalTabs.values()].at(-1))
+  else{
+   dialog.close()
+   dialog.remove()
+   terminalWindow=activeTerminal=null
+   updateTerminalButton()
+  }
+ }).className='danger'
+ action(controls,t('Hide','مخفی کردن'),()=>dialog.close())
  function send(data){
   if(ended||disconnected)return
   pending+=data
@@ -3949,14 +4041,12 @@ function shell(ticket,id,host){
  for(const [key,value] of [['Ctrl+C','\x03'],['Tab','\t'],['Esc','\x1b'],['←','\x1b[D'],['↑','\x1b[A'],['↓','\x1b[B'],['→','\x1b[C'],['Home','\x1b[H'],['End','\x1b[F'],['Ctrl+L','\x0c'],['Enter','\r']]){
   action(keys,key,()=>{send(value);focus()})
  }
- openWindow(dialog)
- term.open(screen)
  term.onData(send)
  term.onResize(({cols,rows})=>{
   size={cols:Math.min(cols,500),rows:Math.min(rows,200)}
   dimensions.textContent=size.cols+' × '+size.rows
  })
- const observer=new ResizeObserver(()=>{if(dialog.open)fit.fit()})
+ const observer=new ResizeObserver(()=>{if(dialog.open&&activeTerminal===tab&&initialized)fit.fit()})
  observer.observe(screen)
  const viewport=window.visualViewport
  function resize(){
@@ -3966,16 +4056,16 @@ function shell(ticket,id,host){
  resize()
  viewport?.addEventListener('resize',resize)
  viewport?.addEventListener('scroll',resize)
- fit.fit()
- focus()
- dialog.onclose=()=>{
+ function dispose(){
+  terminalTabs.delete(id)
+  panel.remove()
+  button.remove()
   ended=true
   clearTimeout(timer);clearTimeout(feedback)
   viewport?.removeEventListener('resize',resize)
   viewport?.removeEventListener('scroll',resize)
   observer.disconnect()
   term.dispose()
-  dialog.remove()
   api('terminalIO',{ticket,close:true},false,true)
  }
  async function poll(){
@@ -4000,9 +4090,9 @@ function shell(ticket,id,host){
    return
   }
   if(!light.classList.contains('online'))showState('online',t('Connected','متصل'))
-  timer=setTimeout(poll,pending?0:120)
+  timer=setTimeout(poll,pending?0:dialog.open&&activeTerminal===tab?120:result.output?300:1500)
  }
- poll()
+ showTerminal(tab)
 }
 
 function monitorInventory(root,sync,onMetrics,background){
