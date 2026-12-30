@@ -925,6 +925,7 @@ dialog.terminal.large-window.term-full[open]:not(.drawer){
 .terminal :is(.term-tools,.term-keys) button{flex:none;white-space:nowrap;font-size:12px;margin:0;padding:6px 10px}
 .terminal .screen{flex:1;padding:0;margin:8px;box-shadow:0 0 0 8px #0c111b;min-height:0;min-width:0;height:auto;border-radius:8px;background:#0c111b;text-align:left}
 .terminal .screen .xterm{height:100%}
+.terminal .screen .xterm-viewport{background-color:transparent}
 .terminal .term-keys button{font-family:monospace}
 dialog.terminal .window-actions{margin-top:0;padding-block:6px}
 .terminal .window-actions small{white-space:normal;flex:1}

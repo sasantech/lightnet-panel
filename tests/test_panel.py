@@ -1463,6 +1463,8 @@ class TestPanel(unittest.TestCase):
             self.assertIn("15 px",pane.inner_text())
             click("Smaller font")
             click("Restore size")
+            # A partial row below the grid must show the terminal surface, not xterm's default black.
+            self.assertEqual(pane.locator(".xterm-viewport").evaluate("el=>getComputedStyle(el).backgroundColor"),"rgba(0, 0, 0, 0)")
             for height in (703,711,820):
                 page.set_viewport_size(dict(width=1280,height=height))
                 page.wait_for_function("""()=> {
