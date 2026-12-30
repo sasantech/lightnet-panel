@@ -142,22 +142,32 @@ function organizeNav(){
 }
 organizeNav()
 const defaultColors={
- light:{button:'#5882bd',sidebar:'#ffffff'},
- dark:{button:'#5882bd',sidebar:'#181b1f'}
+ light:{button:'#5882bd',sidebar:'#ffffff',background:'#f4f7fc',surface:'#ffffff'},
+ dark:{button:'#5882bd',sidebar:'#181b1f',background:'#141618',surface:'#1c1f22'}
 }
-function readableInk(color){
+function colorLuminance(color){
  const rgb=color.slice(1).match(/../g).map(hex=>{
   const c=parseInt(hex,16)/255
   return c<=.04045?c/12.92:((c+.055)/1.055)**2.4
  })
- return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2]>.179?'#000000':'#ffffff'
+ return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2]
+}
+function readableInk(color){
+ return colorLuminance(color)>.179?'#000000':'#ffffff'
 }
 function applyAppearance(colors){
  const body=document.body
  const mode=body.classList.contains('dark')?'dark':'light'
- for(const role of ['button','sidebar']){
+ const ink=colors?.[mode]?.buttonText
+ const valid=color=>typeof color==='string'&&/^#[a-f0-9]{6}$/i.test(color)
+ body.classList.toggle('custom-ink',valid(ink))
+ body.style.setProperty('--chosen-ink',valid(ink)?ink:'')
+ for(const role of ['button','sidebar','background','surface']){
   const color=colors?.[mode]?.[role]
   const custom=typeof color==='string'&&/^#[a-f0-9]{6}$/i.test(color)&&color!==defaultColors[mode][role]
+  if(role==='surface'||role==='background'){
+   body.classList.toggle('invert-'+role,custom&&readableInk(color)!==readableInk(defaultColors[mode][role]))
+  }
   body.classList.toggle('custom-'+role,custom)
   body.style.setProperty('--custom-'+role,custom?color:'')
   body.style.setProperty('--custom-'+role+'-ink',custom?readableInk(color):'')
@@ -167,7 +177,7 @@ function appearanceCard(parent,colors,sync){
  const form=add(parent,'form','')
  form.className='overview-panel appearance'
  add(form,'h2',t('Appearance','ظاهر پنل'))
- add(form,'small',t('Customize primary buttons and the sidebar. Text contrast adjusts automatically.','رنگ دکمه‌های اصلی و نوار کناری را انتخاب کنید. رنگ متن خودکار تنظیم می‌شود.'))
+ add(form,'small',t('Preview each theme before saving. Choose a color or enter a HEX code.','رنگ هر تم را انتخاب کنید یا کد HEX وارد کنید و پیش‌نمایش را قبل از ذخیره ببینید.'))
  const grid=box(form,'appearance-grid')
  const draft={}
  for(const mode of ['light','dark']){
@@ -176,10 +186,26 @@ function appearanceCard(parent,colors,sync){
   add(head,'strong',mode==='light'?t('Light theme','تم روشن'):t('Dark theme','تم تاریک'))
   const sample=box(panel,'appearance-sample '+mode+'-sample')
   const side=add(sample,'span',t('Servers','سرورها'))
-  const button=add(sample,'span',t('Add Server','افزودن سرور'))
+  const tile=box(sample,'appearance-tile')
+  const button=add(tile,'span',t('Add Server','افزودن سرور'))
+  const targets={sidebar:side,background:sample,surface:tile,button}
+  const warning=add(panel,'small',t('Low button contrast. Try automatic text color.','خوانایی متن دکمه کم است. رنگ خودکار را امتحان کنید.'))
+  warning.className='warn'
+  warning.setAttribute('role','status')
+  let automatic=true
+  let textPicker,textHex
+  function paintInk(){
+   const ink=draft[mode].buttonText||(draft[mode].button===defaultColors[mode].button?'#050b13':readableInk(draft[mode].button))
+   button.style.color=ink
+   const a=colorLuminance(ink)+.05,b=colorLuminance(draft[mode].button)+.05
+   warning.hidden=Math.max(a,b)/Math.min(a,b)>=4.5
+   if(automatic&&textPicker)textPicker.value=textHex.value=ink
+  }
   draft[mode]={}
   const resetters=[]
-  for(const [role,label] of [['button',t('Buttons','دکمه‌ها')],['sidebar',t('Sidebar','نوار کناری')]]){
+  for(const [role,label] of [['button',t('Buttons','دکمه‌ها')],['sidebar',t('Sidebar','نوار کناری')],
+   ['background',t('Page background','پس‌زمینهٔ پنل')],['surface',t('Cards & panels','کادرها و کارت‌ها')],
+   ['buttonText',t('Button text','متن دکمه‌ها')]]){
    const id=mode+'-'+role
    const row=box(panel,'appearance-color')
    add(row,'label',label).htmlFor=id
@@ -197,14 +223,38 @@ function appearanceCard(parent,colors,sync){
     if(typeof color!=='string'||!/^#[0-9a-f]{6}$/i.test(color))return
     draft[mode][role]=picker.value=color.toLowerCase()
     hex.value=color
-    const target=role==='button'?button:side
-    target.style.background=color
-    target.style.color=readableInk(color)
+    if(role==='buttonText'){
+     automatic=false
+     auto.checked=false
+    }else{
+     targets[role].style.background=color
+     targets[role].style.color=readableInk(color)
+    }
+    paintInk()
    }
    picker.oninput=()=>set(picker.value)
    hex.oninput=()=>set(hex.value)
-   resetters.push(()=>set(defaultColors[mode][role]))
-   set(defaultColors[mode][role])
+   let auto
+   if(role==='buttonText'){
+    textPicker=picker
+    textHex=hex
+    const label=add(panel,'label','')
+    label.className='auto-ink'
+    auto=add(label,'input','')
+    auto.type='checkbox'
+    label.append(t('Automatic button text','رنگ خودکار متن دکمه‌ها'))
+    function resetInk(){
+     automatic=auto.checked=true
+     delete draft[mode].buttonText
+     paintInk()
+    }
+    auto.onchange=()=>auto.checked?resetInk():set(picker.value)
+    resetters.push(resetInk)
+    resetInk()
+   }else{
+    resetters.push(()=>set(defaultColors[mode][role]))
+    set(defaultColors[mode][role])
+   }
    set(colors?.[mode]?.[role])
   }
   action(head,t('Reset to defaults','بازگشت به پیش‌فرض'),()=>resetters.forEach(reset=>reset())).className='appearance-reset'
@@ -416,6 +466,7 @@ function route(){
   link.classList.toggle('current',active===k)
   link.setAttribute('aria-current',active===k?'page':'false')
  }
+ if(key==='settings')showSettingsTab()
  updatePin(active)
  if(key==='backup')loadBackups(sections.backup)
  if(key==='update'&&sections.update.dataset.open!=='yes')openUpdates()
@@ -1033,14 +1084,34 @@ function securityPage(root,s){
   newPassword.oninput=repeat.oninput=()=>repeat.setCustomValidity(newPassword.value===repeat.value?'':t('Passwords do not match','رمزها یکسان نیستند'))
  }).className='primary'
 }
+function showSettingsTab(){
+ const themes=location.hash==='#settings?tab=themes'
+ const root=sections.settings
+ for(const el of root.querySelectorAll('[data-settings-tab]')){
+  const current=(el.dataset.settingsTab==='themes')===themes
+  if(el.tagName==='A')el.setAttribute('aria-current',current?'page':'false')
+  else el.hidden=!current
+ }
+}
 function panelSettings(s,sync,previous){
- const {settings}=sections
+ const root=sections.settings
+ const tabs=box(root,'settings-tabs')
+ for(const [key,name] of [['general',t('General','عمومی')],['themes',t('Themes','تم‌ها')]]){
+  const link=add(tabs,'a',name)
+  link.href=key==='general'?'#settings':'#settings?tab=themes'
+  link.dataset.settingsTab=key
+ }
+ const settings=box(root,'settings-general')
+ settings.dataset.settingsTab='general'
+ const themes=box(root,'settings-themes')
+ themes.dataset.settingsTab='themes'
+ showSettingsTab()
  action(settings,t('Recovery defaults','پیش‌فرض بازیابی'),()=>retryForm(s,null,null,()=>notify(t('Defaults saved','پیش‌فرض‌ها ذخیره شد'))))
  action(settings,t('Edit panel title & language','ویرایش عنوان و زبان پنل'),()=>form('settings',pages.settings,{
   title:[nameLabel,s.settings.title||'Lightnet'],language:[t('Language','زبان'),fa?'fa':'en',{fa:'فارسی',en:'English'}]
  },{},d=>d,()=>{document.cookie='lang='+$('#modal select').value+'; Path=/; Max-Age=31536000; SameSite=Strict';location.reload()}))
- if(previous)settings.append(previous)
- else appearanceCard(settings,s.settings.appearance,sync)
+ if(previous)themes.append(previous)
+ else appearanceCard(themes,s.settings.appearance,sync)
  const cfg=s.telegram||{}
  const card=box(settings,'overview-panel telegram-card')
  const heading=add(card,'h2',t('Telegram Alerts','اعلان‌های تلگرام'))

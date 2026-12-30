@@ -1032,10 +1032,25 @@ form.appearance button.appearance-reset{background:transparent;color:var(--text)
 .appearance-sample{margin:12px 0 16px;border-radius:8px;overflow:hidden;border:1px solid var(--line);justify-content:space-between;font-size:12px;font-weight:600}
 .light-sample{background:#f4f7fc}
 .dark-sample{background:#141618}
-.appearance-sample span:first-child{padding:22px 14px}
-.appearance-sample span:last-child{padding:6px 10px;margin-inline-end:12px;border-radius:6px}
+.appearance-sample>span:first-child{padding:22px 14px}
+.appearance-tile span{padding:6px 10px;border-radius:6px}
 .appearance-color{margin-top:9px}
 .appearance-color label{margin:0;margin-inline-end:auto}
 .appearance-color input[type=color]{width:40px;height:36px;padding:2px;cursor:pointer}
 .appearance-color input[dir=ltr]{width:99px;height:36px;font:14px monospace}
 @media(max-width:850px){.appearance-grid{grid-template-columns:1fr}}
+.settings-tabs{display:flex;gap:4px;padding:4px;background:var(--surface);width:fit-content;border:1px solid var(--line);border-radius:10px;margin-bottom:16px}
+.settings-tabs a{padding:6px 18px;font-weight:600;color:var(--muted);text-decoration:none;border-radius:7px}
+.settings-tabs a[aria-current=page]{color:var(--text);background:var(--tint)}
+body.custom-background{--bg:var(--custom-background)}
+body.custom-surface{--surface:var(--custom-surface)}
+body.custom-surface:not(.dark):not(.custom-sidebar) :is(#side-menu,.drawer){background:#fff}
+body.custom-ink button,body.custom-ink button.primary:hover:not(:disabled),body.custom-ink form button:hover:not(:disabled){--button-ink:var(--chosen-ink)}
+.appearance-tile{padding:10px;border-radius:8px;margin:12px;box-shadow:0 1px 5px #0002}
+.appearance-tile span{display:block}
+.appearance .auto-ink{display:flex;align-items:center;gap:6px;font-size:13px;margin:10px 0 0}
+body.invert-background main :is(h1,.page>p,.page>small){color:var(--custom-background-ink)}
+body.invert-surface :is(header,form,.sheet,dialog,.overview-panel,.overview-totals a,.auto-backups,.note-card,.settings-tabs,.server-menu){
+ --text:var(--custom-surface-ink);--muted:color-mix(in srgb,var(--text) 82%,var(--surface));
+ --tint:color-mix(in srgb,var(--text) 10%,var(--surface));color:var(--text)
+}

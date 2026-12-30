@@ -452,7 +452,7 @@ def dispatch(op, d, state, tokens, db):
         colors=d["colors"]
         check(isinstance(colors,dict) and set(colors)=={"light","dark"})
         for pair in colors.values():
-            check(isinstance(pair,dict) and set(pair)=={"button","sidebar"})
+            check(isinstance(pair,dict) and {"button","sidebar"}<=set(pair)<={"button","sidebar","background","surface","buttonText"})
             check(all(isinstance(v,str) and api.re.fullmatch(r"#[a-fA-F0-9]{6}",v) for v in pair.values()))
         settings["appearance"]=colors
         return colors
