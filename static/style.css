@@ -995,7 +995,6 @@ dialog.terminal .window-actions{direction:ltr;align-items:center;justify-content
 @media(max-width:850px){.notes-layout{grid-template-columns:minmax(0,1fr)}#note{grid-row:1}}
 .backup-tools{display:flex;flex-wrap:wrap;gap:6px;margin-block:6px 12px}#backup input[name=key]{direction:ltr}
 /* Neutral navigation and backup controls */
-.dark #side-menu,.dark .drawer{background:#191919}
 .dark #side-menu a{color:#bbb}
 .dark #side-menu a svg{color:#aaa}
 .dark #side-menu a:is(.current,:hover){background:#272727;box-shadow:none;color:white}
@@ -1003,8 +1002,7 @@ dialog.terminal .window-actions{direction:ltr;align-items:center;justify-content
 body:not(.dark) #side-menu a:is(.current,:hover){background:#eee;box-shadow:none;color:#181818}
 body:not(.dark) #side-menu a svg,body:not(.dark) #side-menu a:is(.current,:hover) svg{color:#525252}
 [data-view=backup],.backup-dialog{--accent:#191919;--backup-bg:#191919;--backup-fg:white}
-.dark [data-view=backup],.dark .backup-dialog{--accent:#eee;--backup-bg:#f5f5f5;--backup-fg:#141414;--surface:#191919;--line:#343434}
-.dark #backup,.dark .auto-backups{background:#191919;border-color:#343434}
+.dark [data-view=backup],.dark .backup-dialog{--accent:#eee;--backup-bg:#f5f5f5;--backup-fg:#141414}
 #backup button,.auto-backups button,.backup-dialog button{color:var(--text);background:transparent;border:1px solid var(--line);box-shadow:none}
 #backup button[value=export],#backup button:hover,.auto-backups button:hover,.backup-dialog .confirm-actions button:last-child{background:var(--backup-bg);color:var(--backup-fg);border-color:var(--backup-bg)}
 #backup input{accent-color:var(--backup-bg)}
