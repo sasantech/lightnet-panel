@@ -53,6 +53,57 @@ class Paths(unittest.TestCase):
                     probe.measure('',state,{},dict(pair,trial='backpack:unknown'))
             connect.assert_not_called()
 
+    def test_path_address_validation(self):
+        for value,version in [('::1',6),('10.0.0.1',4),('example.com',4),('8.8.8.8',6),('ff02::1',6),('fe80::1%eth0',6)]:
+            with self.assertRaisesRegex(probe.Failure,'testAddress'):
+                probe.public_address(value,version)
+        with patch.object(probe,'interface_addresses',return_value={'4':'8.8.8.8'}),patch.object(probe,'start') as start:
+            with self.assertRaisesRegex(probe.Failure,'testAddress'):
+                probe.selected_pair('a','b','reverse',4,'1.1.1.1')
+            start.assert_not_called()
+
+    def test_path_guard_address_family(self):
+        import bench_worker as worker
+        with patch.object(worker.shutil,'which',return_value='/usr/sbin/ip6tables') as tool,patch.object(
+                worker.socket,'socket') as sock,patch.object(worker.subprocess,'run') as command:
+            command.return_value.returncode=0
+            with worker.peer_only('2606:4700:4700::1111','2001:4860:4860::8888',46123,'tcp'):
+                self.assertEqual(tool.call_args.args[0],'ip6tables')
+                self.assertEqual(sock.call_args.args[0],socket.AF_INET6)
+            ops=[call.args[0][3] for call in command.call_args_list]
+            self.assertEqual(ops,['-I','-I','-C','-C','-D','-D'])
+
+    def test_address_discovery_does_not_take_test_lock(self):
+        state=dict(servers={k:dict(address=k,sshChecked=123) for k in 'ab'},tunnels={})
+        for direction,host in [('direct','b'),('reverse','a')]:
+            data=dict(source='a',destination='b',direction=direction,discover=True)
+            with probe._lock,patch.object(probe.ssh,'open_session',return_value={'4':'8.8.8.8'}) as visit:
+                self.assertEqual(probe.measure('',state,{},data),{'4':'8.8.8.8'})
+                self.assertEqual(visit.call_args.args[1],host)
+
+    def test_listener_selection(self):
+        for direction in ('direct','reverse'):
+            for listener,dialer in [('8.8.8.8','1.1.1.1'),('2606:4700:4700::1111','2001:4860:4860::8888')]:
+                version=6 if ':' in listener else 4
+                reverse=direction=='reverse'
+                with patch.object(probe,'start') as start,patch.object(probe,'line',side_effect=[
+                        json.dumps({str(version):listener}).encode(),dialer.encode()]):
+                    pair=probe.selected_pair('a','b',direction,version,listener)
+                    self.assertEqual(pair,(listener,dialer) if reverse else (dialer,listener))
+                    self.assertEqual([x.args[0] for x in start.call_args_list],['a','b'] if reverse else ['b','a'])
+
+    def test_ipv6_trial(self):
+        import links,tomllib
+        addresses=['2606:4700:4700::1111','2001:4860:4860::8888']
+        files=links.credentials(dict(kind='Backpack',transport='tcp',direction='reverse',port=46123,forward=20001,target=45001),addresses)
+        for side,key,config in zip(('server','client'),('bind_addr','remote_addr'),files):
+            self.assertEqual(tomllib.loads(config['backpack.toml'])[side][key],'[2606:4700:4700::1111]:46123')
+        with patch.dict(probe.os.environ,LIGHTNET_TEMP_TESTS='1'),patch.object(probe.ssh,'open_session') as visit:
+            with self.assertRaises(probe.Failure):
+                probe.measure('',dict(servers={k:dict(address=k,sshChecked=123) for k in 'ab'},tunnels={}),{},
+                              dict(source='a',destination='b',trial='lightnet-link:tcp',direction='reverse',pathVersion=6))
+            visit.assert_not_called()
+
     def test_ports(self):
         for value in (None,'',46123):
             self.assertEqual(probe.selected_port(dict(testPort=value)),46123)

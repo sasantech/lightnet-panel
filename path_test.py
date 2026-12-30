@@ -19,6 +19,7 @@ import re
 from adapters import Failure, check
 
 _lock = threading.Lock()
+_discovery_slots = threading.BoundedSemaphore(2)
 # The threaded web worker already serializes benchmarks with _lock.
 # A stop is scoped to the requesting session and one measurement only.
 _jobs = {}
@@ -422,6 +423,62 @@ def temporary_tun(stack,src,dst,addresses,kind,carrier,port,performance,domain):
     return inner[0],inner[1],dev
 
 
+# Keep path selection independent of the address used for verified SSH.
+ADDRESSES = """
+import ipaddress,json,subprocess,sys
+rows=json.loads(subprocess.check_output(['ip','-j','address','show','up'],timeout=4))
+found={}
+for row in rows:
+    for item in row.get('addr_info',[]):
+        if item.get('scope')!='global' or any(item.get(k) for k in ('tentative','deprecated','dadfailed')):
+            continue
+        ip=ipaddress.ip_address(item['local'])
+        if ip.is_global and not ip.is_multicast and not ip.is_reserved and not getattr(ip,'ipv4_mapped',None):
+            if not sys.argv[1] or sys.argv[1]==str(ip):
+                found.setdefault(ip.version,str(ip))
+print(json.dumps(found))
+"""
+ROUTE_ADDRESS = """
+import json,subprocess,sys
+routes=json.loads(subprocess.check_output(['ip','-j','route','get',sys.argv[1]],timeout=4))
+print(routes[0].get('prefsrc',''))
+"""
+
+
+def public_address(value,version):
+    try:
+        addr=ipaddress.ip_address(value)
+    except ValueError:
+        raise Failure('testAddress') from None
+    if (not isinstance(value,str) or addr.version!=version or not addr.is_global or addr.is_reserved
+            or addr.is_multicast or getattr(addr,'scope_id',None) or getattr(addr,'ipv4_mapped',None)):
+        raise Failure('testAddress')
+    return str(addr)
+
+
+def interface_addresses(transport,requested=''):
+    # Return only candidates, never a dump of server interfaces.
+    with start(transport,ADDRESSES,requested) as channel:
+        raw=line(channel)
+    if not raw:
+        raise Failure('testAddress')
+    return json.loads(raw)
+
+
+def selected_pair(src,dst,direction,version,requested):
+    listener,dialer=(src,dst) if direction=='reverse' else (dst,src)
+    addr=public_address(requested,version) if requested else ''
+    addresses=interface_addresses(listener,addr)
+    target=public_address(addresses.get(str(version),''),version)
+    if addr and target!=addr:
+        raise Failure('testAddress')
+    with start(dialer,ROUTE_ADDRESS,target) as channel:
+        peer=public_address(line(channel).decode(),version)
+    if peer==target:
+        raise Failure('testAddress')
+    return (target,peer) if direction=='reverse' else (peer,target)
+
+
 def selected_port(data):
     value=data.get('testPort')
     if value in (None,''):
@@ -438,6 +495,15 @@ def measure(directory,state,tokens,data):
     for sid in (a,b):
         if servers[sid].get('sample') or not servers[sid].get('sshChecked'):
             raise Failure('unverified')
+    version=data.get('pathVersion')
+    direction=data.get('direction','reverse')
+    requested=data.get('pathAddress','')
+    if version is not None:
+        check(version in (4,6) and direction in ('reverse','direct') and not data.get('id'))
+        if requested:
+            public_address(requested,version)
+    else:
+        check(not requested)
     carrier=None
     trial=data.get('trial')
     if trial is not None:
@@ -454,6 +520,10 @@ def measure(directory,state,tokens,data):
         else:
             check(mode in MODES.get(name,()))
             selected_direction=get_direction(dict(data,kind=family))
+        if version==6:
+            check(carrier=='ip6gre' or (name=='backpack' and mode in ('tcp','tcpmux','ws','wsmux','quic','udp','kcp') and direction=='reverse'))
+        if version==4:
+            check(carrier!='ip6gre')
         domain=inventory.vision_domain(data) if mode=='vision' or carrier=='sni' else None
         performance=data.get('performance','auto')
         check(performance in ('auto','balance','turbo','aggressive'))
@@ -489,7 +559,14 @@ def measure(directory,state,tokens,data):
         return ssh.open_session(directory,sid,servers[sid],tokens,None,False,None,monitor=callback)
     def source(src,source_sock):
         def destination(dst,sock):
-            if trial is not None:
+            if version:
+                addr,peer=selected_pair(src,dst,direction,version,requested)
+                if trial is None:
+                    target=addr if direction=='reverse' else peer
+                    with start(dst if direction=='reverse' else src,PING,target) as ping:
+                        value=line(ping)
+                        return dict(ping=float(value) if value else None,address=target)
+            elif trial is not None:
                 addr,peer=[ipaddress.ip_address(x.getpeername()[0]) for x in (source_sock,sock)]
                 if addr==peer or any(not x.is_global or x.is_multicast or x.version!=(6 if carrier=='ip6gre' else 4) for x in (addr,peer)):
                     raise Failure('linkIP')
@@ -539,9 +616,16 @@ def measure(directory,state,tokens,data):
                     check(all(type(x) in (float,int) and 0 <= x < 1e9 for x in (ms,mbps)))
                     return dict(ms=ms,mbps=mbps,ping=ping) if tun else dict(ms=ms,mbps=mbps)
         return visit(b,destination)
-    if not _lock.acquire(False):
+    # Read-only discovery must not block a test started immediately.
+    discover=data.get('discover') is True
+    if discover:
+        check(trial is None and not profile and direction in ('reverse','direct'))
+    gate=_discovery_slots if discover else _lock
+    if not gate.acquire(False):
         raise Failure('busySSH')
     try:
+        if discover:
+            return visit(a if direction=='reverse' else b,lambda transport,sock:interface_addresses(transport))
         return visit(a,source)
     finally:
-        _lock.release()
+        gate.release()

@@ -37,11 +37,12 @@ class BenchError(Exception):
 
 @contextmanager
 def peer_only(address,peer,port,proto):
-    tool=shutil.which('iptables',path='/usr/sbin:/sbin:/usr/bin')
+    ip=ipaddress.ip_address(address)
+    tool=shutil.which('ip6tables' if ip.version==6 else 'iptables',path='/usr/sbin:/sbin:/usr/bin')
     if not tool or proto not in ('tcp','udp') or not 1024<=port<=65535:
         raise BenchError('firewall')
-    address=str(ipaddress.IPv4Address(address))
-    peer=str(ipaddress.IPv4Address(peer))
+    address=str(ip)
+    peer=str(type(ip)(peer))
     if address==peer:
         raise BenchError('firewall')
     marker='lightnet-'+secrets.token_hex(12)
@@ -58,7 +59,7 @@ def peer_only(address,peer,port,proto):
     installed=[]
     try:
         # Never change access to an existing listener.
-        with socket.socket(type=socket.SOCK_DGRAM if proto=='udp' else socket.SOCK_STREAM) as probe:
+        with socket.socket(socket.AF_INET6 if ip.version==6 else socket.AF_INET,type=socket.SOCK_DGRAM if proto=='udp' else socket.SOCK_STREAM) as probe:
             try:
                 if proto=='tcp':
                     probe.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)

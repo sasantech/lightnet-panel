@@ -2555,7 +2555,8 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    return box(f,'wizard-step')
   })
   const field=k=>f.elements[k].parentElement
-  steps[0].append(field('source'),field('destination'),cards,route)
+  box(steps[0],'endpoint-pair').append(field('source'),field('destination'))
+  steps[0].append(cards,route)
   steps[1].classList.add('protocol-step')
   field('kind').hidden=true
   const previousModes=new Map()
@@ -2730,6 +2731,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   if(sources===destinations)to.selectedIndex=1
   endpointPicker(from,source)
   endpointPicker(to,destination)
+  box(servers,'endpoint-pair').append(from.parentElement,to.parentElement)
   let directionChoice='reverse'
   const cards=directionCards(servers,directionChoice,key=>{
    directionChoice=key
@@ -2738,11 +2740,61 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    for(const el of choices.querySelectorAll('input[data-trial]'))el.checked=!el.disabled&&selected.has(el.value)
    syncSelection()
   })
+  const quick=box(servers,'quick-paths')
+  const targetLabel=add(quick,'strong','')
+  const pathBar=box(quick,'path-switch')
+  const addresses={}
+  let pathMode='4',revision=0,quickRun=false
+  for(const [key,title] of [['both',t('Both, sequentially','هر دو به‌ترتیب')],['4','IPv4'],['6','IPv6'],['one',t('One address','یک آدرس')]]){
+   const button=action(pathBar,title,()=>{pathMode=key;syncPaths()})
+   button.dataset.path=key
+  }
+  for(const key of ['4','6','one']){
+   const label=add(quick,'label',key==='one'?t('Single IP address','آدرس IP تکی'):'IPv'+key)
+   const input=addresses[key]=add(label,'input','')
+   Object.assign(input,{dir:'ltr',placeholder:key==='one'?'IPv4 / IPv6':t('Automatic','خودکار'),maxLength:45})
+   input.dataset.address=key
+   input.oninput=()=>{input.dataset.manual='yes';input.setCustomValidity('')}
+  }
+  const quickInfo=add(quick,'small','')
+  const pathVersions=()=>pathMode==='both'?[4,6]:[pathMode==='one'?(addresses.one.value.includes(':')?6:4):Number(pathMode)]
+  const addressFor=version=>addresses[pathMode==='one'?'one':version].value.trim()
+  const ipv6Modes=new Set(['backpack:tun/ip6gre',...['tcp','tcpmux','ws','wsmux','quic','udp','kcp'].map(k=>'backpack:'+k)])
+  const supports=(key,version)=>version===6?ipv6Modes.has(key):key!=='backpack:tun/ip6gre'
+  function syncPaths(){
+   for(const el of pathBar.children)el.setAttribute('aria-pressed',String(el.dataset.path===pathMode))
+   for(const [key,input] of entries(addresses))input.parentElement.hidden=key!==pathMode&&!(pathMode==='both'&&key!=='one')
+   targetLabel.textContent=t('Paths to test','مسیرهای تست')+' · '+(directionChoice==='reverse'?source:destination)
+   quickInfo.textContent=t('Only addresses on the listening server are accepted. Quick test uses port 46123.','فقط آدرس‌های سرور شنونده پذیرفته می‌شوند. پورت تست سریع ۴۶۱۲۳ است.')+' '+(directionChoice==='direct'?'IPv4 · Backhaul TUN TCP / UDP   |   IPv6 · IP6GRE':'IPv4 · Backhaul + Backpack TCP / QUIC   |   IPv6 · Backpack TCP / QUIC')
+  }
+  function detectPaths(){
+   const token=++revision
+   for(const input of Object.values(addresses)){input.value='';delete input.dataset.manual;input.setCustomValidity('')}
+   const host=s.servers[directionChoice==='reverse'?from.value:to.value]
+   if(host?.address&&/^[\d.]+$|^[a-f\d:]*:[a-f\d:]+$/i.test(host.address))addresses[host.address.includes(':')?6:4].value=host.address
+   syncPaths()
+   if(from.value===to.value||!s.sshEnabled||![from,to].every(el=>s.servers[el.value]?.sshChecked))return
+   api('pathTest',{source:from.value,destination:to.value,direction:directionChoice,discover:true},false,true).then(found=>{
+    if(token!==revision||!found||step!==0)return
+    for(const key of [4,6])if(!addresses[key].dataset.manual&&found[key])addresses[key].value=found[key]
+   })
+  }
+  function validPaths(){
+   if(from.value===to.value){notify(messages.endpoints,'failure');return false}
+   for(const version of pathVersions()){
+    const input=addresses[pathMode==='one'?'one':version],ip=input.value.trim()
+    const valid=!ip?pathMode!=='one':version===4?ip.split('.').length===4&&ip.split('.').every(n=>/^\d{1,3}$/.test(n)&&Number(n)<=255):ip.includes(':')&&/^[a-f\d:]+$/i.test(ip)
+    input.setCustomValidity(valid?'':messages.testAddress)
+    if(!input.reportValidity())return false
+   }
+   return true
+  }
   const testPort=add(add(selection,'label',t('Connection port (optional)','پورت اتصال (اختیاری)')),'input','')
   Object.assign(testPort,{name:'testPort',type:'number',min:1024,max:65535,step:1,placeholder:'46123',dir:'ltr'})
   const notice=add(selection,'small','')
   const presetBox=box(performanceStep,'test-presets')
   const options=performanceCards(presetBox,'turbo')
+  quick.append(presetBox)
   const chosen=()=>presetBox.querySelector(':checked').value
   const fixed=box(performanceStep,'fixed-profiles')
   const overview=add(output,'strong','')
@@ -2799,14 +2851,19 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   choices.onchange=syncSelection
   results.setAttribute('aria-live','polite')
   const run=action(modal,t('Run selected tests','اجرای تست‌های انتخابی'),async()=>{
-   const selected=[...choices.querySelectorAll('input:checked')]
+   if(step===0){quickRun=true;revision++}
+   if(quickRun&&!validPaths())return
+   const defaults=directionChoice==='direct'?['lightnet-link:tun/tcp','lightnet-link:tun/udp','backpack:tun/ip6gre']:['lightnet-link:tcp','lightnet-link:quic','backpack:tcp','backpack:quic']
+   const selected=quickRun?[...choices.querySelectorAll('input[data-trial]:enabled')].filter(el=>defaults.includes(el.value)):[...choices.querySelectorAll('input:checked')]
+   const queue=pathVersions().flatMap((version,i)=>selected.filter(el=>el.dataset.trial?supports(el.value,version):i===0).map(input=>({input,version:input.dataset.trial?version:null})))
+   if(!queue.length){notify(messages.testsOff,'failure');return}
    const pair={source:from.value,destination:to.value}
    const trialPreset=chosen()
-   overview.textContent=directionNames[directionChoice]+' · '+fmt(selected.length)+(presetBox.hidden?'':' · '+options.find(o=>o[0]===trialPreset)[1])
+   overview.textContent=directionNames[directionChoice]+' · '+fmt(queue.length)+(presetBox.hidden?'':' · '+options.find(o=>o[0]===trialPreset)[1])
    showStep(3)
    back.hidden=true
-   if(!domain.parentElement.hidden)pair.visionDomain=domain.value.trim()
-   if(!presetBox.hidden&&testPort.value)pair.testPort=testPort.valueAsNumber
+   if(!quickRun&&!domain.parentElement.hidden)pair.visionDomain=domain.value.trim()
+   if(!quickRun&&!presetBox.hidden&&testPort.value)pair.testPort=testPort.valueAsNumber
    error.hidden=true
    results.replaceChildren()
    const progress=add(results,'p',t('Measuring ping…','در حال اندازه‌گیری پینگ…'))
@@ -2817,23 +2874,37 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    const session=testSession(footer)
    session.progress(progress.textContent)
    try{
-    const direct=await session.measure(pair)
-    if(session.stopping){progress.textContent=labels.stopped;return}
-    progress.textContent=t('Direct ping (ICMP)','پینگ مستقیم (ICMP)')+' · '+(direct?.ping!=null?direct.ping+' ms':t('Unavailable','در دسترس نیست'))
-    if(!direct){progress.textContent=error.textContent;return}
     const ranked=[],failed=[]
     const current=add(results,'p',''),board=box(results,'ranking')
-    for(const [index,input] of selected.entries()){
-
+    const paths=new Map()
+    progress.textContent=''
+    for(const [index,{input,version}] of queue.entries()){
+     const path=version?{pathVersion:version,pathAddress:addressFor(version),direction:directionChoice}:{}
+     if(!paths.has(version)){
+      const message=add(progress,'span',(version?'IPv'+version:'ICMP')+' · '+t('Measuring ping…','در حال اندازه‌گیری پینگ…'))
+      const reply=await session.measure({...pair,...path})
+      if(session.stopping){message.textContent=labels.stopped;return}
+      paths.set(version,reply)
+      const pathLabel=[version?'IPv'+version:'ICMP',reply?.address||(version?addressFor(version):'')].filter(Boolean).join(' · ')
+      const status=reply?(reply.ping!=null?reply.ping+' ms':t('Ping unavailable','پینگ در دسترس نیست')):error.textContent
+      message.textContent=pathLabel+' · '+status
+      if(!reply){
+       message.className='path-failure'
+       error.hidden=true
+       continue
+      }
+     }
+     if(!paths.get(version))continue
+     if(version&&paths.get(version).address)path.pathAddress=paths.get(version).address
      const family=trials.get(input.value)?.kind
      const direction=family?directionChoice:undefined
-     const name=input.parentElement.textContent+(direction?' · '+directionNames[direction]:'')
+     const name=(version?'IPv'+version+' · ':'')+input.parentElement.textContent+(direction?' · '+directionNames[direction]:'')
      current.textContent=t('Testing','در حال تست')+' · '+name
-     session.progress(fmt(index+1)+' / '+fmt(selected.length)+' · '+name)
+     session.progress(fmt(index+1)+' / '+fmt(queue.length)+' · '+name)
      error.hidden=true
-     const result=await session.measure({...pair,direction,performance:family?trialPreset:undefined,[input.dataset.trial?'trial':'id']:input.value})
+     const result=await session.measure({...pair,...path,direction,performance:family?trialPreset:undefined,[input.dataset.trial?'trial':'id']:input.value})
      if(session.stopping){current.textContent=session.failed?error.textContent:labels.stopped;return}
-     if(result)ranked.push({...result,name,direction,trial:input.dataset.trial?input.value:''})
+     if(result)ranked.push({...result,name,direction,version,address:path.pathAddress,trial:input.dataset.trial?input.value:''})
      else{
       const noResponse=error.textContent===messages.noPath&&input.dataset.trial
       const hint=noResponse?t('No verified response. Check the source port and peer access.','پاسخ معتبر دریافت نشد. پورت مبدأ و دسترسی سرور مقابل را بررسی کنید.'):error.textContent
@@ -2843,6 +2914,11 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
      board.replaceChildren()
      table(board,['#',kind,t('Download','دانلود'),'RTT',''],[
       ...ranked.map((r,i)=>[i+1,r.name,r.mbps+' Mbps',r.ms+' ms'+(r.ping!=null?' · ICMP '+r.ping+' ms':''),cell=>{
+       const listener=s.servers[r.direction==='reverse'?from.value:to.value]
+       if((r.address&&r.address!==listener.address)||(r.version===6&&r.trial!=='backpack:tun/ip6gre')){
+        add(cell,'small',t('Test address only','فقط آدرس تست'))
+        return
+       }
        if(trials.has(r.trial))action(cell,t('Create tunnel','ساخت تونل'),()=>{
         if(session.running)return
         createFromTest({...pair,...trials.get(r.trial),performance:trialPreset,direction:r.direction,port:pair.testPort||46123})
@@ -2862,10 +2938,33 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   const footer=dialogFooter(modal,[run,action(modal,t('Close','بستن'),()=>dismissWindow(modal))])
   footer.lastElementChild.className='hide-test'
   let step=0
-  const back=action(footer,t('Back','بازگشت'),()=>showStep(step-1))
+  const back=action(footer,t('Back','بازگشت'),()=>showStep(quickRun?0:step-1))
   back.className='wizard-back'
   const next=action(footer,t('Continue','ادامه'),()=>{
-   if(!step&&from.value===to.value){notify(messages.endpoints,'failure');return}
+   if(!step){
+    if(!validPaths())return
+    quickRun=false
+    for(const el of choices.querySelectorAll('input[data-trial]')){
+     const allowed=pathVersions().some(v=>supports(el.value,v))
+     el.parentElement.hidden=!allowed
+     el.disabled=!allowed||!s.trialsEnabled
+     if(!allowed)el.checked=false
+    }
+    const onlyV6=!pathVersions().includes(4)
+    const lightnet=choices.querySelector('[data-engine="Lightnet"]')
+    if(onlyV6)choices.querySelector('[data-engine="Backpack"]').click()
+    lightnet.disabled=onlyV6
+    for(const el of choices.querySelectorAll('input[type=checkbox]:not([data-trial])')){
+     const family=s.tunnels[el.value]?.ipxProfile==='ip6gre'?6:4
+     const visible=pathVersions().includes(family)&&pathMode!=='one'
+     el.parentElement.hidden=!visible
+     if(!el.dataset.initial)el.dataset.initial=el.disabled?'disabled':'enabled'
+     el.disabled=!visible||el.dataset.initial==='disabled'
+     if(el.disabled)el.checked=false
+    }
+    for(const el of choices.querySelectorAll('.active-forward-options,details.test-section'))el.hidden=onlyV6||pathMode==='one'
+    syncSelection()
+   }
    if(step===1){
     const selected=[...choices.querySelectorAll('input:checked')]
     if(!selected.length){notify(t('Select a tunnel to test.','یک تونل برای تست انتخاب کنید.'),'failure');return}
@@ -2893,12 +2992,22 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
     section.hidden=step!==i
     progressBar.children[i].setAttribute('aria-current',step===i?'step':'false')
    })
+   if(!step){
+    quick.append(presetBox)
+    presetBox.hidden=false
+    for(const el of choices.querySelectorAll('input[data-trial]'))el.disabled=!s.trialsEnabled
+   }
+   if(step===2)performanceStep.prepend(presetBox)
    back.hidden=!step
    next.hidden=step>=2
-   run.hidden=step<2
+   next.textContent=step?t('Continue','ادامه'):t('Advanced','پیشرفته')
+   next.classList.toggle('primary',!!step)
+   run.hidden=step===1||(!step&&!s.trialsEnabled)
+   run.textContent=!step||quickRun?t('Start test','شروع تست'):t('Run selected tests','اجرای تست‌های انتخابی')
    modal.scrollTop=0
   }
   from.onchange=to.onchange=()=>{
+   detectPaths()
    error.hidden=true
    results.replaceChildren()
    choices.replaceChildren()
@@ -2931,7 +3040,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
       check.type='checkbox';check.dataset.trial='1';check.value=value;check.disabled=!supported||!s.trialsEnabled
      }
     }
-    const bp=sections.Backpack
+    const bp=box(sections.Backpack,'active-forward-options')
     add(bp,'strong',t('Backpack · test active forwards','Backpack · تست فورواردهای فعال'))
     add(bp,'p',t('The first target port must be unused. No service is stopped.','اولین پورت مقصد باید آزاد باشد. هیچ سرویسی متوقف نمی‌شود.'))
     for(const transport of catalog.Backpack.activeOnly.filter(k=>k!=='pck-direct')){
@@ -3616,6 +3725,7 @@ Object.assign(messages,{
  firewall:t('Cannot enforce peer-only access. Check iptables privileges.','محدودیت IP اعمال نشد. دسترسی iptables سرور شنونده را بررسی کنید.'),
  portBusy:t('Listener IP or port unavailable. Choose another port.','آدرس یا پورت سرور شنونده در دسترس نیست. پورت دیگری وارد کنید.'),
  nativeMTU:t('GRE and IPIP require MTU 576–1476.','برای GRE و IPIP مقدار MTU را از ۵۷۶ تا ۱۴۷۶ وارد کنید.'),
+ testAddress:t('Choose a public IP on the listening server and check both servers support this address family.','IP عمومی سرور شنونده را وارد کنید و پشتیبانی هر دو سرور از این مسیر را بررسی کنید.'),
  tunConflict:t('Temporary TUN conflicts with a route, interface or another test.','رابط، مسیر یا تست دیگری با TUN موقت تداخل دارد.'),
  tunRequirements:t('Temporary TUN needs root, systemd, iproute2 and engine prerequisites.','برای TUN موقت دسترسی روت، systemd، iproute2 و پیش‌نیازهای موتور لازم است.'),
  tunCheck:t('Check the private peer route, interface and Python 3 on the destination.','مسیر خصوصی، رابط تونل و پایتون ۳ را روی مقصد بررسی کنید.'),

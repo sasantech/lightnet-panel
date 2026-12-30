@@ -41,7 +41,8 @@ def credentials(profile,addresses,key=None):
         if mode in ('native','xhttp','vision'):
             return backpack_config.https(mode,addresses,profile['port'],pairs,certificates(addresses,0,True),
                                          inventory.vision_domain(profile) if mode=='vision' else None,bind=bind)
-        address=f"{addresses[0]}:{profile['port']}"
+        host=f'[{addresses[0]}]' if ':' in addresses[0] else addresses[0]
+        address=f"{host}:{profile['port']}"
         token=secrets.token_hex(32)
         common=f'# Lightnet Backpack 2.1.0\npeer_auth="required"\nskip_optz=true\ntransport="{mode}"\ntoken="{token}"\nlog_level="error"\n'
         ports=json.dumps([f'{bind}:{src}={dst}' for src,dst in pairs])
