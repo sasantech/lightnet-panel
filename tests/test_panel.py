@@ -152,6 +152,61 @@ class TestPanel(unittest.TestCase):
         self.post('logout')
         self.post('autoBackup',action='list',expected=401)
 
+    def test_appearance(self):
+        self.post('appearance',colors=dict(light={},dark={}),expected=400)
+        bad=dict(button='url(test)',sidebar='#ff00ff')
+        self.post('appearance',colors=dict(light=bad,dark=bad),expected=400)
+        server=make_server('127.0.0.1',0,app,threaded=True)
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path='/usr/bin/chromium',args=['--no-sandbox'])
+            page=browser.new_page()
+            page.set_default_timeout(5000)
+            page.goto(f'http://127.0.0.1:{server.server_port}')
+            page.click('#lang')
+            page.wait_for_selector('html[dir=ltr]')
+            page.fill('[name=username]','admin')
+            page.fill('[name=password]',self.password)
+            page.click('#login button[type=submit]')
+            navigate(page,"nav a[href='#settings']")
+            page.wait_for_selector('.appearance')
+            def paint(field,value):
+                page.locator('#'+field).evaluate("(el,v)=>{el.value=v;el.dispatchEvent(new Event('input'))}",value)
+            def color(selector):
+                return page.eval_on_selector(selector,'e=>getComputedStyle(e).backgroundColor')
+            def save():
+                with page.expect_response('**/api/appearance') as response:
+                    page.click('.appearance .primary')
+                self.assertTrue(response.value.ok)
+                page.wait_for_selector('.appearance:not([inert])')
+            paint('light-button','#112233')
+            paint('light-sidebar','#ffeedd')
+            paint('dark-button','#ffddaa')
+            paint('dark-sidebar','#123456')
+            save()
+            page.reload()
+            page.wait_for_selector('.appearance')
+            self.assertEqual(color('.appearance .primary'),'rgb(17, 34, 51)')
+            page.hover('.appearance .primary')
+            self.assertEqual(color('.appearance .primary'),'rgb(17, 34, 51)')
+            self.assertEqual(color('#side-menu'),'rgb(255, 238, 221)')
+            page.get_by_role('button',name='◐').click()
+            self.assertEqual(color('.appearance .primary'),'rgb(255, 221, 170)')
+            self.assertEqual(color('#side-menu'),'rgb(18, 52, 86)')
+            page.set_viewport_size(dict(width=375,height=760))
+            page.click('#lang')
+            page.wait_for_selector('html[dir=rtl] .appearance')
+            self.assertTrue(page.eval_on_selector('.appearance','e=>e.scrollWidth<=e.clientWidth'))
+            page.locator('.appearance-reset').last.click()
+            save()
+            page.wait_for_selector('body:not(.custom-button)')
+            page.mouse.move(1,1)
+            self.assertEqual(color('.appearance .primary'),'rgb(88, 130, 189)')
+            self.assertEqual(page.input_value('#light-button'),'#112233')
+            browser.close()
+
     def test_legacy_backup(self):
         import json,base64,backup_zip
         from app import connect,pack

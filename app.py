@@ -448,6 +448,14 @@ def dispatch(op, d, state, tokens, db):
             validate_note(note,state)
             notes[key]=note
         return {"id":key}
+    if op == "appearance":
+        colors=d["colors"]
+        check(isinstance(colors,dict) and set(colors)=={"light","dark"})
+        for pair in colors.values():
+            check(isinstance(pair,dict) and set(pair)=={"button","sidebar"})
+            check(all(isinstance(v,str) and api.re.fullmatch(r"#[a-fA-F0-9]{6}",v) for v in pair.values()))
+        settings["appearance"]=colors
+        return colors
     if op == "settings":
         check(d["language"] in ("fa","en"))
         settings.update(language=d["language"], title=d["title"][:60])
@@ -811,7 +819,7 @@ def workspace_state(d):
 
 @app.post("/api/<op>")
 def handle(op):
-    if op not in {"autoBackup","stopPathTest","telegram","telegramTest","recoveryDefaults","autoRecovery","removeEngine","engineStatus","installEngine","panelUpdate","sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
+    if op not in {"appearance","autoBackup","stopPathTest","telegram","telegramTest","recoveryDefaults","autoRecovery","removeEngine","engineStatus","installEngine","panelUpdate","sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
                   "zones","records","dns","note","export","restore","tunnel"}:
         return {"error":"unknown"},404
     if not session.get("csrf") or request.headers.get("X-CSRF") != session["csrf"]:

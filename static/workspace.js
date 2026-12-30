@@ -141,7 +141,95 @@ function organizeNav(){
  })
 }
 organizeNav()
-const theme=()=>document.body.classList.toggle('dark',localStorage.theme==='dark')
+const defaultColors={
+ light:{button:'#5882bd',sidebar:'#ffffff'},
+ dark:{button:'#5882bd',sidebar:'#181b1f'}
+}
+function readableInk(color){
+ const rgb=color.slice(1).match(/../g).map(hex=>{
+  const c=parseInt(hex,16)/255
+  return c<=.04045?c/12.92:((c+.055)/1.055)**2.4
+ })
+ return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2]>.179?'#000000':'#ffffff'
+}
+function applyAppearance(colors){
+ const body=document.body
+ const mode=body.classList.contains('dark')?'dark':'light'
+ for(const role of ['button','sidebar']){
+  const color=colors?.[mode]?.[role]
+  const custom=typeof color==='string'&&/^#[a-f0-9]{6}$/i.test(color)&&color!==defaultColors[mode][role]
+  body.classList.toggle('custom-'+role,custom)
+  body.style.setProperty('--custom-'+role,custom?color:'')
+  body.style.setProperty('--custom-'+role+'-ink',custom?readableInk(color):'')
+ }
+}
+function appearanceCard(parent,colors,sync){
+ const form=add(parent,'form','')
+ form.className='overview-panel appearance'
+ add(form,'h2',t('Appearance','ظاهر پنل'))
+ add(form,'small',t('Customize primary buttons and the sidebar. Text contrast adjusts automatically.','رنگ دکمه‌های اصلی و نوار کناری را انتخاب کنید. رنگ متن خودکار تنظیم می‌شود.'))
+ const grid=box(form,'appearance-grid')
+ const draft={}
+ for(const mode of ['light','dark']){
+  const panel=box(grid,'appearance-mode')
+  const head=box(panel,'appearance-head')
+  add(head,'strong',mode==='light'?t('Light theme','تم روشن'):t('Dark theme','تم تاریک'))
+  const sample=box(panel,'appearance-sample '+mode+'-sample')
+  const side=add(sample,'span',t('Servers','سرورها'))
+  const button=add(sample,'span',t('Add Server','افزودن سرور'))
+  draft[mode]={}
+  const resetters=[]
+  for(const [role,label] of [['button',t('Buttons','دکمه‌ها')],['sidebar',t('Sidebar','نوار کناری')]]){
+   const id=mode+'-'+role
+   const row=box(panel,'appearance-color')
+   add(row,'label',label).htmlFor=id
+   const picker=add(row,'input','')
+   picker.type='color'
+   picker.id=id
+   const hex=add(row,'input','')
+   hex.dir='ltr'
+   hex.autocomplete='off'
+   hex.setAttribute('aria-label',head.textContent+' · '+label+' HEX')
+   hex.pattern='#[0-9A-Fa-f]{6}'
+   hex.required=true
+   hex.maxLength=7
+   function set(color){
+    if(typeof color!=='string'||!/^#[0-9a-f]{6}$/i.test(color))return
+    draft[mode][role]=picker.value=color.toLowerCase()
+    hex.value=color
+    const target=role==='button'?button:side
+    target.style.background=color
+    target.style.color=readableInk(color)
+   }
+   picker.oninput=()=>set(picker.value)
+   hex.oninput=()=>set(hex.value)
+   resetters.push(()=>set(defaultColors[mode][role]))
+   set(defaultColors[mode][role])
+   set(colors?.[mode]?.[role])
+  }
+  action(head,t('Reset to defaults','بازگشت به پیش‌فرض'),()=>resetters.forEach(reset=>reset())).className='appearance-reset'
+ }
+ const submit=add(form,'button',t('Save appearance','ذخیرهٔ ظاهر'))
+ submit.className='primary'
+ form.onsubmit=async e=>{
+  e.preventDefault()
+  form.inert=true
+  try{
+   const result=await api('appearance',{colors:draft})
+   if(result){
+    activeColors=result
+    applyAppearance(result)
+    notify(t('Appearance saved','ظاهر پنل ذخیره شد'))
+    await sync()
+   }
+  }finally{form.inert=false}
+ }
+}
+let activeColors
+const theme=()=>{
+ document.body.classList.toggle('dark',localStorage.theme==='dark')
+ applyAppearance(activeColors)
+}
 theme()
 action($('header'),'◐',()=>{localStorage.theme=localStorage.theme==='dark'?'light':'dark';theme()})
 const jump=add(document.body,'dialog','')
@@ -711,7 +799,11 @@ function workspace(s){
   if(changed('settings')||changed('telegram')){
    $('nav b').textContent=next.settings.title||'Lightnet'
    document.title=$('h1').textContent+' · '+$('nav b').textContent
-   replace('settings',()=>panelSettings(next))
+   const previous=sections.settings.querySelector('.appearance')
+   const keep=previous&&JSON.stringify(activeColors)===JSON.stringify(next.settings.appearance)
+   activeColors=next.settings.appearance
+   applyAppearance(activeColors)
+   replace('settings',()=>panelSettings(next,sync,keep?previous:null))
   }
   if(servers||changed('notes'))renderNotes(next,sync)
   if(old)window.scrollTo(0,scroll)
@@ -941,12 +1033,14 @@ function securityPage(root,s){
   newPassword.oninput=repeat.oninput=()=>repeat.setCustomValidity(newPassword.value===repeat.value?'':t('Passwords do not match','رمزها یکسان نیستند'))
  }).className='primary'
 }
-function panelSettings(s){
+function panelSettings(s,sync,previous){
  const {settings}=sections
  action(settings,t('Recovery defaults','پیش‌فرض بازیابی'),()=>retryForm(s,null,null,()=>notify(t('Defaults saved','پیش‌فرض‌ها ذخیره شد'))))
  action(settings,t('Edit panel title & language','ویرایش عنوان و زبان پنل'),()=>form('settings',pages.settings,{
   title:[nameLabel,s.settings.title||'Lightnet'],language:[t('Language','زبان'),fa?'fa':'en',{fa:'فارسی',en:'English'}]
  },{},d=>d,()=>{document.cookie='lang='+$('#modal select').value+'; Path=/; Max-Age=31536000; SameSite=Strict';location.reload()}))
+ if(previous)settings.append(previous)
+ else appearanceCard(settings,s.settings.appearance,sync)
  const cfg=s.telegram||{}
  const card=box(settings,'overview-panel telegram-card')
  const heading=add(card,'h2',t('Telegram Alerts','اعلان‌های تلگرام'))

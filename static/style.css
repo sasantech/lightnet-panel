@@ -1009,3 +1009,33 @@ dialog.terminal .window-actions{direction:ltr;align-items:center;justify-content
 .auto-controls button,.auto-head button{font-size:13px;padding:6px 10px}
 .auto-controls .danger{color:var(--text)}
 .backup-dialog input{width:100%;margin-block:10px}
+
+/* Per-theme primary controls and navigation */
+body.custom-button button,body.custom-button button.primary:hover:not(:disabled),body.custom-button form button:hover:not(:disabled){
+ --button-blue:var(--custom-button);--button-border:var(--custom-button);--button-ink:var(--custom-button-ink)
+}
+body.custom-button button.primary:hover:not(:disabled){filter:brightness(.94)}
+body.custom-sidebar #side-menu,body.custom-sidebar .drawer{background:var(--custom-sidebar);color:var(--custom-sidebar-ink)}
+body.custom-sidebar #side-menu :is(a,svg,.nav-group,.release-summary),body.custom-sidebar .drawer-close{color:var(--custom-sidebar-ink)}
+body.custom-sidebar #side-menu a:is(.current,:hover),body.custom-sidebar .drawer-close:hover{
+ background:color-mix(in srgb,var(--custom-sidebar-ink) 10%,var(--custom-sidebar));color:var(--custom-sidebar-ink)
+}
+body.custom-sidebar #side-menu a.current{box-shadow:inset 3px 0 currentColor}
+body.custom-sidebar #side-menu a:is(.current,:hover) svg,body.custom-sidebar #side-menu .release-summary span{color:inherit}
+.appearance{margin-block:18px;max-width:880px}
+.appearance h2{margin-bottom:4px}
+.appearance-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:16px 0}
+.appearance-mode{border:1px solid var(--line);border-radius:10px;padding:14px;min-width:0}
+.appearance-head,.appearance-color,.appearance-sample{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.appearance-head{justify-content:space-between}
+form.appearance button.appearance-reset{background:transparent;color:var(--text);border-color:var(--line);font-size:12px;padding:4px 8px;min-height:30px}
+.appearance-sample{margin:12px 0 16px;border-radius:8px;overflow:hidden;border:1px solid var(--line);justify-content:space-between;font-size:12px;font-weight:600}
+.light-sample{background:#f4f7fc}
+.dark-sample{background:#141618}
+.appearance-sample span:first-child{padding:22px 14px}
+.appearance-sample span:last-child{padding:6px 10px;margin-inline-end:12px;border-radius:6px}
+.appearance-color{margin-top:9px}
+.appearance-color label{margin:0;margin-inline-end:auto}
+.appearance-color input[type=color]{width:40px;height:36px;padding:2px;cursor:pointer}
+.appearance-color input[dir=ltr]{width:99px;height:36px;font:14px monospace}
+@media(max-width:850px){.appearance-grid{grid-template-columns:1fr}}
