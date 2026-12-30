@@ -10,6 +10,7 @@ const messages = {
   address:t('Enter an IP address or hostname without a port or scheme.','IP یا نام میزبان را بدون پورت و پروتکل وارد کنید.'),
   country:t('Use a valid two-letter country code such as DE.','کد دوحرفی معتبر کشور مثل DE وارد کنید.'),
   region:t('Region must be 1–100 characters.','طول منطقه باید ۱ تا ۱۰۰ نویسه باشد.'),
+  noteChanged:t('Note changed or deleted. Copy your draft and reopen the note.','یادداشت تغییر کرده یا حذف شده است. پیش‌نویس را کپی کرده و یادداشت را دوباره باز کنید.'),
   notes:t('Notes are limited to 5000 characters.','یادداشت حداکثر ۵۰۰۰ نویسه است.'),
   credentials:t('Check the token and its permissions for this action.','توکن و مجوز آن برای این عملیات را بررسی کنید.'),
   selection:t('Select at least one current server.','حداقل یک سرور از فهرست انتخاب کنید.'),
@@ -79,7 +80,7 @@ const actionMessages={
  dns:t('DNS changes saved','تغییرات DNS ذخیره شد'),tunnel:t('Tunnel saved','تونل ذخیره شد'),
  removeTunnel:t('Tunnel removed','تونل حذف شد'),link:t('Tunnel status updated','وضعیت تونل به‌روز شد')
 }
-const reloadActions=new Set(['login','logout','settings','security','note','restore','account','removeProvider','removeCDN','tunnel','removeTunnel','link'])
+const reloadActions=new Set(['login','logout','settings','security','restore','account','removeProvider','removeCDN','tunnel','removeTunnel','link'])
 const flash=sessionStorage.getItem('panelFlash')
 sessionStorage.removeItem('panelFlash')
 if(Object.hasOwn(actionMessages,flash))notify(actionMessages[flash])
@@ -88,6 +89,7 @@ sessionStorage.removeItem('tunnelApplyError')
 if(applyFailure)setTimeout(()=>notify(messages[applyFailure]||t('Could not apply tunnel settings. Check the tunnel status.','اعمال تنظیمات ناموفق بود. وضعیت تونل را بررسی کنید.'),'failure'),0)
 function apiNotice(op,payload,result){
  if(result.confirm)return
+ if(op==='note'&&payload.action==='delete')return notify(t('Note deleted','یادداشت حذف شد'))
  if(op==='tunnel'&&payload.apply){
   if(result.data?.error)sessionStorage.tunnelApplyError=result.data.error
   else sessionStorage.panelFlash=result.data?.action==='restart'?'tunnelRestarted':'tunnelStarted'
@@ -203,27 +205,141 @@ if ($('#logout')) {
   document.addEventListener('DOMContentLoaded',render)
 }
 
-function renderNotes(state) {
-  const form = $('#note')
-  const selected=new Set(Array.from(form.elements.servers.selectedOptions,o=>o.value))
-  form.elements.servers.replaceChildren()
-  $('#notes').replaceChildren()
-  for (const [id,item] of Object.entries(state.servers)) {
-    form.elements.servers.add(new Option(serverName(item),id,false,selected.has(id)))
+function renderNotes(state,sync){
+ const form=$('#note'),list=$('#notes')
+ const {servers,text,title}=form.elements
+ const selected=new Set([...servers.selectedOptions].map(o=>o.value))
+ const hosts=Object.entries(state.servers).sort((a,b)=>serverName(a[1]).localeCompare(serverName(b[1])))
+ servers.replaceChildren()
+ for(const [id,server] of hosts){
+  const option=new Option(serverName(server),id,false,selected.has(id))
+  option.title=server.address
+  servers.add(option)
+ }
+ if(!form.notesUI){
+  const layout=box(list.parentElement,'notes-layout')
+  const library=box(layout,'notes-library')
+  layout.append(form)
+  const tools=box(library,'notes-tools')
+  const search=add(tools,'input','')
+  search.type='search'
+  search.placeholder=t('Search notes, servers or IP','جست‌وجوی متن، سرور یا IP')
+  search.setAttribute('aria-label',search.placeholder)
+  const filter=add(tools,'select','')
+  filter.setAttribute('aria-label',t('Filter notes','فیلتر یادداشت‌ها'))
+  const sort=add(tools,'select','')
+  sort.setAttribute('aria-label',t('Sort notes','ترتیب یادداشت‌ها'))
+  sort.add(new Option(t('Newest first','جدیدترین'),'new'))
+  sort.add(new Option(t('Oldest first','قدیمی‌ترین'),'old'))
+  sort.add(new Option(t('By title','عنوان'),'title'))
+  const count=add(library,'small','')
+  library.append(list)
+  const counter=add(text.parentElement,'small','')
+  text.oninput=()=>{
+   counter.textContent=fmt(text.value.length)+' / '+fmt(50000)
+   text.setCustomValidity(text.value&&!text.value.trim()?t('Enter note text','متن یادداشت را وارد کنید'):'')
   }
-  for (const note of Object.values(state.notes)) {
-    const card = add($('#notes'),'div','')
-    add(card,'p',note.text).dir = 'auto'
-    add(card,'small',note.servers.map(id=>serverName(state.servers[id])).join(' · '))
+  text.oninput()
+  const cancel=form.querySelector('button[type=button]')
+  const heading=form.querySelector('h2')
+  const initial=heading.textContent
+  const warning=add(form,'small','')
+  warning.className='warn'
+  const ui=form.notesUI={filter,sort,search,count,warning}
+  ui.reset=()=>{
+   form.reset()
+   servers.selectedIndex=-1
+   text.oninput()
+   heading.textContent=initial
+   ui.editing=null
+   ui.draw()
+   cancel.hidden=warning.hidden=true
   }
-  if (!Object.keys(state.notes).length) $('#notes').textContent = t('No notes yet','هنوز یادداشتی ثبت نشده است')
-  form.onsubmit = async e => {
-    e.preventDefault()
-    const data = new FormData(form)
-    if (await api('note',{text:data.get('text'),servers:data.getAll('servers')})) location.reload()
+  cancel.onclick=ui.reset
+  ui.start=async(id,n)=>{
+   if((text.value||title.value||servers.selectedOptions.length)&&
+      !await askPanel(t('Replace draft?','جایگزینی پیش‌نویس؟'),t('Unsaved text will be lost.','متن ذخیره‌نشده از دست می‌رود.'),t('Replace','جایگزینی'),[],true))return
+   ui.editing={id,revision:n.revision}
+   ui.draw()
+   heading.textContent=t('Edit note','ویرایش یادداشت')
+   cancel.hidden=false
+   warning.hidden=true
+   title.value=n.title
+   text.value=n.text
+   text.oninput()
+   for(const option of servers.options)option.selected=n.servers.includes(option.value)
+   text.focus()
+   form.scrollIntoView({block:'nearest'})
   }
+  form.onsubmit=async e=>{
+   e.preventDefault()
+   const data={...ui.editing,title:title.value.trim(),text:text.value,servers:[...servers.selectedOptions].map(o=>o.value)}
+   form.inert=true
+   try{
+    if(await api('note',data)){
+     ui.reset()
+     search.value=filter.value=''
+     await sync()
+    }
+   }finally{form.inert=false}
+  }
+ }
+ const ui=form.notesUI
+ const {filter,sort,search,count,warning}=ui
+ const before=filter.value
+ filter.replaceChildren(new Option(t('All notes','همهٔ یادداشت‌ها'),''),new Option(t('Pinned','سنجاق‌شده'),'pin'),
+  new Option(t('Unlinked','بدون سرور'),'none'))
+ for(const [id,v] of hosts)filter.add(new Option(serverName(v),'host:'+id))
+ filter.value=before
+ if(filter.selectedIndex<0)filter.selectedIndex=0
+ warning.textContent=messages.noteChanged
+ warning.hidden=!ui.editing||state.notes[ui.editing.id]?.revision===ui.editing.revision
+ function draw(){
+  const q=search.value.trim().toLowerCase(),f=filter.value
+  const all=Object.entries(state.notes)
+  const rows=all.filter(([,n])=>{
+   if(f==='pin'&&!n.pinned||f==='none'&&n.servers.length||f.startsWith('host:')&&!n.servers.includes(f.slice(5)))return false
+   return !q||[n.title,n.text,...n.servers.flatMap(id=>[serverName(state.servers[id]),state.servers[id]?.address])].join(' ').toLowerCase().includes(q)
+  })
+  rows.sort(([,a],[,b])=>Number(b.pinned)-Number(a.pinned)||(sort.value==='title'?
+    (a.title||a.text).localeCompare(b.title||b.text):(sort.value==='old'?1:-1)*(a.updated-b.updated)))
+  list.replaceChildren()
+  count.textContent=fmt(rows.length)+' / '+fmt(all.length)
+  if(!rows.length)add(list,'small',all.length?t('No matching notes','یادداشتی پیدا نشد'):t('No notes yet','هنوز یادداشتی ثبت نشده است'))
+  for(const [id,n] of rows){
+   const card=box(list,'note-card')
+   const header=box(card,'note-head')
+   if(n.pinned)badge(header,t('Pinned','سنجاق‌شده'))
+   if(n.title)add(header,'strong',n.title).dir='auto'
+   if(n.updated)add(header,'small',date(n.updated/1000))
+   add(card,'p',n.text).dir='auto'
+   const linked=box(card,'note-links')
+   for(const key of n.servers)badge(linked,serverName(state.servers[key]))
+   const actions=box(card,'note-actions')
+   const data={id,revision:n.revision}
+   action(actions,edit,()=>ui.start(id,n))
+   action(actions,t('Copy','کپی'),async()=>{
+    try{await navigator.clipboard.writeText(n.text);notify(t('Copied','کپی شد'))}
+    catch{notify(t('Clipboard unavailable','دسترسی به کلیپ‌بورد ممکن نیست'),'failure')}
+   })
+   action(actions,n.pinned?t('Unpin','برداشتن سنجاق'):t('Pin','سنجاق'),async()=>{
+    if(await api('note',{...data,action:'pin'}))await sync()
+   }).disabled=ui.editing?.id===id
+   const removeNote=action(actions,t('Delete','حذف'),async()=>{
+    const request={...data,action:'delete'}
+    const preview=await api('note',request,true)
+    if(!preview?.confirm||!await askPanel(t('Delete note?','حذف یادداشت؟'),t('Linked servers are unaffected.','سرورهای مرتبط تغییر نمی‌کنند.'),
+       t('Delete note','حذف یادداشت'),[[t('Note','یادداشت'),n.title||n.text.slice(0,90)]],true))return
+    if(await api('note',{...request,confirm:preview.confirm}))await sync()
+   })
+   removeNote.className="danger"
+   removeNote.disabled=ui.editing?.id===id
+  }
+ }
+ ui.draw=draw
+ search.oninput=filter.onchange=sort.onchange=draw
+ draw()
 }
-
 if ($('#backup')) $('#backup').onsubmit = async e => {
   e.preventDefault()
   const form = e.target

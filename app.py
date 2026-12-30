@@ -104,7 +104,14 @@ def health():
     return "ok"
 
 
+def note_revision(note):
+    return hashlib.sha256(json.dumps(note,sort_keys=True).encode()).hexdigest()
+
+
 def validate_note(note, state):
+    check(isinstance(note.get("title",""),str) and len(note.get("title",""))<=120)
+    check(isinstance(note.get("pinned",False),bool))
+    check(type(note.get("updated",0)) is int and 0<=note.get("updated",0)<=253402300799999)
     check(isinstance(note["text"], str) and 0 < len(note["text"].strip()) and len(note["text"]) <= 50000)
     for group in ("users", "servers"):
         links = note[group]
@@ -393,14 +400,28 @@ def dispatch(op, d, state, tokens, db):
             return {}
         return {k:len(v) for k,v in restored.items()}
     if op == "note":
-        check(not d.get("id") or key in notes)
-        old = notes.get(key, {})
-        note = {"text": d["text"]}
-        note["users"] = old.get("users", [])
-        note["servers"] = d.get("servers", old.get("servers", []))
-        validate_note(note, state)
-        notes[key] = note
-        return {"id": key}
+        old=notes.get(key,{})
+        action=d.get("action","save")
+        check(action in ("save","pin","delete"))
+        if d.get("id") and (not old or d.get("revision")!=note_revision(old)):
+            raise Failure("noteChanged")
+        if action=="delete":
+            check(bool(old))
+            if not confirm([key,old,"delete"]):
+                return {}
+            del notes[key]
+        else:
+            note=dict(old)
+            if action=="pin":
+                check(bool(old))
+                note["pinned"]=not old.get("pinned",False)
+            else:
+                note.update(text=d["text"],title=d.get("title",old.get("title","")),
+                            users=old.get("users",[]),servers=d.get("servers",old.get("servers",[])),
+                            updated=time.time_ns()//1000000)
+            validate_note(note,state)
+            notes[key]=note
+        return {"id":key}
     if op == "settings":
         check(d["language"] in ("fa","en"))
         settings.update(language=d["language"], title=d["title"][:60])
@@ -746,7 +767,7 @@ def workspace_state(d):
         servers,accounts,notes,tunnels=(state[k] for k in ('servers','accounts','notes','tunnels'))
         provision.resume(connect,app.config,state,tokens)
         view = {k:v for k,v in state.items() if k not in ("users","nodes")}
-        view["notes"] = {k:dict(text=n["text"],servers=n["servers"]) for k,n in notes.items()}
+        view["notes"] = {k:dict(text=n["text"],servers=n["servers"],title=n.get("title",""),pinned=n.get("pinned",False),updated=n.get("updated",0),revision=note_revision(n)) for k,n in notes.items()}
         view["servers"] = {}
         for sid, server in servers.items():
             sample = server.get("sample", False) or (sid in ("1","2") and "lab" in accounts and not server.get("account"))

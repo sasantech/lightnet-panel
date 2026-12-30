@@ -974,3 +974,22 @@ dialog.terminal .window-actions{direction:ltr;align-items:center;justify-content
  .terminal .term-tools button{padding-inline:6px}
  .terminal .term-info{padding:0}
 }
+
+.notes-layout{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(295px,1fr);gap:18px;align-items:start}
+.notes-library,#note{min-width:0}
+#note{max-width:none;margin:0}
+#note h2{margin:0;font-size:16px}
+#note textarea{min-height:145px;resize:vertical;line-height:1.75}
+#note small{display:block;color:var(--muted)}
+#note label:first-of-type+label small{text-align:end;direction:ltr}
+.notes-tools,.note-actions,.note-head,.note-links{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.notes-tools{margin-bottom:8px}
+.notes-tools input{flex:2 1 190px}
+.notes-tools select{flex:1 1 115px;min-width:0}
+.note-head strong,.note-links{overflow-wrap:anywhere}
+.note-head small{margin-inline-start:auto}
+#notes .note-card p{max-height:18rem;overflow:auto;line-height:1.85;margin-block:10px}
+.note-actions{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+.note-actions button{font-size:12px;padding:4px 9px;min-height:30px}
+.note-actions .danger{margin-inline-start:auto}
+@media(max-width:850px){.notes-layout{grid-template-columns:minmax(0,1fr)}#note{grid-row:1}}

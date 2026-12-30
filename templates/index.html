@@ -53,9 +53,12 @@
 <template id="eye-icon">{{ eye() }}</template>
 <section hidden id="notes" class="grid"></section>
 <form hidden id="note">
+<h2>{{ t('New note','یادداشت جدید') }}</h2>
+<label>{{ t('Title (optional)','عنوان (اختیاری)') }}<input name="title" dir="auto" maxlength="120"></label>
 <label>{{ t('Note text','متن یادداشت') }}<textarea name="text" dir="auto" required maxlength="50000"></textarea></label>
-<label>{{ t('Linked servers','سرورهای مرتبط') }}<select multiple name="servers"></select></label>
-<button>{{ t('Save note','ذخیره یادداشت') }}</button>
+<label>{{ t('Linked servers','سرورهای مرتبط') }}<select multiple size="4" name="servers"></select></label>
+<button class="primary">{{ t('Save note','ذخیره یادداشت') }}</button>
+<button type="button" hidden>{{ t('Cancel','انصراف') }}</button>
 </form>
 <form hidden id="backup">
 <h2>{{ t('Encrypted backup','پشتیبان رمزگذاری‌شده') }}</h2>

@@ -59,6 +59,18 @@ class TestPanel(unittest.TestCase):
         self.post('logout')
         self.post('stopPathTest',expected=401,requestId=rid)
 
+    def test_note_changes(self):
+        key=self.post('note',text='original',servers=[])['id']
+        rev=self.post('state')['notes'][key]['revision']
+        self.post('note',id=key,revision=rev,title='Draft',text='two')
+        self.post('note',expected=400,id=key,revision=rev,text='stale')
+        note=self.post('state')['notes'][key]
+        self.assertEqual(note['text'],'two')
+        self.post('note',id=key,revision=note['revision'],action='delete')
+        self.assertIn(key,self.post('state')['notes'])
+        self.post('note',expected=400,text=' ',servers=[])
+        self.post('note',expected=400,text='ok',title='a'*121)
+
     def test_saved_logins(self):
         from app import connect
         password=secrets.token_urlsafe()
@@ -1045,9 +1057,24 @@ class TestPanel(unittest.TestCase):
             go("notes")
             page.fill("#note textarea","یادداشت نمونه")
             page.select_option("#note [name=servers]", label="Edge")
-            page.click("#note button")
+            page.click("#note button.primary")
             page.wait_for_selector("#notes p")
             self.assertIn("Edge",page.inner_text("#notes"))
+            page.locator('#notes').get_by_role('button',name='Edit').click()
+            page.fill('#note [name=title]','Edge guide')
+            page.click('#note .primary')
+            page.wait_for_selector('#notes strong:text("Edge guide")')
+            page.locator('#notes').get_by_role('button',name='Pin',exact=True).click()
+            page.wait_for_selector('#notes .badge:text("Pinned")')
+            page.fill('.notes-tools input','missing')
+            self.assertFalse(page.is_visible('#notes p'))
+            page.fill('.notes-tools input','edge')
+            self.assertTrue(page.is_visible('#notes p'))
+            page.fill('.notes-tools input','')
+            page.select_option('.notes-tools select:first-of-type','none')
+            self.assertFalse(page.is_visible('#notes p'))
+            page.select_option('.notes-tools select:first-of-type','pin')
+            self.assertTrue(page.is_visible('#notes p'))
             go("backup")
             self.assertEqual(page.inner_text("h1"),"Backup & Restore")
             recovery_key = secrets.token_urlsafe()
@@ -1061,6 +1088,13 @@ class TestPanel(unittest.TestCase):
                 page.get_by_role("button",name="Restore backup",exact=True).click()
             go("notes")
             self.assertEqual(page.inner_text("#notes p"),"یادداشت نمونه")
+            self.assertIn('Edge guide',page.inner_text('#notes'))
+            self.assertIn('Pinned',page.inner_text('#notes'))
+            page.locator('#notes').get_by_role('button',name='Delete').click()
+            click('Cancel')
+            page.locator('#notes').get_by_role('button',name='Delete').click()
+            click('Delete note')
+            page.wait_for_selector('#notes p',state='detached')
             for direction in ("ltr","rtl"):
                 if direction=="rtl":
                     page.click("#lang")

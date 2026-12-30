@@ -712,7 +712,7 @@ function workspace(s){
    document.title=$('h1').textContent+' · '+$('nav b').textContent
    replace('settings',()=>panelSettings(next))
   }
-  if(servers||changed('notes'))renderNotes(next)
+  if(servers||changed('notes'))renderNotes(next,sync)
   if(old)window.scrollTo(0,scroll)
  }
  const serverFilters={}

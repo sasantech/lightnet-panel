@@ -75,7 +75,7 @@ with installation("source", source) as post:
     servers = list(data["servers"])
     note = post("note",text="initial",servers=servers)["data"]["id"]
     text = "  یادداشت آزمایشی\nSecond line 🔗\n "
-    post("note",id=note,text=text)
+    post("note",id=note,text=text,title="Guide",revision=post("state")["data"]["notes"][note]["revision"])
     post("note",text=text,servers=["missing"],expected=400)
     for kind in ("Backpack","Backhaul","Lightnet"):
         cfg = dict(source=servers[0],destination=servers[1],kind=kind,port=51820,
@@ -104,7 +104,8 @@ with installation("source", source) as post:
         for tunnel in state["tunnels"].values():
             tunnel.update(status="running",checked=123,error="fixture")
         db.execute("update config set v=? where k='state'",(json.dumps(state),))
-    post("note",id=note,text=text,servers=servers)
+    post("note",id=note,action="pin",revision=post("state")["data"]["notes"][note]["revision"])
+    state["notes"][note]["pinned"]=True
     original = post("state")["data"]
     assert len(original["tunnels"]) == 10
     assert any(v.get("transport") == "xtcpmux" for v in original["tunnels"].values())
@@ -120,7 +121,9 @@ def verify(post):
     assert "users" not in result and "nodes" not in result
     for group in ("settings","accounts","notes"):
         assert original[group] == result[group], group
-    assert result["notes"][note] == dict(text=text,servers=servers)
+    restored_note=result["notes"][note]
+    assert restored_note["text"]==text and restored_note["servers"]==servers
+    assert restored_note["title"]=="Guide" and restored_note["pinned"] and "users" not in restored_note
     assert all(k in result["servers"] for k in servers)
     expected_servers = {k:dict(v,status="stale",sshSaved=False) for k,v in original["servers"].items()}
     for server in expected_servers.values():
