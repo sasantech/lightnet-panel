@@ -341,6 +341,35 @@ function renderNotes(state,sync){
  search.oninput=filter.onchange=sort.onchange=draw
  draw()
 }
+if ($('#backup')) {
+ const form=$('#backup'), key=form.elements.key, saved=form.elements.stored
+ const reveal=$('#reveal-key')
+ function visible(show){
+  key.type=show?'text':'password'
+  reveal.textContent=show?t('Hide','مخفی کردن'):t('Show','نمایش')
+  reveal.setAttribute('aria-pressed',String(show))
+ }
+ function generated(active){
+  $('#key-reminder').hidden=!active
+  saved.required=active
+  saved.checked=false
+ }
+ $('#generate-key').onclick=async()=>{
+  if(key.value&&!await askPanel(t('Replace recovery key?','جایگزینی رمز؟'),t('Save the current key first.','ابتدا رمز فعلی را ذخیره کنید.'),t('Replace','جایگزینی')))return
+  const bytes=crypto.getRandomValues(new Uint8Array(32))
+  key.value=btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replaceAll('=','')
+  visible(false)
+  generated(true)
+ }
+ reveal.onclick=()=>visible(key.type==='password')
+ $('#copy-key').onclick=async()=>{
+  if(!key.value)return key.focus()
+  try{await navigator.clipboard.writeText(key.value);notify(t('Copied','کپی شد'))}
+  catch{visible(true);key.select();notify(t('Copy the selected password manually','رمز انتخاب‌شده را دستی کپی کنید'),'failure')}
+ }
+ key.oninput=()=>generated(false)
+ form.onreset=()=>{visible(false);generated(false)}
+}
 if ($('#backup')) $('#backup').onsubmit = async e => {
   e.preventDefault()
   const form = e.target

@@ -993,3 +993,4 @@ dialog.terminal .window-actions{direction:ltr;align-items:center;justify-content
 .note-actions button{font-size:12px;padding:4px 9px;min-height:30px}
 .note-actions .danger{margin-inline-start:auto}
 @media(max-width:850px){.notes-layout{grid-template-columns:minmax(0,1fr)}#note{grid-row:1}}
+.backup-tools{display:flex;flex-wrap:wrap;gap:6px;margin-block:6px 12px}#backup input[name=key]{direction:ltr}
