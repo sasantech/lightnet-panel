@@ -1968,7 +1968,7 @@ function serverPage(s,monitor,signal,filtersState){
     if(hardware(v))add(cell,'small',hardware(v))
    },cell=>{
      cell=box(cell,'server-actions')
-     action(cell,t('Terminal','ترمینال'),()=>access(id,true)).disabled=v.sample||!!v.pendingSince
+     action(cell,t('Terminal','ترمینال'),()=>access(id,true,null,v)).disabled=v.sample||!!v.pendingSince
      action(cell,t('Reconnect','اتصال مجدد'),()=>monitor.reconnect(id)).disabled=v.sample||!!v.pendingSince
      const menu=moreMenu(cell)
      action(menu,t('Details','جزئیات'),()=>monitor.details(id,v)).className='details-button'
@@ -3847,59 +3847,160 @@ Object.assign(messages,{
  closed:t('Terminal closed. Reopen to reconnect.','ترمینال بسته شد. برای اتصال دوباره آن را باز کنید.'),
  busySSH:t('Close an existing terminal first.','ابتدا یکی از ترمینال‌ها را ببندید.')
 })
-function access(id,terminal,onConnected){
+function access(id,terminal,onConnected,host){
  return commit(terminal?'terminal':'ssh',{id},result=>{
-  if(terminal)return shell(result.ticket)
+  if(terminal)return shell(result.ticket,id,host)
   notify(t('SSH successful','اتصال SSH موفق بود')+' · '+(result.country?countryName(result.country):t('Country unknown','کشور نامشخص')))
   onConnected()
  })
 }
-function shell(ticket){
+function shell(ticket,id,host){
  const dialog=add(document.body,'dialog','')
  dialog.className='terminal'
- add(dialog,'h2',t('Terminal','ترمینال'))
- const controls=box(dialog,'tools')
- action(controls,t('Close terminal','بستن ترمینال'),()=>dialog.close())
- box(dialog,'error').hidden=true
+ const title=add(dialog,'h2',t('Terminal','ترمینال')+' · ')
+ add(title,'bdi',host.label||host.address)
+ const top=box(dialog,'term-info')
+ const status=add(top,'span','')
+ status.setAttribute('role','status')
+ const light=add(status,'i','')
+ const state=add(status,'span','')
+ function showState(key,text){light.className='signal '+key;state.textContent=text}
+ showState('pending',t('Connecting…','در حال اتصال…'))
+ const address=add(top,'bdi',host.address+' · SSH '+(host.sshPort||22))
+ address.dir='ltr'
+ const dimensions=add(top,'small','')
+ dimensions.dir='ltr'
+ const tools=box(dialog,'term-tools')
  const screen=box(dialog,'screen')
- dialog.append(controls);controls.classList.add('window-actions')
  screen.dir='ltr'
- openWindow(dialog)
- const term=new Terminal({fontSize:14,scrollback:1500,cursorBlink:true,allowProposedApi:false})
+ const keys=box(dialog,'term-keys')
+ keys.dir='ltr'
+ const controls=box(dialog,'window-actions')
+ const hint=add(controls,'small','')
+ hint.setAttribute('role','status')
+ let pending='',size={},timer,ended=false,disconnected=false,inFlight=false,feedback
+ const term=new Terminal({fontSize:14,scrollback:5000,cursorBlink:true,allowProposedApi:false,
+  fontFamily:'Consolas, "Liberation Mono", monospace',theme:{background:'#0c111b',foreground:'#e1e8f4',cursor:'#83c7ff',selectionBackground:'#365681'}})
  const fit=new FitAddon.FitAddon()
  term.loadAddon(fit)
- term.open(screen)
- let pending='',size={},timer,ended=false
- for(const [key,value] of [['Ctrl+C','\x03'],['Tab','\t'],['Esc','\x1b'],['↑','\x1b[A'],['↓','\x1b[B']]){
-  action(controls,key,()=>{pending+=value;term.focus()})
+ function focus(){if(dialog.open&&!disconnected)term.focus()}
+ function message(text){
+  clearTimeout(feedback)
+  hint.textContent=text
+  feedback=setTimeout(()=>hint.textContent='',3500)
  }
- term.onData(data=>{pending+=data})
- term.onResize(({cols,rows})=>size={cols,rows})
- const observer=new ResizeObserver(()=>fit.fit())
+ const copy=action(tools,t('Copy','کپی'),async()=>{
+  const text=term.getSelection()
+  if(!text)return
+  try{await navigator.clipboard.writeText(text);message(t('Copied','کپی شد'))}
+  catch{message(t('Use Ctrl+Shift+C','از Ctrl+Shift+C استفاده کنید'))}
+ })
+ copy.disabled=true
+ term.onSelectionChange(()=>copy.disabled=!term.hasSelection())
+ async function paste(text){
+  if(!text||disconnected||!dialog.open)return
+  if(/[\r\n\x00-\x08\x0b-\x1f\x7f]/.test(text)){
+   const ok=await askPanel(t('Paste into terminal?','چسباندن در ترمینال؟'),
+    t('This text contains line breaks or control characters and may run commands immediately.','این متن شامل خط جدید یا نویسهٔ کنترلی است و ممکن است بلافاصله دستور اجرا کند.'),
+    t('Paste','چسباندن'),[[t('Server','سرور'),host.address],[t('Characters','تعداد نویسه'),fmt(text.length)]],true)
+   if(!ok||disconnected||!dialog.open)return
+  }
+  term.paste(text)
+  focus()
+ }
+ screen.addEventListener('paste',e=>{
+  e.preventDefault();e.stopPropagation()
+  paste(e.clipboardData?.getData('text/plain'))
+ },true)
+ const pasteButton=action(tools,t('Paste','چسباندن'),async()=>{
+  try{await paste(await navigator.clipboard.readText())}
+  catch{message(t('Use Ctrl+Shift+V','از Ctrl+Shift+V استفاده کنید'));focus()}
+ })
+ action(tools,t('Clear screen','پاک کردن صفحه'),()=>{term.clear();focus()})
+ const smaller=action(tools,'A−',()=>zoom(-1))
+ const font=add(tools,'small','14 px')
+ const larger=action(tools,'A+',()=>zoom(1))
+ smaller.setAttribute('aria-label',t('Smaller font','فونت کوچک‌تر'))
+ larger.setAttribute('aria-label',t('Larger font','فونت بزرگ‌تر'))
+ function zoom(delta){
+  const n=Math.max(10,Math.min(24,term.options.fontSize+delta))
+  term.options.fontSize=n
+  font.textContent=n+' px'
+  smaller.disabled=n===10;larger.disabled=n===24
+  fit.fit();focus()
+ }
+ const expand=action(tools,t('Full screen','تمام‌صفحه'),()=>{
+  const full=dialog.classList.toggle('term-full')
+  expand.textContent=full?t('Restore size','اندازهٔ قبلی'):t('Full screen','تمام‌صفحه')
+  expand.setAttribute('aria-pressed',String(full))
+  focus()
+ })
+ const reconnect=action(controls,t('Reconnect','اتصال مجدد'),()=>{
+  dialog.close()
+  access(id,true,null,host)
+ })
+ reconnect.hidden=true
+ action(controls,t('Close terminal','بستن ترمینال'),()=>dialog.close())
+ function send(data){
+  if(ended||disconnected)return
+  pending+=data
+  if(!inFlight){clearTimeout(timer);timer=setTimeout(poll,10)}
+ }
+ for(const [key,value] of [['Ctrl+C','\x03'],['Tab','\t'],['Esc','\x1b'],['←','\x1b[D'],['↑','\x1b[A'],['↓','\x1b[B'],['→','\x1b[C'],['Home','\x1b[H'],['End','\x1b[F'],['Ctrl+L','\x0c'],['Enter','\r']]){
+  action(keys,key,()=>{send(value);focus()})
+ }
+ openWindow(dialog)
+ term.open(screen)
+ term.onData(send)
+ term.onResize(({cols,rows})=>{
+  size={cols:Math.min(cols,500),rows:Math.min(rows,200)}
+  dimensions.textContent=size.cols+' × '+size.rows
+ })
+ const observer=new ResizeObserver(()=>{if(dialog.open)fit.fit()})
  observer.observe(screen)
+ const viewport=window.visualViewport
+ function resize(){
+  dialog.style.setProperty('--term-height',(viewport?.height||innerHeight)+'px')
+  dialog.style.setProperty('--term-top',(viewport?.offsetTop||0)+'px')
+ }
+ resize()
+ viewport?.addEventListener('resize',resize)
+ viewport?.addEventListener('scroll',resize)
  fit.fit()
- term.focus()
+ focus()
  dialog.onclose=()=>{
   ended=true
-  clearTimeout(timer)
+  clearTimeout(timer);clearTimeout(feedback)
+  viewport?.removeEventListener('resize',resize)
+  viewport?.removeEventListener('scroll',resize)
   observer.disconnect()
   term.dispose()
   dialog.remove()
-  api('terminalIO',{ticket,close:true})
+  api('terminalIO',{ticket,close:true},false,true)
  }
  async function poll(){
-  const data={ticket,input:pending.slice(0,16000),...size}
+  if(ended||disconnected||inFlight)return
+  inFlight=true
+  const limit=/[\uD800-\uDBFF]/.test(pending[15999]||'')?15999:16000
+  const data={ticket,input:pending.slice(0,limit),...size}
   size={}
   pending=pending.slice(data.input.length)
-  const result=await api('terminalIO',data)
+  const result=await api('terminalIO',data,false,true)
+  inFlight=false
   if(ended)return
   if(result?.output)term.write(Uint8Array.from(atob(result.output),ch=>ch.charCodeAt(0)))
   if(!result||result.closed){
+   disconnected=true
+   pending=''
    term.options.disableStdin=true
-   term.writeln('\r\n'+messages.closed)
+   showState('offline',t('Disconnected','قطع شده'))
+   reconnect.hidden=false
+   pasteButton.disabled=true
+   keys.inert=true
    return
   }
-  timer=setTimeout(poll,120)
+  if(!light.classList.contains('online'))showState('online',t('Connected','متصل'))
+  timer=setTimeout(poll,pending?0:120)
  }
  poll()
 }
