@@ -2506,7 +2506,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   add(parent,'p',t('Soft memory target for each Go engine. Balance uses a smaller budget. Higher targets allow more memory between garbage collections, without guaranteeing higher speeds.','هدف نرم حافظه برای هر موتور Go است. Balance بودجهٔ کمتری دارد. مقادیر بالاتر فضای بیشتری بین دفعات پاک‌سازی حافظه می‌دهند و تضمین سرعت بیشتر نیستند.'))
   return options
  }
- function profile(id='',v={}){
+ function profile(id='',v={},fromResult=false){
   if(count(endpoints)<2){notify(messages.endpoints,'failure');return}
   const family=v.kind==='Backpack'?'Backpack':'Lightnet'
   const legacy=id&&!v.managed
@@ -2594,7 +2594,15 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   const summary=box(steps[3],'wizard-review')
   steps[3].append(activation)
   footer.before(progress,...steps)
-  const back=action(footer,t('Back','بازگشت'),()=>showStep(step-1))
+  const back=action(footer,t('Back','بازگشت'),()=>{
+   if(!fromResult)return showStep(step-1)
+   fromResult=false
+   steps[3].querySelector('.tun-review-note')?.remove()
+   field('visionDomain').before(field('portForward'))
+   progress.hidden=false
+   back.textContent=t('Back','بازگشت')
+   showStep(0)
+  })
   back.className='wizard-back'
   const next=action(footer,t('Continue','ادامه'),advance)
   next.className='wizard-next primary'
@@ -2638,6 +2646,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
   f.onsubmit=e=>{
    e.preventDefault()
    if(step<3)return advance()
+   if(fromResult&&!field('portForward').hidden&&!ports.reportValidity())return
    commitProfile(e)
   }
   function filterModes(preferred=method.value){
@@ -2713,16 +2722,31 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
     (udp?'QUIC · ':'TCP · ')+t('Mutual TLS. Requires verified root SSH and access to the indicated port from the peer. The destination service stays local. No firewall changes.','TLS دوطرفه. دسترسی root، SSH تأییدشده و دسترسی از سمت مقابل به پورت مشخص‌شده لازم است. سرویس مقصد محلی باقی می‌ماند. فایروال تغییر نمی‌کند.')
   }
   filterModes(initial)
-  showStep(0)
+  if(fromResult){
+   f.querySelector('h2').textContent=t('Create tunnel from test','ساخت تونل از نتیجهٔ تست')
+   progress.hidden=true
+   back.textContent=t('Edit settings','ویرایش تنظیمات')
+   if(!field('portForward').hidden){
+    ports.value=''
+    ports.pattern='.*\\S.*'
+    summary.after(field('portForward'))
+   }else{
+    const note=add(steps[3],'small',t('TUN uses private addresses without port forwarding. Check that the addresses are available.','TUN به انتقال پورت نیاز ندارد. آزاد بودن آدرس‌های داخلی را بررسی کنید.'))
+    note.className='tun-review-note'
+    summary.after(note)
+   }
+   showStep(3)
+   if(!field('portForward').hidden)ports.focus()
+  }else showStep(0)
  }
  function compare(){
   if(latestTest?.running||latestTest?.unread)return resumeTest()
   if(count(endpoints)<2){notify(messages.endpoints,'failure');return}
   const modal=testWindow()
-  function createFromTest(options){
+  function createFromTest(options,fromResult=false){
    modal.close()
    modal.remove()
-   profile('',options)
+   profile('',options,fromResult)
   }
   add(modal,'h2',t('Test tunnels','تست تونل‌ها'))
   modal.classList.add('tunnel-wizard')
@@ -2964,7 +2988,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
        }
        if(trials.has(r.trial))action(cell,t('Create tunnel','ساخت تونل'),()=>{
         if(session.running)return
-        createFromTest({...pair,...trials.get(r.trial),visionDomain:needsDomain(r.trial)?httpsDomain:'',performance:trialPreset,direction:r.direction,port:pair.testPort||46123})
+        createFromTest({...pair,...trials.get(r.trial),visionDomain:needsDomain(r.trial)?httpsDomain:'',performance:trialPreset,direction:r.direction,port:pair.testPort||46123},true)
        })
       }]),...failed])
      board.querySelectorAll('button').forEach(button=>button.disabled=true)
