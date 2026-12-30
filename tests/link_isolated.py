@@ -43,9 +43,9 @@ def stop(proc):
 
 with socketserver.ThreadingTCPServer(('127.0.0.1',32313),Echo) as echo:
     threading.Thread(target=echo.serve_forever,daemon=True).start()
-    for mode,direction in ((m,d) for m in LIGHTNET_MODES for d in ('direct','reverse')):
+    for mode,direction,preset in ((m,d,p) for m in LIGHTNET_MODES for d in ('direct','reverse') for p in ('balance','turbo','aggressive','auto')):
         with tempfile.TemporaryDirectory() as root:
-            profile=dict(direction=direction,port=32311,forward=32312,target=32313,transport=mode)
+            profile=dict(performance=preset,direction=direction,port=32311,forward=32312,target=32313,transport=mode)
             pair=links.credentials(profile,['127.0.0.1','127.0.0.2'] if direction=='direct' else ['127.0.0.2','127.0.0.1'])
             paths=[Path(root)/k for k in ('src','dst')]
             for path,files in zip(paths,pair):
@@ -80,5 +80,5 @@ with socketserver.ThreadingTCPServer(('127.0.0.1',32313),Echo) as echo:
             finally:
                 stop(src)
                 stop(dst)
-            print(mode,direction,'concurrency, EOF, reconnect OK',flush=True)
+            print(mode,direction,preset,'concurrency, EOF, reconnect OK',flush=True)
     echo.shutdown()

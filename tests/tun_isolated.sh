@@ -9,12 +9,12 @@ cleanup_lightnet_tun() {
  rm -rf -- "$tmp"
 }
 trap cleanup_lightnet_tun EXIT
-docker run --rm -e IPX="$mode" -e DIRECTION="$direction" -i --network none --read-only --cap-drop ALL -v "$PWD:/app:ro" -v "$tmp:/out" lightnet-test-ssh:1 python - <<'PY'
+docker run --rm -e PERFORMANCE="${3:-auto}" -e IPX="$mode" -e DIRECTION="$direction" -i --network none --read-only --cap-drop ALL -v "$PWD:/app:ro" -v "$tmp:/out" lightnet-test-ssh:1 python - <<'PY'
 from pathlib import Path
 import links,os,path_test
 for script in ("RECEIVER","CLIENT"):
     (Path("/out")/script).write_text(getattr(path_test,script))
-profile=dict(direction=os.environ['DIRECTION'],ipxProfile=os.environ['IPX'],port=46123,transport='tun',tunLocal='10.77.1.1',tunRemote='10.77.1.2',mtu=1400)
+profile=dict(performance=os.environ['PERFORMANCE'],direction=os.environ['DIRECTION'],ipxProfile=os.environ['IPX'],port=46123,transport='tun',tunLocal='10.77.1.1',tunRemote='10.77.1.2',mtu=1400)
 for i,files in enumerate(links.credentials(profile,['192.0.2.1','192.0.2.2'])):
     folder=Path('/out')/str(i)
     folder.mkdir()
@@ -75,6 +75,10 @@ with socket.create_connection(("10.77.1.2",8922),4,source_address=("10.77.1.1",0
  print("1 MiB TUN roundtrip OK")'
 
 dev=ln46123
+case "${3:-auto}" in balance) q=512;; turbo) q=1024;; aggressive) q=2048;; *) q=;; esac
+if [[ -n "$q" && "$mode" =~ ^(tcp|udp)$ ]];then
+ for c in "$left" "$right";do test "$(docker exec "$c" cat /sys/class/net/$dev/tx_queue_len)" = "$q";done
+fi
 if [ "$mode" = ipip ] || [ "$mode" = gre ];then dev=lnaaaaaaaaaaaa;fi
 docker exec -d "$right" sh -c 'python -c "$1" 0 nonce 10.77.1.2 10.77.1.1 "$2" >/tmp/ready 2>/tmp/errors' _ "$(cat "$tmp/RECEIVER")" "$dev"
 sleep .4

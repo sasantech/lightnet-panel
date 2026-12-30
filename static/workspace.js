@@ -2507,7 +2507,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    add(label,'strong',title)
    add(label,'small',description)
   }
-  add(parent,'p',t('Backpack tunes connections, buffers or queues by protocol. AWG and kernel tunnels keep their defaults. Backhaul uses soft memory targets of 64, 128 or 192 MiB. Higher settings can use more memory without improving speed.','Backpack بسته به پروتکل، اتصال‌ها، بافرها یا صف‌ها را تنظیم می‌کند. AWG و تونل‌های کرنلی با پیش‌فرض خود اجرا می‌شوند. در Backhaul هدف مصرف حافظه ۶۴، ۱۲۸ یا ۱۹۲ مگابایت است. مصرف بیشتر لزوماً سرعت را افزایش نمی‌دهد.'))
+  add(parent,'p',t('Backpack tunes connections, buffers or queues by protocol. AWG and kernel tunnels keep their defaults. Backhaul tunes TCP/WSS chunks, mux buffers, QUIC windows and TUN queues. Higher settings can use more memory without improving speed.','Backpack بسته به پروتکل، اتصال‌ها، بافرها یا صف‌ها را تنظیم می‌کند. AWG و تونل‌های کرنلی با پیش‌فرض خود اجرا می‌شوند. در Backhaul اندازهٔ بلوک TCP/WSS، بافرهای Mux، پنجره‌های QUIC و صف TUN تنظیم می‌شوند. مصرف بیشتر لزوماً سرعت را افزایش نمی‌دهد.'))
   return options
  }
  function profile(id='',v={},fromResult=false){

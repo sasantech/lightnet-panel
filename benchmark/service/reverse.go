@@ -102,7 +102,7 @@ func (l *link) distribute(done <-chan struct{}, open func() (io.ReadWriteCloser,
 func (l *link) receiveReverse(w net.Conn) {
 	defer w.Close()
 	if strings.HasSuffix(l.Mode, "-smux") {
-		s, err := smux.Client(w, nil)
+		s, err := smux.Client(w, l.smuxConfig())
 		if err != nil {
 			return
 		}
@@ -111,7 +111,7 @@ func (l *link) receiveReverse(w net.Conn) {
 		return
 	}
 	if strings.HasSuffix(l.Mode, "-yamux") {
-		s, err := yamux.Client(w, nil)
+		s, err := yamux.Client(w, l.yamuxConfig())
 		if err != nil {
 			return
 		}
@@ -133,7 +133,7 @@ func (l *link) receiveReverse(w net.Conn) {
 			}
 			l.forward(c, w)
 			return
-		case <-time.After(5 * time.Second):
+		case <-time.After(l.heartbeat()):
 			w.SetDeadline(time.Now().Add(5 * time.Second))
 			if _, err := w.Write([]byte{0}); err != nil {
 				return
@@ -151,7 +151,7 @@ func (l *link) reverseSession() error {
 	if l.Mode == "quic" {
 		ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
 		defer cancel()
-		c, err := quic.DialAddr(ctx, l.Address, l.quicTLS(), &quic.Config{KeepAlivePeriod: 10 * time.Second, MaxIncomingStreams: 128})
+		c, err := quic.DialAddr(ctx, l.Address, l.quicTLS(), l.quicConfig(&quic.Config{KeepAlivePeriod: 10 * time.Second, MaxIncomingStreams: 128}))
 		if err != nil {
 			return err
 		}

@@ -76,6 +76,10 @@ def credentials(profile,addresses,key=None):
         if cfg.get('IPX') in ('gre','ipip'):
             files.append({'config.json':json.dumps(cfg)})
             continue
+        preset=profile.get('performance','auto')
+        check(preset in ('auto','balance','turbo','aggressive'))
+        if preset!='auto':
+            cfg['Performance']=preset
         files.append({'config.json':json.dumps(cfg),**tls[i]})
     return files
 
@@ -392,6 +396,7 @@ def remove_instances(directory,servers,tokens,key,hosts):
 # a remote binary to identify its version.
 CORE_HISTORY={
     'lightnet-link':{ENGINES['lightnet-link']:'build '+ENGINES['lightnet-link'][:8],
+                     'afcf4c03113f0213d6c33bc60a38320159297271f644b5fb0a3960d8fc602225':'build afcf4c03',
                      'dcd13e222c67a2d7bb5fdb66d8b6d9c5dc6ff147256d830d97a406e77e97ad76':'build dcd13e22'},
     'backpack':{'46a7251c864e6b15021abe75255764ee07360d1b86af80e6b36b45b6aed176a8':'build 46a7251c',
                 '68d4fc3d64c43a7cf6fe4a0d071ebfc278cddbe960d03684a0f5aff6f5d2e239':'2.1.0'},
@@ -503,7 +508,8 @@ def install_engine(directory,state,tokens,d):
         url=d.get('url')
         if not isinstance(url,str) or not re.fullmatch(r'https://[^\s#@]{1,2048}',url) or not url.isascii():
             raise Failure('engineDownload')
-    size=36535496 if name=='backpack' else 8474808
+    bundled=engine_bytes(name) if name=='lightnet-link' else None
+    size=len(bundled) if bundled is not None else 36535496
 
     def send(transport,sock):
         with transport.open_session(timeout=5) as channel:
@@ -513,7 +519,7 @@ def install_engine(directory,state,tokens,d):
             stream=channel.makefile('rb')
             status=stream.readline(64).strip()
             if status==b'need' and not url:
-                data=engine_bytes(name)
+                data=bundled if bundled is not None else engine_bytes(name)
                 for offset in range(0,len(data),65536):
                     channel.sendall(data[offset:offset+65536])
                 status=stream.readline(64).strip()

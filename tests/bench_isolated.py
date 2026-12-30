@@ -49,7 +49,8 @@ class Local:
 
 engine = 'lightnet-link' if Path('/opt/lightnet/bin/lightnet-link').exists() else 'backpack'
 directions=next(f['directions'] for f in probe.TUNNEL_CATALOG.values() if f['engine']==engine)
-for i,(mode,direction) in enumerate((m,d) for m in probe.MODES[engine] for d in directions):
+presets=('balance','turbo','aggressive') if engine=='lightnet-link' else ('auto',)
+for i,(mode,direction,preset) in enumerate((m,d,p) for m in probe.MODES[engine] for d in directions for p in presets):
     if mode=='vision' and not globals().get('tls_ready'):
         from tests.vision_fixture import serve_tls
         serve_tls()
@@ -57,7 +58,7 @@ for i,(mode,direction) in enumerate((m,d) for m in probe.MODES[engine] for d in 
     with probe.ExitStack() as stack:
         receiver = stack.enter_context(probe.start(Local(),probe.scripts(mode)[0],port+100,'a'*48,'temporary'))
         assert probe.line(receiver)==b'ready'
-        probe.temporary(stack,Local(),Local(),'127.0.0.1',port,engine,mode,port+100,direction=direction,domain='lightnet.invalid')
+        probe.temporary(stack,Local(),Local(),'127.0.0.1',port,engine,mode,port+100,direction=direction,performance=preset,domain='lightnet.invalid')
         with probe.start(Local(),probe.scripts(mode)[1],port,'a'*48,'temporary') as client:
             assert json.loads(probe.line(client))[1]>0
     assert not glob.glob('/tmp/lightnet-*')
@@ -67,7 +68,7 @@ for i,(mode,direction) in enumerate((m,d) for m in probe.MODES[engine] for d in 
     if mode in probe.UDP_MODES:
         with socket.socket(type=socket.SOCK_DGRAM) as udp:
             udp.bind(('127.0.0.1',46123))
-    print(mode,direction,'OK',flush=True)
+    print(mode,direction,preset,'OK',flush=True)
 
 try:
     with probe.ExitStack() as stack:

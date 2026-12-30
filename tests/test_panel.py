@@ -125,6 +125,7 @@ class TestPanel(unittest.TestCase):
             calls.append((sid,action))
             if action=='start':
                 self.assertEqual(files['performance'],'turbo')
+                self.assertEqual(json.loads(files['config.json'])['Performance'],'turbo')
                 running.add(sid)
             if action=='stop': running.discard(sid)
             return 'running' if sid in running else 'stopped'

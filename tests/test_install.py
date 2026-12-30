@@ -85,6 +85,22 @@ class Install(unittest.TestCase):
                     inst.fetch_binary(url,3,'bad')
             connect.assert_not_called()
 
+    def test_backhaul_install_manifest(self):
+        import json
+        from unittest.mock import MagicMock
+        binary=links.engine_bytes('lightnet-link')
+        state={'servers':{'id':{'sshChecked':True}}}
+        for source in ('github','url','panel'):
+            transport=MagicMock()
+            channel=transport.open_session.return_value.__enter__.return_value
+            channel.makefile.return_value=BytesIO(b'need\ninstalled\n' if source=='panel' else b'installed\n')
+            with patch.object(links.ssh,'open_session',side_effect=lambda *a,monitor: monitor(transport,None)):
+                links.install_engine('.',state,{'ssh:id':'token'},dict(id='id',engine='lightnet-link',
+                    confirm=True,source=source,url='https://example.org/bin'))
+            header,*body=[call.args[0] for call in channel.sendall.call_args_list]
+            self.assertEqual(json.loads(header.splitlines()[1])[:3],['lightnet-link',len(binary),inst.digest(binary)])
+            self.assertEqual(b''.join(body),binary if source=='panel' else b'')
+
     def test_core_permissions(self):
         data=dict(id='id',engine='backpack',confirm=True,source='panel')
         host={'sshChecked':True}

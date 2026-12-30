@@ -25,6 +25,7 @@ import (
 )
 
 type Config struct {
+	Performance         string
 	Ports               []int
 	ForwardIP           string
 	Inner, Other, IPX   string
@@ -68,6 +69,9 @@ func load(dir string) (*link, error) {
 	if err = json.Unmarshal(raw, &c); err != nil {
 		return nil, err
 	}
+	if _, ok := presets[c.Performance]; !ok && c.Performance != "" && c.Performance != "auto" {
+		return nil, errors.New("bad performance preset")
+	}
 	switch c.Mode {
 	case "tun", "quic", "tcp", "ws", "tcp-smux", "ws-smux", "tcp-yamux", "ws-yamux":
 	default:
@@ -109,7 +113,7 @@ func (l *link) forward(c net.Conn, w io.ReadWriteCloser) {
 		for i, p := range l.Ports {
 			if p == port {
 				if _, err := w.Write([]byte{byte(i)}); err == nil {
-					relay(c, w)
+					l.relay(c, w)
 					return
 				}
 				break
@@ -119,7 +123,7 @@ func (l *link) forward(c net.Conn, w io.ReadWriteCloser) {
 		w.Close()
 		return
 	}
-	relay(c, w)
+	l.relay(c, w)
 }
 func (l *link) dial() (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -161,9 +165,9 @@ func (l *link) open() (io.ReadWriteCloser, error) {
 		}
 		l.current = &tracked{Conn: wire}
 		if strings.HasSuffix(l.Mode, "-smux") {
-			l.session, err = smux.Client(l.current, nil)
+			l.session, err = smux.Client(l.current, l.smuxConfig())
 		} else {
-			l.session, err = yamux.Client(l.current, nil)
+			l.session, err = yamux.Client(l.current, l.yamuxConfig())
 		}
 		if err != nil {
 			wire.Close()
@@ -182,12 +186,16 @@ func (l *link) open() (io.ReadWriteCloser, error) {
 
 // Use length-prefixed chunks and explicit EOF to preserve TCP half closes
 // across both WebSocket and multiplexed streams.
-func relay(local net.Conn, wire io.ReadWriteCloser) {
+func (l *link) relay(local net.Conn, wire io.ReadWriteCloser) {
 	defer local.Close()
 	defer wire.Close()
 	done := make(chan error, 2)
 	go func() {
-		buf := make([]byte, 32768)
+		size := 32768
+		if p, ok := presets[l.Performance]; ok {
+			size = p.chunk
+		}
+		buf := make([]byte, size)
 		for {
 			n, err := local.Read(buf[2:])
 			if n > 0 {
@@ -259,7 +267,7 @@ func (l *link) deliver(w io.ReadWriteCloser) {
 		w.Close()
 		return
 	}
-	relay(target, w)
+	l.relay(target, w)
 }
 
 func (l *link) serve(w net.Conn) {
@@ -274,14 +282,14 @@ func (l *link) serve(w net.Conn) {
 	}
 	var accept func() (net.Conn, error)
 	if strings.HasSuffix(l.Mode, "-smux") {
-		s, err := smux.Server(w, nil)
+		s, err := smux.Server(w, l.smuxConfig())
 		if err != nil {
 			return
 		}
 		defer s.Close()
 		accept = func() (net.Conn, error) { return s.AcceptStream() }
 	} else {
-		s, err := yamux.Server(w, nil)
+		s, err := yamux.Server(w, l.yamuxConfig())
 		if err != nil {
 			return
 		}

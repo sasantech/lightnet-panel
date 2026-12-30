@@ -207,6 +207,10 @@ class Paths(unittest.TestCase):
                     meta=left.args[3]['probe']
                     self.assertEqual(meta[1:3],right.args[3]['probe'][2:0:-1])
                     self.assertEqual(meta[-1],carrier)
+                    if family['engine']=='lightnet-link':
+                        for side in (left,right):
+                            cfg=json.loads(side.args[3]['config.json'])
+                            self.assertEqual(cfg.get('Performance'),None if carrier in ('gre','ipip') else 'balance')
                     self.assertEqual(left.args[3]['performance'],'balance')
                     self.assertEqual(start.call_args_list[0].args[2],0)
                     self.assertEqual(start.call_args_list[1].args[-3:],(meta[2],meta[1],meta[0]))
@@ -319,6 +323,7 @@ class Paths(unittest.TestCase):
                 first,second=stage.call_args_list[-2:]
                 for side in (first,second):
                     self.assertEqual(side.args[3]['performance'],'balance')
+                    self.assertEqual(json.loads(side.args[3]['config.json'])['Performance'],'balance')
                 self.assertEqual(first.args[1],'dst' if direct else 'src')
                 self.assertEqual(first.args[-1],['192.0.2.2','192.0.2.1',46123,'udp'] if direct else
                                  ['192.0.2.1','192.0.2.2',46123,'udp'])

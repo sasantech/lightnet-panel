@@ -27,7 +27,7 @@ func (l *link) quicTLS() *tls.Config {
 }
 
 func (l *link) receiveQUIC() error {
-	ln, err := quic.ListenAddr(l.Address, l.quicTLS(), &quic.Config{MaxIncomingStreams: 128})
+	ln, err := quic.ListenAddr(l.Address, l.quicTLS(), l.quicConfig(&quic.Config{MaxIncomingStreams: 128}))
 	if err != nil {
 		return err
 	}
@@ -64,7 +64,7 @@ func (l *link) receiveQUIC() error {
 func (l *link) openQUIC() (io.ReadWriteCloser, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
 	defer cancel()
-	c, err := quic.DialAddr(ctx, l.Address, l.quicTLS(), &quic.Config{MaxIdleTimeout: 30 * time.Second, KeepAlivePeriod: 10 * time.Second})
+	c, err := quic.DialAddr(ctx, l.Address, l.quicTLS(), l.quicConfig(&quic.Config{MaxIdleTimeout: 30 * time.Second, KeepAlivePeriod: 10 * time.Second}))
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +136,11 @@ func (l *link) device() (*os.File, error) {
 		file.Close()
 		return nil, err
 	}
-	for _, args := range [][]string{{"address", "add", l.Inner, "peer", l.Other + "/32", "dev", name}, {"link", "set", name, "mtu", fmt.Sprint(l.MTU), "up"}} {
+	setup := []string{"link", "set", name, "mtu", fmt.Sprint(l.MTU)}
+	if p, ok := presets[l.Performance]; ok {
+		setup = append(setup, "txqueuelen", strconv.Itoa(p.queue))
+	}
+	for _, args := range [][]string{{"address", "add", l.Inner, "peer", l.Other + "/32", "dev", name}, append(setup, "up")} {
 		if err = exec.Command("ip", args...).Run(); err != nil {
 			file.Close()
 			return nil, err
@@ -221,7 +225,7 @@ func (l *link) pointToPoint(dev *os.File, conn io.ReadWriteCloser) error {
 func (l *link) udpTUN(dev *os.File) error {
 	cfg := l.quicTLS()
 	cfg.NextProtos = []string{"lightnet-tun-v1"}
-	opts := &quic.Config{KeepAlivePeriod: 10 * time.Second, MaxIncomingStreams: 1, MaxIncomingUniStreams: -1}
+	opts := l.quicConfig(&quic.Config{KeepAlivePeriod: 10 * time.Second, MaxIncomingStreams: 1, MaxIncomingUniStreams: -1})
 	if l.Source {
 		ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
 		defer cancel()
