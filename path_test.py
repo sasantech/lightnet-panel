@@ -498,12 +498,19 @@ def measure(directory,state,tokens,data):
     version=data.get('pathVersion')
     direction=data.get('direction','reverse')
     requested=data.get('pathAddress','')
+    source_address=data.get('sourceAddress','')
     if version is not None:
         check(version in (4,6) and direction in ('reverse','direct') and not data.get('id'))
+        if source_address:
+            source_address=public_address(source_address,version)
+            if direction=='reverse':
+                if requested and public_address(requested,version)!=source_address:
+                    raise Failure('testAddress')
+                requested=source_address
         if requested:
             public_address(requested,version)
     else:
-        check(not requested)
+        check(not requested and not source_address)
     carrier=None
     trial=data.get('trial')
     if trial is not None:
@@ -561,6 +568,8 @@ def measure(directory,state,tokens,data):
         def destination(dst,sock):
             if version:
                 addr,peer=selected_pair(src,dst,direction,version,requested)
+                if source_address and addr!=source_address:
+                    raise Failure('testAddress')
                 if trial is None:
                     target=addr if direction=='reverse' else peer
                     with start(dst if direction=='reverse' else src,PING,target) as ping:

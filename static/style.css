@@ -816,7 +816,7 @@ dialog.large-window .cloud-body>.confirm-actions{margin-top:auto}
 
 /* Tunnel profile wizard */
 dialog:has(.tunnel-wizard){width:min(720px,96vw)}
-.wizard-progress{display:flex;gap:8px;margin:6px 0 18px}
+.wizard-progress:not([hidden]){display:flex;gap:8px;margin:6px 0 18px}
 .wizard-progress span:not([hidden]){flex:1;display:flex;gap:6px;align-items:center;font-size:12px;color:var(--muted);border-bottom:2px solid var(--line);padding-bottom:10px}
 .wizard-progress span::before{content:attr(data-step);display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;width:21px;height:21px}
 .wizard-progress span[aria-current=step]{color:var(--accent);border-color:currentColor;font-weight:650}
@@ -895,3 +895,14 @@ dialog:has(.tunnel-wizard){width:min(720px,96vw)}
  #test-window .path-switch button{font-size:11px}
 }
 #test-window .path-failure{color:var(--error)}
+
+/* Keep inventory lists above the wizard without resizing its steps. */
+.endpoint-pair .endpoint-picker details{position:relative;overflow:visible}
+.endpoint-pair .endpoint-picker details[open]{z-index:5}
+.endpoint-pair .endpoint-menu{position:absolute;inset-inline:0;top:calc(100% + 4px);border:1px solid var(--line);border-radius:9px;background:var(--surface);box-shadow:0 10px 24px #0003;overscroll-behavior:contain}
+.endpoint-pair .endpoint-menu button+button{margin-inline:0}
+.endpoint-pair .endpoint-menu strong{position:sticky;top:0}
+#test-window .quick-paths>small{padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--muted)}
+#test-window .quick-paths .performance-cards label:has(:checked){background:var(--pick);color:var(--text);border-color:var(--edge)}
+#test-window:has(.wizard-step:not([hidden])>.quick-paths) [data-test-run]{flex:1}
+.vision-prompt{width:min(440px,94vw)}

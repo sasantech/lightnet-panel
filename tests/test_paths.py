@@ -81,6 +81,19 @@ class Paths(unittest.TestCase):
                 self.assertEqual(probe.measure('',state,{},data),{'4':'8.8.8.8'})
                 self.assertEqual(visit.call_args.args[1],host)
 
+    def test_source_address_mismatch(self):
+        state=dict(servers={k:dict(address=k,sshChecked=123) for k in 'ab'},tunnels={})
+        data=dict(source='a',destination='b',pathVersion=4,sourceAddress='8.8.8.8')
+        def visit(*args,monitor):
+            return monitor(None,None)
+        with patch.object(probe.ssh,'open_session',side_effect=visit) as connect, patch.object(
+                probe,'selected_pair',return_value=('1.1.1.1','9.9.9.9')):
+            with self.assertRaisesRegex(probe.Failure,'testAddress'):
+                probe.measure('',state,{},dict(data,direction='reverse',pathAddress='1.1.1.1'))
+            connect.assert_not_called()
+            with self.assertRaisesRegex(probe.Failure,'testAddress'):
+                probe.measure('',state,{},dict(data,direction='direct'))
+
     def test_listener_selection(self):
         for direction in ('direct','reverse'):
             for listener,dialer in [('8.8.8.8','1.1.1.1'),('2606:4700:4700::1111','2001:4860:4860::8888')]:
