@@ -3925,6 +3925,13 @@ function showTerminal(tab){
  tab.activate()
  updateTerminalButton()
 }
+function closeTerminalWindow(){
+ const {dialog}=terminalWindow
+ dialog.close()
+ dialog.remove()
+ terminalWindow=activeTerminal=null
+ updateTerminalButton()
+}
 function makeTerminalWindow(){
  const dialog=add(document.body,'dialog','')
  dialog.className='terminal'
@@ -3960,6 +3967,15 @@ function makeTerminalWindow(){
  const hide=action(bar,'−',()=>dialog.close())
  hide.title=t('Hide','مخفی کردن')
  hide.setAttribute('aria-label',hide.title)
+ const closeAll=action(bar,'×',async()=>{
+  if(!await askPanel(t('Close all terminals?','بستن همهٔ ترمینال‌ها؟'),
+   t('All SSH connections in this window will end. Use Hide to keep them running.','همهٔ اتصال‌های SSH این پنجره قطع می‌شوند. برای حفظ اتصال‌ها از مخفی کردن استفاده کنید.'),
+   t('Disconnect all','قطع همهٔ اتصال‌ها'),[[t('Tabs','تب‌ها'),fmt(terminalTabs.size)]],true))return
+  for(const tab of terminalTabs.values())tab.dispose()
+  closeTerminalWindow()
+ })
+ closeAll.title=t('Close all terminals','بستن همهٔ ترمینال‌ها')
+ closeAll.setAttribute('aria-label',closeAll.title)
  dialog.onclose=updateTerminalButton
  picker.setAttribute('aria-label',t('Open another server','باز کردن سرور دیگر'))
  picker.onchange=async()=>{
@@ -4097,12 +4113,7 @@ function shell(ticket,id,host,resume){
  function disconnectTab(){
   dispose()
   if(terminalTabs.size)showTerminal(activeTerminal===tab?[...terminalTabs.values()].at(-1):activeTerminal)
-  else{
-   dialog.close()
-   dialog.remove()
-   terminalWindow=activeTerminal=null
-   updateTerminalButton()
-  }
+  else closeTerminalWindow()
  }
  function send(data){
   if(ended||disconnected)return

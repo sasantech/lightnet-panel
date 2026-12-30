@@ -923,7 +923,7 @@ dialog.terminal.large-window.term-full[open]:not(.drawer){
 .terminal .term-info span,.terminal small{white-space:nowrap}
 .terminal .term-tools,.terminal .term-keys{overflow-x:auto;scrollbar-width:thin}
 .terminal :is(.term-tools,.term-keys) button{flex:none;white-space:nowrap;font-size:12px;margin:0;padding:6px 10px}
-.terminal .screen{flex:1;min-height:0;min-width:0;height:auto;border-radius:8px;background:#0c111b;text-align:left}
+.terminal .screen{flex:1;padding:0;margin:8px;box-shadow:0 0 0 8px #0c111b;min-height:0;min-width:0;height:auto;border-radius:8px;background:#0c111b;text-align:left}
 .terminal .screen .xterm{height:100%}
 .terminal .term-keys button{font-family:monospace}
 dialog.terminal .window-actions{margin-top:0;padding-block:6px}
@@ -953,6 +953,7 @@ dialog.terminal .window-actions{margin-top:0;padding-block:6px}
 .terminal .term-tab button:first-child:hover{color:#ef5555}
 .terminal .term-tabs{flex:0 1 auto}
 .terminal .term-add{position:relative;flex:none;text-align:center;width:34px;line-height:32px;font-size:21px;border-radius:7px;border:1px solid var(--line)}
+dialog.terminal.large-window .term-add :is(select,option){font:13px/1.4 system-ui,sans-serif}
 .terminal .term-add select{position:absolute;inset:0;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
 .terminal .term-add:focus-within{outline:2px solid var(--accent)}
 .terminal .term-add:has(select:disabled){opacity:.45}
