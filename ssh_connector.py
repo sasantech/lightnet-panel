@@ -22,7 +22,8 @@ class Connector(socketserver.BaseRequestHandler):
                 return
             family, addr = target(server)
             with socket.socket(family, socket.SOCK_STREAM) as peer:
-                peer.settimeout(6)
+                limit=12 if server.get('slow') is True else 6
+                peer.settimeout(limit)
                 try:
                     peer.connect(addr)
                 except (ConnectionRefusedError,TimeoutError):
@@ -31,7 +32,7 @@ class Connector(socketserver.BaseRequestHandler):
                 # Do not release a socket to the app until SSH identification.
                 peer.setblocking(True)
                 import struct
-                peer.setsockopt(socket.SOL_SOCKET,socket.SO_RCVTIMEO,struct.pack("ll",6,0))
+                peer.setsockopt(socket.SOL_SOCKET,socket.SO_RCVTIMEO,struct.pack("ll",limit,0))
                 banner = peer.recv(8,socket.MSG_PEEK | socket.MSG_WAITALL)
                 if banner == b"SSH-2.0-":
                     peer.setsockopt(socket.SOL_SOCKET,socket.SO_RCVTIMEO,struct.pack("ll",0,0))

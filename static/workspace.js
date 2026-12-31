@@ -4111,7 +4111,9 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
      status:t('Checking service','بررسی سرویس'),preflight:t('Cleanup check','بررسی پاک‌سازی'),remove:t('Removing files','حذف فایل‌ها')}
     const host=s.servers[stage.server]
     const note=add(cell,'small',[v.status==='changing'?'':v.error==='operationTimeout'?t('Timed out','اتمام مهلت'):t('Last failed step','آخرین مرحله ناموفق'),
-     labels[stage.step],host?.label||host?.address].filter(Boolean).join(' · '))
+     labels[stage.step],host?.label,stage.address||host?.address,
+     stage.attempt>1?t('Retry 2/2','تلاش دوم از ۲'):'',
+     stage.preserved?t('Previous tunnel kept','تونل قبلی حفظ شد'):''].filter(Boolean).join(' · '))
     note.className='operation-stage'
     note.title=date(stage.since)
    }

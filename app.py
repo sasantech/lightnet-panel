@@ -332,12 +332,17 @@ def dispatch(op, d, state, tokens, db, new_key=None):
     if op=="autoRecovery":
         check(app.config["SSH_ENABLED"] and key in tunnels)
         return recovery.configure(tunnels[key],d)
-    def progress(stage):
+    def progress(stage,draft=None):
         db.execute("begin immediate")
         try:
             latest=json.loads(db.execute("select v from config where k='state'").fetchone()[0])
             item=latest['tunnels'][key]
             check(item.get('status')=='changing' and item.get('checked')==now)
+            if stage['step']=='start' and draft is not None:
+                # Both old stops have now been acknowledged.
+                item.clear()
+                item.update(draft)
+                item.update(status='changing',checked=now)
             item['operationStage']=stage
             db.execute("update config set v=? where k='state'",(json.dumps(latest),))
             db.commit()
@@ -356,9 +361,15 @@ def dispatch(op, d, state, tokens, db, new_key=None):
             if action in ('start','restart') or 'installedHosts' not in tunnel:
                 links.remember_hosts(tunnel,servers)
             tunnel.update(status="changing",checked=now)
+            if previous is not None:
+                # A crash during SSH preparation must leave the saved endpoints
+                # pointing at the original services, not the unverified draft.
+                original=dict(previous,status='changing',checked=now,armed=False,manualStop=True)
+                original.pop('operationStage',None)
+                tunnels[key]=original
             db.execute("update config set v=? where k='state'",(json.dumps(state),))
             db.commit()
-        result=links.operate(app.config["DATA"],servers,tokens,tunnel,key,action,authorize,reserve,previous=previous,progress=progress)
+        result=links.operate(app.config["DATA"],servers,tokens,tunnel,key,action,authorize,reserve,previous=previous,progress=lambda stage:progress(stage,tunnel if previous is not None else None))
         if "status" in result:
             db.execute("begin immediate")
             fresh=dict(db.execute("select k,v from config where k in ('state','tokens')"))
@@ -775,10 +786,11 @@ def dispatch(op, d, state, tokens, db, new_key=None):
             links.remember_hosts(old,servers)
         old.setdefault("installedHosts",{})
         retained = {k:v for k,v in old.items() if k not in ("operationStage","cleanupIssues","performance","lastEngineVersion","visionDomain","publicForward","portForward","direction","transport","ipxProfile","tunLocal","tunRemote","mtu","forward","target","checked","error","sourceNet","destinationNet")}
-        candidate=dict(retained, **cfg, id=key, status="stopped")
+        # remember_hosts mutates nested peer lists; isolate the draft from rollback state.
+        candidate=dict(json.loads(json.dumps(retained)), **cfg, id=key, status="stopped")
         tunnels[key]=candidate
         if apply:
-            result=run_link(candidate,preview['action'],lambda _:True,old if running else None)
+            result=run_link(candidate,preview['action'],lambda _:True,old if d.get('id') else None)
             return dict(result,id=key,action=preview['action'])
         return {"id":key}
     else:

@@ -96,7 +96,7 @@ def reap():
         disconnect(expired=True)
 
 
-def open_session(directory,sid,server,tokens,owner,terminal,confirm,monitor=None,workspace=None):
+def open_session(directory,sid,server,tokens,owner,terminal,confirm,monitor=None,workspace=None,*,slow=False):
     access = read_access(directory,sid,server,tokens)
     if monitor and not access.get("pin"):
         raise Failure("unverified")
@@ -106,9 +106,12 @@ def open_session(directory,sid,server,tokens,owner,terminal,confirm,monitor=None
         connector = os.getenv("LIGHTNET_SSH_SOCKET")
         if connector:
             with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
-                client.settimeout(16)
+                client.settimeout(28 if slow else 16)
                 client.connect(connector)
-                client.sendall(json.dumps({k:server[k] for k in ("address","sshPort")}).encode())
+                endpoint={k:server[k] for k in ("address","sshPort")}
+                if slow:
+                    endpoint['slow']=True
+                client.sendall(json.dumps(endpoint).encode())
                 reply, fds, _, _ = socket.recv_fds(client,16,1)
                 if reply == b"offline":
                     raise Failure("offline")
@@ -119,14 +122,14 @@ def open_session(directory,sid,server,tokens,owner,terminal,confirm,monitor=None
         else:
             family,addr = target(server)
             sock = socket.socket(family,socket.SOCK_STREAM)
-            sock.settimeout(6)
+            sock.settimeout(12 if slow else 6)
             try:
                 sock.connect(addr)
             except (ConnectionRefusedError,TimeoutError):
                 raise Failure("offline") from None
         transport = paramiko.Transport(sock)
-        transport.auth_timeout = 8
-        transport.start_client(timeout=8)
+        transport.auth_timeout = 16 if slow else 8
+        transport.start_client(timeout=transport.auth_timeout)
         key = transport.get_remote_server_key()
         digest = base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip("=")
         pin = "SHA256:"+digest

@@ -498,6 +498,24 @@ class TestPanel(unittest.TestCase):
             self.assertFalse(calls)
             old=self.post('state')['tunnels'][key]
             self.assertEqual((old['status'],old['destination'],old['portForward']),('running','b','8081'))
+            # The proposed endpoint must never replace the active profile
+            # while preparing or after an unreachable destination.
+            def unreachable(*args):
+                if args[3:5]==('c','status'):
+                    with connect() as db:
+                        saved=json.loads(db.execute("select v from config where k='state'").fetchone()[0])
+                    self.assertEqual(saved['tunnels'][key]['destination'],'b')
+                    raise adapters.Failure('offline')
+                return remote(*args)
+            with patch('links.remote',side_effect=unreachable):
+                self.post('tunnel',expected=400,confirm=prepare(params),**params)
+            saved=self.post('state')['tunnels'][key]
+            self.assertEqual(saved['error'],'offline')
+            self.assertEqual(saved['installedHosts'],old['installedHosts'])
+            self.assertNotIn('c',saved['installedHosts'])
+            self.assertEqual(saved['operationStage']['address'],'9.9.9.9')
+            self.assertTrue(saved['operationStage']['preserved'])
+            self.assertEqual(running,{'a','b'})
             result=self.post('tunnel',confirm=prepare(params),**params)
             self.assertEqual(result['status'],'running')
             self.assertEqual(running,{'a','c'})

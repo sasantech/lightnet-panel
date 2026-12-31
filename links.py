@@ -1,5 +1,6 @@
 """Management of panel-managed, fixed-endpoint Lightnet services."""
 import datetime
+from contextvars import ContextVar
 from pathlib import Path
 import shlex
 import engine_install
@@ -179,8 +180,13 @@ def release(profile):
     return payload
 
 
+def manifest_for(payload):
+    return {k:[len(v),engine_install.digest(v)] for k,v in payload.items()}
+
+
 def provision(channel,action,payload):
-    manifest={k:[len(v),engine_install.digest(v)] for k,v in payload.items()}
+    # Preflight only needs lengths and hashes, not a second copy of the binary.
+    manifest=payload if action=='check' else manifest_for(payload)
     channel.exec_command(shlex.join(['python3','-I','-c',Path(engine_install.__file__).read_text()]))
     channel.sendall((json.dumps([action,manifest])+'\n').encode())
     stream=channel.makefile('rb')
@@ -201,36 +207,47 @@ def provision(channel,action,payload):
     return result.decode()
 
 
+stage_seconds = ContextVar('stage_seconds')
+
+
 def remote(directory,servers,tokens,sid,action,key,files=None):
+    if action=='check':
+        files=manifest_for(files)
+    if worker.sessions.get() is not None:
+        return worker.session_call(directory,servers[sid],tokens,sid,action,key,files,stage_seconds.get())
     return worker.invoke('remote',action,directory,{sid:servers[sid]},tokens,sid,sid,action,key,files)
+
+def control(transport,sock,host,action,key,files):
+    if sock.getpeername()[0]!=host['address']:
+        raise Failure('linkIP')
+    with transport.open_session(timeout=5) as channel:
+        channel.settimeout(35 if action=='install' else 24)
+        if action in ('check','install'):
+            return provision(channel,action,files)
+        channel.exec_command('/usr/local/libexec/lightnet-control')
+        if action=='start' and 'backpack.toml' in files:
+            action_code='startBackpack'
+        elif action=='start' and json.loads(files['config.json']).get('Ports'):
+            action_code='startMulti'
+        elif action=='start' and json.loads(files['config.json']).get('Reverse'):
+            action_code='startReverse'
+        elif action=='start' and json.loads(files['config.json']).get('IPX') in ('udp','gre','ipip'):
+            action_code='startIPX'
+        else:
+            action_code=action
+        channel.sendall((json.dumps(dict(id=key,action=action_code,files=files))+'\n').encode())
+        channel.shutdown_write()
+        result=channel.makefile('rb').readline(64).strip().decode()
+        if result=='backpackMissing':
+            raise Failure(result)
+        if result not in ('running','stopped','unknown'):
+            raise Failure('serviceFailed' if result else 'helperMissing')
+        return result
+
 
 def _remote(directory,servers,tokens,sid,action,key,files=None):
     def send(transport,sock):
-        if sock.getpeername()[0]!=servers[sid]['address']:
-            raise Failure('linkIP')
-        with transport.open_session(timeout=5) as channel:
-            channel.settimeout(18)
-            if action in ('check','install'):
-                return provision(channel,action,files)
-            channel.exec_command('/usr/local/libexec/lightnet-control')
-            if action=='start' and 'backpack.toml' in files:
-                action_code='startBackpack'
-            elif action=='start' and json.loads(files['config.json']).get('Ports'):
-                action_code='startMulti'
-            elif action=='start' and json.loads(files['config.json']).get('Reverse'):
-                action_code='startReverse'
-            elif action=='start' and json.loads(files['config.json']).get('IPX') in ('udp','gre','ipip'):
-                action_code='startIPX'
-            else:
-                action_code=action
-            channel.sendall((json.dumps(dict(id=key,action=action_code,files=files))+'\n').encode())
-            channel.shutdown_write()
-            result=channel.makefile('rb').readline(64).strip().decode()
-            if result=='backpackMissing':
-                raise Failure(result)
-            if result not in ('running','stopped','unknown'):
-                raise Failure('serviceFailed' if result else 'helperMissing')
-            return result
+        return control(transport,sock,servers[sid],action,key,files)
     return ssh.open_session(directory,sid,servers[sid],tokens,None,False,None,monitor=send)
 
 
@@ -282,16 +299,37 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve,previous=
         preview['automaticInstall']=True
     if action!='status' and not confirm([key,tunnel,preview]):
         return preview
+    preparing=action in ('start','restart')
+    slow=set()
     def perform(sid,op,files=None):
         nonlocal stage
-        stage=dict(step=op,server=sid,since=int(time.time()))
-        if progress:
-            progress(stage)
-        token=worker.deadline.set(end)
-        try:
-            return remote(directory,servers,tokens,sid,op,key,files)
-        finally:
-            worker.deadline.reset(token)
+        retryable=preparing and op in ('check','status')
+        for attempt in range(1,3 if retryable else 2):
+            limit=worker.LIMITS[op]
+            if sid in slow or attempt>1:
+                limit=min(90,limit*2)
+            until=end-worker.CUTOVER_RESERVE if preparing else end
+            stage=dict(step=op,server=sid,address=servers[sid]['address'],since=int(time.time()),attempt=attempt)
+            if progress:
+                progress(stage)
+            if until<=time.monotonic():
+                raise Failure('operationTimeout')
+            token=worker.deadline.set(until)
+            seconds=stage_seconds.set(limit)
+            started=time.monotonic()
+            try:
+                result=remote(directory,servers,tokens,sid,op,key,files)
+                if time.monotonic()-started>3:
+                    slow.add(sid)
+                return result
+            except Failure as exc:
+                if not retryable or attempt==2 or str(exc) not in ('offline','sshFailed','operationTimeout'):
+                    raise
+                slow.add(sid)
+                time.sleep(.25)
+            finally:
+                stage_seconds.reset(seconds)
+                worker.deadline.reset(token)
     def call(i,op,files=None):
         return perform(ids[i],op,files)
     def stop(endpoints):
@@ -300,9 +338,13 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve,previous=
         for sid in endpoints:
             try:
                 if perform(sid,'stop')!='stopped':
+                    if previous is not None:
+                        raise Failure('stopFailed')
                     errors.append(stage)
             except Exception as exc:
                 if str(exc)=='operationTimeout':
+                    raise
+                if previous is not None:
                     raise
                 errors.append(stage)
         if errors:
@@ -312,7 +354,9 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve,previous=
     status=tunnel.get('status','unknown')
     tunnel.pop('operationStage',None)
     reserve()
-    end=time.monotonic()+worker.OPERATION_LIMIT
+    clients={}
+    scope=worker.sessions.set(clients) if preparing else None
+    end=time.monotonic()+(worker.EDIT_LIMIT if preparing else worker.OPERATION_LIMIT)
     stage=dict(step='prepare',since=int(time.time()))
     failure=''
     try:
@@ -332,14 +376,28 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve,previous=
                         for helper in bp_assets.companions(profile['transport'],i):
                             side[helper]=helper_bytes(helper)
                     call(i,op,side)
+        # Prove access to every old and new endpoint on the very sessions
+        # used for cutover. A failed read must never trigger a stop.
+        if action=='restart':
+            for sid in dict.fromkeys(old_ids+ids):
+                observed=perform(sid,'status')
+                if observed not in ('running','stopped') or (sid not in old_ids and observed!='stopped'):
+                    raise Failure('busy')
+            if end-time.monotonic()<worker.CUTOVER_RESERVE:
+                raise Failure('operationTimeout')
+        if action=='start':
+            if any(call(i,'status')!='stopped' for i in (0,1)):
+                raise Failure('busy')
+            if end-time.monotonic()<worker.CUTOVER_RESERVE:
+                raise Failure('operationTimeout')
+        preparing=False
         status='unknown'
         if action in ('restart','stop'):
             stop(old_ids)
             previous=None
             status='stopped'
         if action in ('start','restart'):
-            if any(call(i,'status')!='stopped' for i in (0,1)):
-                raise Failure('busy')
+            previous=None
             try:
                 for i in ((0,1) if reverse else (1,0)):
                     if call(i,'start',files[i])!='running':
@@ -370,13 +428,20 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve,previous=
             # Keep their profile so a retry still targets the right services.
             tunnel.clear()
             tunnel.update(previous)
-            if status!='unknown':
+            if preparing or status!='unknown':
                 status=previous['status']
             else:
                 tunnel.update(armed=False,manualStop=True)
         if status=='changing':
             status='unknown'
+        if preparing and previous is not None:
+            stage['preserved']=True
         tunnel['operationStage']=stage
+    finally:
+        if scope is not None:
+            worker.sessions.reset(scope)
+            for client in clients.values():
+                client.close()
     tunnel.pop('cleanupIssues',None)
     tunnel.update(status=status,error=failure,checked=int(time.time()))
     return dict(status=status,error=failure)

@@ -3,6 +3,7 @@ from contextvars import ContextVar
 from pathlib import Path
 import json
 import marshal
+import socket
 import subprocess
 import sys
 import time
@@ -40,7 +41,95 @@ def invoke(name, stage, directory, data, tokens, sid, *args):
     return execute([sys.executable,'-B',str(Path(__file__).resolve())], payload, end-time.monotonic())
 
 
+# Each operation owns its own authenticated clients. No sharing across requests.
+sessions = ContextVar('operation_clients', default=None)
+EDIT_LIMIT = 150
+CUTOVER_RESERVE = 45
+
+
+class Client:
+    def __init__(self):
+        self.sock, child = socket.socketpair()
+        with child:
+            self.proc = subprocess.Popen(
+                [sys.executable, '-B', str(Path(__file__).resolve()), 'session'],
+                stdin=child, stdout=child, stderr=subprocess.DEVNULL)
+
+    def close(self):
+        self.sock.close()
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait()
+
+    def exchange(self, request, end):
+        def limit():
+            left = end-time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            self.sock.settimeout(left)
+        try:
+            payload = marshal.dumps(request)
+            limit()
+            self.sock.sendall(payload)
+            line = bytearray()
+            while not line.endswith(b'\n'):
+                limit()
+                chunk = self.sock.recv(512)
+                if not chunk or len(line)>1024:
+                    raise Failure('sshFailed')
+                line.extend(chunk)
+            result = json.loads(line)
+        except TimeoutError:
+            raise Failure('operationTimeout') from None
+        except (OSError, ValueError):
+            raise Failure('sshFailed') from None
+        if 'error' in result:
+            raise Failure(result['error'])
+        return result['data']
+
+
+def session_call(directory, host, tokens, sid, action, key, files, seconds):
+    pool = sessions.get()
+    end = min(deadline.get(), time.monotonic()+seconds)
+    if end <= time.monotonic():
+        raise Failure('operationTimeout')
+    if sid not in pool:
+        pool[sid] = Client()
+        token = 'ssh:'+sid
+        init = (str(directory), host, {token:tokens[token]} if token in tokens else {}, sid, key, seconds>LIMITS[action])
+    else:
+        init = None
+    try:
+        return pool[sid].exchange((init, action, files), end)
+    except Exception:
+        pool.pop(sid).close()
+        raise
+
+
+def serve_session():
+    import links
+    stream = sys.stdin.buffer
+    init, first, payload = marshal.load(stream)
+    directory, host, tokens, sid, key, slow = init
+
+    def serve(transport, sock):
+        transport.set_keepalive(8)
+        action, files = first, payload
+        while True:
+            result = links.control(transport, sock, host, action, key, files)
+            print(json.dumps(dict(data=result)), flush=True)
+            del files
+            _, action, files = marshal.load(stream)
+    try:
+        links.ssh.open_session(directory, sid, host, tokens, None, False, None, monitor=serve, slow=slow)
+    except Failure as exc:
+        print(json.dumps(dict(error='operationTimeout' if isinstance(exc.__context__, TimeoutError) else str(exc))), flush=True)
+
+
 if __name__ == '__main__':
+    if sys.argv[1:] == ['session']:
+        serve_session()
+        sys.exit(0)
     import links
     import tunnel_recovery
     methods = dict(remote=links._remote, cleanup=links._cleanup_host,
