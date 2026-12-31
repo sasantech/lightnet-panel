@@ -1055,18 +1055,34 @@ function serverConfirmation(kind,info,accept){
  cancel.focus()
 }
 async function commit(op,data,done=()=>syncPanel()){
+ const editor=modal.querySelector('form')
  const result=await api(op,data,true)
  if(!result)return
  if(result.confirm){
   if(op==='tunnel'&&data.apply){
+   if(!modal.open||!editor?.isConnected)return
    const restarting=result.data.action==='restart'
    if(data.id&&!await askPanel(t('Apply tunnel changes?','تغییرات تونل اعمال شود؟'),
       restarting?t('Restarting briefly interrupts traffic on this tunnel.','راه‌اندازی مجدد، ترافیک همین تونل را موقتاً قطع می‌کند.'):
        t('This will save the changes and start the tunnel.','تغییرات ذخیره و تونل شروع می‌شود.'),
       restarting?t('Save and restart','ذخیره و راه‌اندازی مجدد'):t('Save and start','ذخیره و شروع')))return
-   if(!modal.open)return
-   const response=await api(op,{...data,confirm:result.confirm})
-   if(response){modal.close();done(response)}
+   if(!modal.open||!editor.isConnected)return
+   modal.close()
+   const pending=box(sections.tunnels,'tunnel-starting')
+   pending.setAttribute('role','status')
+   add(pending,'span','').className='tunnel-light connecting'
+   add(pending,'bdi',data.name||result.data.transport)
+   add(pending,'span',t('Connecting…','در حال اتصال…'))
+   sections.tunnels.prepend(pending)
+   // The server commits the changing state before starting remote work.
+   const refresh=setTimeout(()=>syncPanel(),250)
+   try{
+    await api(op,{...data,confirm:result.confirm})
+   }finally{
+    clearTimeout(refresh)
+    pending.remove()
+    await done()
+   }
    return
   }
   if(['ssh','terminal','removeServer'].includes(op)){
@@ -2872,7 +2888,8 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
   const progress=box(f,'wizard-progress')
   const titles=[t('Servers','سرورها'),t('Tunnel','تونل'),t('Performance','عملکرد'),t('Review','بررسی')]
   const steps=titles.map((title,i)=>{
-   const item=add(progress,'span',title)
+   const item=id?action(progress,title,()=>showStep(i)):add(progress,'span',title)
+   if(id)item.setAttribute('aria-label',title)
    item.dataset.step=fmt(i+1)
    return box(f,'wizard-step')
   })
@@ -2946,11 +2963,23 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
    steps[step].tabIndex=-1
    steps[step].focus({preventScroll:true})
   }
-  function advance(){
-   if(step===0&&f.elements.source.value===f.elements.destination.value){notify(messages.endpoints,'failure');return}
-   for(const el of steps[step].querySelectorAll('input,select')){
-    if(!el.parentElement.hidden&&!el.reportValidity())return
+  function validStep(index){
+   if(index===0&&f.elements.source.value===f.elements.destination.value){
+    showStep(0)
+    notify(messages.endpoints,'failure')
+    return false
    }
+   for(const el of steps[index].querySelectorAll('input,select')){
+    if(!el.parentElement.hidden&&!el.validity.valid){
+     showStep(index)
+     el.reportValidity()
+     return false
+    }
+   }
+   return true
+  }
+  function advance(){
+   if(!validStep(step))return
    if(step<3)showStep(step+1)
   }
   f.noValidate=true
@@ -2960,7 +2989,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
   f.onsubmit=e=>{
    e.preventDefault()
    if(step<3)return advance()
-   if(fromResult&&!field('portForward').hidden&&!ports.reportValidity())return
+   for(let i=0;i<steps.length;i++)if(!(kernel&&i===2)&&!validStep(i))return
    commitProfile(e)
   }
   function filterModes(preferred=method.value){
@@ -3008,6 +3037,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
     el.parentElement.firstChild.textContent=(name==='tunLocal'?source:destination)+' · '+(ipxMode==='sit'?'IPv6':'IPv4')
    }
    kernel=!usesPreset({kind:protocol.value,transport:method.value,ipxProfile:ipxMode})
+   progress.children[2].hidden=kernel
    f.elements.mtu.min=direct?1280:576
    f.elements.mtu.max=direct?1380:kernel?1476:1500
    submit.textContent=restarting?t('Save and restart','ذخیره و راه‌اندازی مجدد'):canApply()?t('Save and start','ذخیره و شروع'):save
@@ -3489,7 +3519,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
  add(root,'aside',t('With verified SSH on both servers, saving starts the tunnel automatically.','با تأیید SSH هر دو سرور، تونل پس از ذخیره خودکار شروع می‌شود.'))
  const profiles=entries(s.tunnels).filter(([,v])=>v.kind!=='WireGuard')
  const stateLabel=v=>v.status==='stale'?t('Stale','قدیمی')+' · '+date(v.checked):!v.managed&&v.status==='stopped'?t('Legacy · edit to convert','قدیمی · ویرایش برای تبدیل'):v.managed&&v.status!=='stopped'?({
-   connecting:t('Connecting…','در حال اتصال…'),running:t('Services running','سرویس‌ها فعال'),unknown:t('Unknown','نامشخص'),partial:t('One side unavailable','یک سمت در دسترس نیست'),changing:t('Checking…','در حال بررسی…')
+   connecting:t('Connecting…','در حال اتصال…'),running:t('Running','فعال'),unknown:t('Unknown','نامشخص'),partial:t('One side unavailable','یک سمت در دسترس نیست'),changing:t('Checking…','در حال بررسی…')
   }[v.status]||v.status):v.status==='stopped'?t('Saved · stopped','ذخیره شده · متوقف'):t('Last known · ','آخرین وضعیت · ')+(labels[v.status]||v.status)
  const map=sections.topology
  const filters=box(map,'tools')
@@ -3847,7 +3877,9 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
   let redraw=false
   for(const [id,v] of graphProfiles){
    if(!v.managed)continue
-   if(!frame||s.liveFrame&&!frame.links[id])continue
+   // Cached monitoring frames can still describe the previous configuration.
+   if(s.tunnels[id].status==='changing'||!frame||s.liveFrame&&!frame.links[id])continue
+   if(frame.links?.[id]?.checked&&frame.links[id].checked<s.tunnels[id].checked)continue
    const next=frame.links?.[id]||{status:'unknown',checked:null,error:''}
    const previous=health(v)
    const changed=v.ping!==next.ping||v.measurement!==next.measurement||v.status!==next.status||v.error!==next.error||v.checked!==next.checked
@@ -3976,7 +4008,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
    function show(current){
     const color=health(current)
     light.className='tunnel-light '+color
-    text.textContent=color==='connecting'?t('Connecting / checking…','در حال اتصال یا بررسی…'):stateLabel(current)
+    text.textContent=color==='connecting'?t('Connecting…','در حال اتصال…'):stateLabel(current)
     light.title=text.textContent
    }
    lights.set(id,show)
@@ -4047,13 +4079,15 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
     if(!accepted)return reset()
     return execute()
    }
+   const controls=box(cell,'tunnel-controls')
+   let restart
    if(v.managed){
-    if(v.status==='stopped')action(cell,t('Start','شروع'),()=>manage('start'))
+    if(v.status==='stopped')action(controls,t('Start','شروع'),()=>manage('start'))
     else{
-     action(cell,t('Stop','توقف'),()=>manage('stop'))
-     action(cell,t('Restart','راه‌اندازی مجدد'),()=>manage('restart'))
+     action(controls,t('Stop','توقف'),()=>manage('stop'))
+     restart=action(controls,t('Restart','راه‌اندازی مجدد'),()=>manage('restart'))
     }
-    if(v.transport==='tun'&&v.status==='running')action(cell,t('Test TUN','تست TUN'),async()=>{
+    if(v.transport==='tun'&&v.status==='running')action(controls,t('Test TUN','تست TUN'),async()=>{
      if(latestTest?.running||latestTest?.key===id&&latestTest.unread)return resumeTest()
      const modal=testWindow()
      add(modal,'h2',mode(v))
@@ -4072,7 +4106,10 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
    const remove=action(menu,t('Delete','حذف'),()=>manage('delete'))
    remove.className='danger'
    remove.disabled=v.status==='changing'&&Date.now()/1000-v.checked<180||!v.managed&&v.status!=='stopped'
-   cell.append(cell.querySelector('.server-more'),menu,feedback)
+   if(restart)controls.append(restart)
+   controls.append(cell.querySelector('.server-more'))
+   cell.append(menu,feedback)
+   if(v.status==='changing')for(const button of controls.children)button.disabled=true
   }]))
  const noMatches=add(root,'aside',empty)
  watchStatus('tunnels',signal,selected=>{

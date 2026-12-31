@@ -459,6 +459,96 @@ class TestPanel(unittest.TestCase):
             self.assertEqual([x for x in calls if x[1]=='stop'],[('a','stop'),('b','stop')])
             self.assertEqual(self.post('state')['tunnels'][key]['portForward'],'8083')
 
+    def test_live_tunnel_editor(self):
+        import json
+        from app import connect
+        hosts={sid:dict(label=sid,address=addr,sshChecked=123,country=country)
+               for sid,addr,country in [('left','8.8.8.8','IR'),('right','1.1.1.1','DE')]}
+        started,release=threading.Event(),threading.Event()
+        running=set()
+        def remote(directory,servers,tokens,sid,action,tid,files):
+            if action=='start':
+                started.set()
+                if not release.wait(12):
+                    raise AssertionError('Start timeout')
+                running.add(sid)
+            if action=='stop':
+                running.discard(sid)
+            return 'running' if sid in running else 'stopped'
+        with connect() as db:
+            state=json.loads(db.execute("select v from config where k='state'").fetchone()[0])
+            state['servers'].update(hosts)
+            db.execute("update config set v=? where k='state'",(json.dumps(state),))
+        def snapshot(directory,state,tokens,enabled,after):
+            links={key:dict(status=v['status'],checked=v.get('checked')) for key,v in state['tunnels'].items()}
+            return dict(links=links,after={})
+        server=make_server('127.0.0.1',0,app,threaded=True)
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.dict(app.config,SSH_ENABLED=True),patch('links.remote',side_effect=remote),patch('topology.snapshot',side_effect=snapshot),sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path='/usr/bin/chromium',args=['--no-sandbox'])
+            page=browser.new_page()
+            page.set_default_timeout(5000)
+            page.goto(f'http://127.0.0.1:{server.server_port}')
+            page.click('#lang')
+            page.wait_for_selector('html[dir=ltr]')
+            page.fill('[name=username]','admin')
+            page.fill('[name=password]',self.password)
+            page.click('#login button[type=submit]')
+            navigate(page,"nav a[href='#tunnels']")
+            errors=[]
+            page.on('pageerror',lambda e:errors.append(str(e)))
+            page.evaluate('window.samePage=true')
+            page.get_by_text('New profile',exact=True).click()
+            page.click('#modal .wizard-next')
+            page.fill('#modal [name=name]','Live test')
+            page.fill('#modal [name=portForward]','8080')
+            page.click('#modal .wizard-next')
+            page.click('#modal .wizard-next')
+            row=page.locator('[data-view=tunnels] tr').filter(has_text='Live test')
+            try:
+                page.get_by_text('Save and start',exact=True).click()
+                self.assertTrue(started.wait(4))
+                page.wait_for_selector('#modal',state='hidden')
+                row.get_by_text('Connecting…',exact=True).wait_for()
+            finally:
+                release.set()
+            row.get_by_text('Running',exact=True).wait_for()
+            for width in (1280,375):
+                page.set_viewport_size(dict(width=width,height=820))
+                restart=row.get_by_role('button',name='Restart').bounding_box()
+                more=row.locator('.server-more').bounding_box()
+                self.assertAlmostEqual(more['y'],restart['y'],delta=2)
+                self.assertGreater(more['x'],restart['x'])
+            row.locator('.server-more').click()
+            row.get_by_role('button',name='Edit',exact=True).click()
+            tabs=page.locator('#modal .wizard-progress')
+            for title in ['Review','Servers','Performance','Tunnel']:
+                tab=tabs.get_by_role('button',name=title,exact=True)
+                tab.click()
+                self.assertEqual(tab.get_attribute('aria-current'),'step')
+            page.fill('#modal [name=port]','10')
+            tabs.get_by_text('Review').click()
+            page.get_by_text('Save and restart',exact=True).click()
+            self.assertTrue(page.is_visible('#modal [name=port]'))
+            page.fill('#modal [name=port]','46124')
+            tabs.get_by_text('Review').click()
+            page.get_by_text('Save and restart',exact=True).click()
+            started.clear()
+            release.clear()
+            try:
+                page.locator('.panel-question').get_by_text('Save and restart',exact=True).click()
+                self.assertTrue(started.wait(4))
+                page.wait_for_selector('#modal',state='hidden')
+                row.get_by_text('Connecting…',exact=True).wait_for()
+            finally:
+                release.set()
+            row.get_by_text('Running',exact=True).wait_for()
+            self.assertTrue(page.evaluate('window.samePage'))
+            self.assertEqual(errors,[])
+            browser.close()
+
     def test_running_delete_browser(self):
         import json
         from app import connect

@@ -816,10 +816,10 @@ dialog.large-window .cloud-body>.confirm-actions{margin-top:auto}
 /* Tunnel profile wizard */
 dialog:has(.tunnel-wizard){width:min(720px,96vw)}
 .wizard-progress:not([hidden]){display:flex;gap:8px;margin:6px 0 18px}
-.wizard-progress span:not([hidden]){flex:1;display:flex;gap:6px;align-items:center;font-size:12px;color:var(--muted);border-bottom:2px solid var(--line);padding-bottom:10px}
-.wizard-progress span::before{content:attr(data-step);display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;width:21px;height:21px}
-.wizard-progress span[aria-current=step]{color:var(--accent);border-color:currentColor;font-weight:650}
-.wizard-progress span[aria-current=step]::before{color:var(--surface);background:var(--accent)}
+.wizard-progress :is(span,button):not([hidden]){flex:1;display:flex;gap:6px;align-items:center;font-size:12px;color:var(--muted);border-bottom:2px solid var(--line);padding-bottom:10px}
+.wizard-progress :is(span,button)::before{content:attr(data-step);display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;width:21px;height:21px}
+.wizard-progress :is(span,button)[aria-current=step]{color:var(--accent);border-color:currentColor;font-weight:650}
+.wizard-progress :is(span,button)[aria-current=step]::before{color:var(--surface);background:var(--accent)}
 .wizard-step{min-height:270px;outline:none}
 .wizard-step small,.wizard-step p{line-height:1.75;overflow-wrap:anywhere}
 .wizard-step .endpoint-picker{margin-block:12px}
@@ -835,7 +835,7 @@ dialog:has(.tunnel-wizard){width:min(720px,96vw)}
 .wizard-review span{color:var(--muted)}
 .tunnel-wizard .window-actions button:first-child{margin-inline-end:auto}
 @media(max-width:540px){
- .wizard-progress span:not([hidden]){flex-direction:column;font-size:11px}
+ .wizard-progress :is(span,button):not([hidden]){flex-direction:column;font-size:11px}
  .performance-cards label{padding:12px 8px;gap:6px;font-size:12px}
  .wizard-modes{grid-template-columns:minmax(0,1fr)}
  .tunnel-wizard .window-actions{gap:4px}
@@ -854,8 +854,8 @@ dialog:has(.tunnel-wizard){width:min(720px,96vw)}
  color:var(--text);background:var(--pick);border-color:var(--edge);box-shadow:inset 0 0 0 1px var(--edge)
 }
 .tunnel-wizard :is(.direction-cards,.performance-cards,.test-body) input{accent-color:var(--edge)}
-.tunnel-wizard .wizard-progress span[aria-current=step],.tunnel-wizard .test-section summary::marker{color:var(--text)}
-.tunnel-wizard .wizard-progress span[aria-current=step]::before{background:var(--text)}
+.tunnel-wizard .wizard-progress :is(span,button)[aria-current=step],.tunnel-wizard .test-section summary::marker{color:var(--text)}
+.tunnel-wizard .wizard-progress :is(span,button)[aria-current=step]::before{background:var(--text)}
 #test-window.tunnel-wizard{width:min(720px,96vw)}
 #test-window .test-body label{border:1px solid var(--line);border-radius:8px;padding:8px;cursor:pointer}
 #test-window .test-body label:has(:focus-visible){outline:2px solid var(--text);outline-offset:2px}
@@ -1054,3 +1054,10 @@ body.invert-surface :is(header,form,.sheet,dialog,.overview-panel,.overview-tota
  --text:var(--custom-surface-ink);--muted:color-mix(in srgb,var(--text) 82%,var(--surface));
  --tint:color-mix(in srgb,var(--text) 10%,var(--surface));color:var(--text)
 }
+
+.wizard-progress button[data-step]{margin:0;padding:0 0 10px;background:transparent;color:var(--muted);border:0;border-radius:0;justify-content:center;min-width:0}
+.wizard-progress button[data-step]:hover{background:var(--pick);color:var(--text)}
+.tunnel-controls,.tunnel-starting{display:flex;align-items:center;gap:4px;white-space:nowrap}
+.tunnel-controls>button{padding-inline:6px}
+.tunnel-controls>.server-more{padding-inline:4px;min-width:28px;letter-spacing:0}
+.tunnel-starting{margin-block:8px;gap:8px;white-space:normal;overflow-wrap:anywhere}
