@@ -981,6 +981,9 @@ def handle(op):
                 session["auth_version"]=cfg.get("auth_version","")
                 session.permanent = remember
                 session["admin"] = True
+                if op=="security":
+                    session["csrf"]=secrets.token_hex()
+                    result={"csrf":session["csrf"]}
             else:
                 result = dispatch(op,d,state,tokens,db)
                 if (op!="autoBackup" or d.get("action")=="restore") and op not in ("providerServers","reboot","cloud") and not (op in ("zones","records","dns") and state["accounts"].get(d.get("id"),{}).get("cdnLive")):

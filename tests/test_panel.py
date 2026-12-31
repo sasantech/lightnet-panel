@@ -137,8 +137,10 @@ class TestPanel(unittest.TestCase):
             self.post('note',text='after backup')
             click('Restore')
             authorize('Continue')
-            with page.expect_navigation():
+            page.evaluate('window.restoreDocument=true')
+            with page.expect_response(lambda response: response.url.endswith(('/api/autoBackup','/api/restore')) and 'confirm' in response.request.post_data_json):
                 click('Restore backup')
+            self.assertTrue(page.evaluate('window.restoreDocument'))
             self.assertEqual(len(self.post('state')['notes']),1)
             page.set_viewport_size(dict(width=375,height=760))
             page.wait_for_selector('.auto-row')
@@ -171,6 +173,22 @@ class TestPanel(unittest.TestCase):
             page.fill('[name=password]',self.password)
             page.click('#login button[type=submit]')
             navigate(page,"nav a[href='#settings']")
+            page.evaluate('window.samePage=true')
+            page.locator('[data-settings-tab=general] button').filter(has_text='Edit panel title').click()
+            page.fill('#modal [name=title]','Live title')
+            page.click('#modal form .window-actions button.primary')
+            page.locator('nav b',has_text='Live title').wait_for()
+            navigate(page,"nav a[href='#security']")
+            page.locator('[data-view=security] button').first.click()
+            page.fill('#modal [name=username]','operator')
+            page.fill('#modal [name=password]',self.password)
+            page.click('#modal form .window-actions button.primary')
+            page.locator('[data-view=security] bdi',has_text='operator').wait_for()
+            navigate(page,"nav a[href='#topology']")
+            with page.expect_response('**/api/state'):
+                page.get_by_role('button',name='Refresh',exact=True).click()
+            navigate(page,"nav a[href='#settings']")
+            self.assertTrue(page.evaluate('window.samePage'))
             page.click('[data-settings-tab=themes][href]')
             page.wait_for_selector('.appearance')
             def paint(field,value):
@@ -1359,8 +1377,10 @@ class TestPanel(unittest.TestCase):
             page.fill("#backup [name=key]",recovery_key)
             page.set_input_files("#backup [name=archive]", download.value.path())
             page.click("#backup [value=restore]")
-            with page.expect_navigation():
+            page.evaluate('window.restoreDocument=true')
+            with page.expect_response(lambda response: response.url.endswith(('/api/autoBackup','/api/restore')) and 'confirm' in response.request.post_data_json):
                 page.get_by_role("button",name="Restore backup",exact=True).click()
+            self.assertTrue(page.evaluate('window.restoreDocument'))
             go("notes")
             self.assertEqual(page.inner_text("#notes p"),"یادداشت نمونه")
             self.assertIn('Edge guide',page.inner_text('#notes'))

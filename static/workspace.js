@@ -754,6 +754,7 @@ function subscribeStatus(display,initial){
  open()
 }
 
+let syncPanel
 function workspace(s){
  for(const id of ['notes','note','backup']){
   const el=$('#'+id)
@@ -821,10 +822,7 @@ function workspace(s){
    dashboard.audit(next.audit)
   }
   if(servers||providers||changed('tunnels'))dashboard.update(next,servers,servers||changed('tunnels'))
-  if(next.liveFrame){
-   monitor.receive(next.liveFrame.servers)
-   dashboard.topology(next.liveFrame)
-  }
+
   if(servers||changed('sshIdentities')){
    const search=sections.servers.querySelector('input[type=search]')
    const selection=search===document.activeElement?[search.selectionStart,search.selectionEnd]:null
@@ -850,6 +848,7 @@ function workspace(s){
    map.replaceChildren()
    replace('tunnels',signal=>{showLinks=tunnelsPage(next,signal,focused,running,dashboard.topology,syncAfterChange)})
   }
+  if(next.liveFrame)display(next.liveFrame)
   if(providers){
    const view=sections.dns
    const account={id:view.querySelector('.cdn-content')?.dataset.account,
@@ -877,7 +876,16 @@ function workspace(s){
  if(s.liveFrame)subscribeStatus(display,s.liveFrame)
  setTimeout(checkImported,0)
  let timer,busy=false,queued=false,delay=1500
- let mutationRevision=0
+ let mutationRevision=0,fullRead=false,restoring=false
+ syncPanel=({restore=false}={})=>{
+  fullRead=true
+  if(restore){
+   restoring=true
+   providerCache.catalog.clear()
+   providerCache.poll.clear()
+  }
+  return syncAfterChange()
+ }
  function syncAfterChange(){
   mutationRevision++
   return sync()
@@ -907,7 +915,7 @@ function workspace(s){
   const timeout=setTimeout(()=>request.abort(),8000)
   try{
    const before=mutationRevision
-   const next=await api('state',pendingImport?{}:{revision:s.revision,auditRevision:s.auditRevision},false,true,request.signal)
+   const next=await api('state',fullRead||pendingImport?{}:{revision:s.revision,auditRevision:s.auditRevision},false,true,request.signal)
    if(!next)throw new Error()
    if(before!==mutationRevision||paused())return
    if(next.unchanged){
@@ -918,8 +926,10 @@ function workspace(s){
      s.auditRevision=next.auditRevision
     }
    }else{
-    update(next,s)
+    update(next,restoring?null:s)
     s=next
+    if(restoring)$('#note').notesUI?.reset()
+    restoring=fullRead=false
    }
    checkImported()
    status(true)
@@ -982,7 +992,7 @@ function serverConfirmation(kind,info,accept){
  openWindow(modal)
  cancel.focus()
 }
-async function commit(op,data,done=()=>location.reload()){
+async function commit(op,data,done=()=>syncPanel()){
  const result=await api(op,data,true)
  if(!result)return
  if(result.confirm){
@@ -1092,7 +1102,7 @@ function securityPage(root,s){
    password:[t('Current password','رمز فعلی'),'','password'],
    newPassword:[t('New password · 14–256 characters','رمز جدید · ۱۴ تا ۲۵۶ نویسه'),'','password',true],
    repeat:[t('Repeat new password','تکرار رمز جدید'),'','password',true]
-  },{},({repeat,...data})=>data,()=>location.reload())
+  },{},({repeat,...data})=>data,()=>{modal.replaceChildren();syncPanel()})
   const {username,password,newPassword,repeat}=f.elements
   username.pattern='[a-zA-Z0-9_.\\-]{3,48}'
   username.autocomplete='username'
@@ -1127,7 +1137,12 @@ function panelSettings(s,sync,previous){
  action(settings,t('Recovery defaults','پیش‌فرض بازیابی'),()=>retryForm(s,null,null,()=>notify(t('Defaults saved','پیش‌فرض‌ها ذخیره شد'))))
  action(settings,t('Edit panel title & language','ویرایش عنوان و زبان پنل'),()=>form('settings',pages.settings,{
   title:[nameLabel,s.settings.title||'Lightnet'],language:[t('Language','زبان'),fa?'fa':'en',{fa:'فارسی',en:'English'}]
- },{},d=>d,()=>{document.cookie='lang='+$('#modal select').value+'; Path=/; Max-Age=31536000; SameSite=Strict';location.reload()}))
+ },{},d=>d,()=>{
+  const language=$('#modal [name=language]').value
+  document.cookie='lang='+language+'; Path=/; Max-Age=31536000; SameSite=Strict'
+  if(language!==document.documentElement.lang)return location.reload()
+  syncPanel()
+ }))
  if(previous)themes.append(previous)
  else appearanceCard(themes,s.settings.appearance,sync)
  const cfg=s.telegram||{}
@@ -3417,7 +3432,10 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
  running.checked=!!runningOnly
  focus.value=focused&&Object.hasOwn(endpoints,focused)?focused:''
  add(only,'span',t('Running only','فقط فعال‌ها'))
- action(filters,t('Refresh','به‌روزرسانی'),()=>location.reload())
+ action(filters,t('Refresh','به‌روزرسانی'),()=>{
+  if(!s.liveFrame)pollLinks()
+  return syncPanel()
+ })
  const help=action(filters,'?',()=>askPanel(pages.topology,
   t('Choose Edit and use the arrows to reorder servers on this device. Select a line for details. TUN uses ICMP, Direct uses TCP connect and Reverse uses socket RTT. A dash means no reading. QUIC, KCP and UDP show service status only.',
     'با ویرایش و فلش‌ها ترتیب سرورها را روی این دستگاه تغییر دهید. برای جزئیات روی خط بزنید. تأخیر TUN با ICMP، مستقیم با اتصال TCP و معکوس با RTT سوکت سنجیده می‌شود. خط تیره یعنی داده‌ای موجود نیست. برای QUIC، KCP و UDP فقط وضعیت سرویس نمایش داده می‌شود.')))
@@ -3790,9 +3808,10 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
   const timeout=setTimeout(()=>current.abort(),8000)
   let frame
   try{
+   const csrf=$('meta[name=csrf]').content
    const response=await fetch('/api/topology',{method:'POST',signal:current.signal,
-    headers:{'Content-Type':'application/json','X-CSRF':$('meta[name=csrf]').content},body:JSON.stringify({after})})
-   if(response.status===401||response.status===403){location.reload();return}
+    headers:{'Content-Type':'application/json','X-CSRF':csrf},body:JSON.stringify({after})})
+   if((response.status===401||response.status===403)&&csrf===$('meta[name=csrf]').content){location.reload();return}
    if(response.ok)frame=(await response.json()).data
   }catch{}finally{clearTimeout(timeout)}
   if(request!==current)return

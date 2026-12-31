@@ -83,13 +83,13 @@ const actionMessages={
  dns:t('DNS changes saved','تغییرات DNS ذخیره شد'),tunnel:t('Tunnel saved','تونل ذخیره شد'),
  removeTunnel:t('Tunnel removed','تونل حذف شد'),link:t('Tunnel status updated','وضعیت تونل به‌روز شد')
 }
-const reloadActions=new Set(['login','logout','settings','security','restore'])
+const sessionActions=new Set(['login','logout'])
 const flash=sessionStorage.getItem('panelFlash')
 sessionStorage.removeItem('panelFlash')
 if(Object.hasOwn(actionMessages,flash))notify(actionMessages[flash])
 function apiNotice(op,payload,result){
  if(result.confirm)return
- if(op==='autoBackup'&&payload.action==='restore')sessionStorage.panelFlash='restore'
+ if(op==='autoBackup'&&payload.action==='restore')return notify(actionMessages.restore)
  if(op==='note'&&payload.action==='delete')return notify(t('Note deleted','یادداشت حذف شد'))
  if(op==='tunnel'&&payload.apply){
   if(result.data?.error)notify(messages[result.data.error]||t('Could not apply tunnel settings. Check the tunnel status.','اعمال تنظیمات ناموفق بود. وضعیت تونل را بررسی کنید.'),'failure')
@@ -102,16 +102,19 @@ function apiNotice(op,payload,result){
   else notify(t('Provider request accepted','درخواست توسط ارائه‌دهنده پذیرفته شد'))
  }else if(op==='link'&&result.data?.error){
   notify(messages[result.data.error]||t('Tunnel operation failed','عملیات تونل ناموفق بود'),'failure')
- }else if(reloadActions.has(op))sessionStorage.setItem('panelFlash',op)
+ }else if(sessionActions.has(op))sessionStorage.setItem('panelFlash',op)
  else if(actionMessages[op])notify(actionMessages[op])
 }
 async function api(op, payload = {}, full = false, quiet = false, signal, errorTarget) {
   if (!quiet) alertBox.hidden = true
   try {
+    const csrf=$('meta[name=csrf]').content
     const response = await fetch('/api/' + op, {method:'POST',signal,
-      headers:{'Content-Type':'application/json','X-CSRF':$('meta[name=csrf]').content},
+      headers:{'Content-Type':'application/json','X-CSRF':csrf},
       body:JSON.stringify(payload)})
     const result = await response.json()
+    if (csrf!==$('meta[name=csrf]').content) return
+    if (op==='security'&&response.ok&&result.data?.csrf) $('meta[name=csrf]').content=result.data.csrf
     if (result.error === 'login') return location.reload()
     // A failed remote start can already have saved the profile. Reconcile
     // the table instead of leaving a creation form that would duplicate it.
@@ -519,7 +522,11 @@ async function previewBackup(op,payload){
     'credentials' in preview.data ? t('Replace panel data and credentials, including saved SSH logins? Verify SSH fingerprints again. Tunnels and Telegram stay off. Admin login is unchanged.','داده‌ها و دسترسی‌ها از جمله ورودهای SSH جایگزین شوند؟ اثر انگشت SSH را دوباره بررسی کنید. تونل‌ها و تلگرام خاموش می‌مانند. حساب مدیر تغییر نمی‌کند.') :
     t('This replaces panel data and clears saved integration and SSH credentials. Restored tunnels stay stopped.','داده‌های پنل جایگزین و دسترسی‌های ذخیره‌شدهٔ سرویس‌ها و SSH پاک می‌شوند. تونل‌های بازیابی‌شده متوقف می‌مانند.'),
     t('Restore backup','بازیابی پشتیبان'),fields,true)) {
-    if (await api(op,{...payload,confirm:preview.confirm})) location.reload()
+    if (await api(op,{...payload,confirm:preview.confirm})) {
+      $('#backup').reset()
+      sessionStorage.removeItem('pendingSSH')
+      syncPanel({restore:true})
+    }
   }
 }
 
