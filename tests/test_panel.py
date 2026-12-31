@@ -411,6 +411,51 @@ class TestPanel(unittest.TestCase):
         self.post("login",username="admin",password=temporary)
         self.post("security",username="admin",password=temporary,newPassword=self.password)
 
+    def _abandoned(self):
+        import json,time
+        from app import connect
+        key='c'*24
+        with connect() as db:
+            state=json.loads(db.execute("select v from config where k='state'").fetchone()[0])
+            state['servers'].update({k:dict(label=k,address=ip,sshChecked=123)
+                                     for k,ip in [('left','8.8.8.8'),('right','1.1.1.1')]})
+            row=dict(kind='Lightnet',source='left',destination='right',transport='tcp',
+                     port=46123,forward=8000,target=8080,status='changing',error='cleanupUnsafe',
+                     checked=int(time.time())-600,cleanupReservation='old',armed=True)
+            state['tunnels'][key]=row
+            state['tunnels']['d'*24]=dict(row,checked=int(time.time()))
+            db.execute("update config set v=? where k='state'",(json.dumps(state),))
+        return key
+
+    def test_change_timeout(self):
+        import tunnel_recovery
+        key=self._abandoned()
+        with patch('links.remote') as remote,patch('links.cleanup_host') as cleanup:
+            with tunnel_recovery.guard(app.config['DATA'],key):
+                self.assertEqual(self.post('state')['tunnels'][key]['status'],'changing')
+            tunnels=self.post('state')['tunnels']
+            self.assertEqual(tunnels['d'*24]['status'],'changing')
+            row=tunnels[key]
+            self.assertNotIn('cleanupReservation',row)
+            self.assertFalse(row['armed'])
+            self.assertEqual((row['status'],row['error']),('unknown','cleanupUnsafe'))
+            remote.assert_not_called()
+            cleanup.assert_not_called()
+
+    def test_background_timeout(self):
+        from app import connect
+        import live_status,time
+        key=self._abandoned()
+        sampler=live_status.LiveStatus(app.config['DATA'],connect)
+        def probe(directory,state,tokens,enabled,after):
+            self.assertEqual(state['tunnels'][key]['status'],'unknown')
+            return dict(links={key:dict(status='running',checked=time.time(),ping=42,rate=[1,2])})
+        with patch('monitoring.snapshot',return_value={}),patch('topology.snapshot',side_effect=probe),patch('links.remote') as remote:
+            sampler.tick()
+            row=sampler.view()['links'][key]
+            self.assertEqual((row['status'],row['ping'],row['rate']),('running',42,[1,2]))
+            remote.assert_not_called()
+
     def test_tunnel_apply(self):
         import json
         from app import connect
@@ -585,16 +630,34 @@ class TestPanel(unittest.TestCase):
             page.fill('[name=password]',self.password)
             page.click('#login button[type=submit]')
             navigate(page,"nav a[href='#tunnels']")
-            for choice in ['Cancel','Confirm deletion']:
-                row=page.locator('[data-view=tunnels] tr').filter(has_text='Disposable')
+            row=page.locator('[data-view=tunnels] tr').filter(has_text='Disposable')
+            original=dict(state['tunnels'][key],managed=True)
+            for choice in ['Cancel','Blocked','Confirm deletion']:
                 row.locator('.server-more').click()
                 row.get_by_role('button',name='Delete',exact=True).click()
                 dialog=page.get_by_role('dialog',name='Delete tunnel?')
                 dialog.wait_for()
                 cleanup.assert_not_called()
-                self.assertEqual(self.post('state')['tunnels'][key],dict(state['tunnels'][key],managed=True))
+                self.assertEqual(self.post('state')['tunnels'][key],original)
                 if choice=='Cancel':
                     dialog.get_by_role('button',name=choice).click()
+                elif choice=='Blocked':
+                    def preflight(*args):
+                        if args[3]=='right':
+                            raise adapters.Failure('owner')
+                    cleanup.side_effect=preflight
+                    dialog.get_by_role('button',name='Confirm deletion').click()
+                    detail='Destination · 1.1.1.1 · Unexpected file or directory owner'
+                    page.locator('.panel-notices').get_by_text(detail,exact=False).wait_for()
+                    self.assertTrue(all(call.args[-1] is False for call in cleanup.call_args_list))
+                    cleanup.reset_mock(side_effect=True)
+                    original=self.post('state')['tunnels'][key]
+                    self.assertEqual(original['status'],'running')
+                    page.wait_for_function("() => !document.querySelector('.tunnel-feedback:not([hidden])')")
+                    row.locator('.server-more').click()
+                    row.get_by_role('button',name='Inspect',exact=True).click()
+                    page.locator('#modal').get_by_text(detail,exact=False).wait_for()
+                    page.keyboard.press('Escape')
                 else:
                     page.evaluate('window.samePage=true')
                     dialog.get_by_role('button',name=choice).click()
@@ -698,6 +761,25 @@ class TestPanel(unittest.TestCase):
             def stop_error(directory,servers,tokens,sid,tid,host,apply):
                 if sid=='right' and apply=='stop':
                     raise OSError()
+            def unsafe(directory,servers,tokens,sid,tid,host,apply):
+                if sid=='right':
+                    raise adapters.Failure('peerMismatch')
+                raise RuntimeError('sensitive output')
+            cleanup.side_effect=unsafe
+            with self.client.session_transaction() as sess:
+                headers={'X-CSRF':sess['csrf']}
+            preview=self.client.post('/api/removeTunnel',json=dict(id=key),headers=headers)
+            failed=self.client.post('/api/removeTunnel',json=dict(id=key,confirm=preview.json['confirm']),headers=headers)
+            self.assertEqual(failed.json['error'],'cleanupUnsafe')
+            self.assertNotIn('sensitive output',str(failed.json))
+            issues=failed.json['data']['cleanupIssues']
+            self.assertEqual({i['side']:i['reason'] for i in issues},
+                             {'source':'unclassified','destination':'peerMismatch'})
+            record=self.post('state')['tunnels'][key]
+            self.assertEqual(record['cleanupIssues'],issues)
+            self.assertEqual(record['status'],'running')
+            self.assertTrue(all(c.args[-1] is False for c in cleanup.call_args_list))
+            cleanup.reset_mock()
             cleanup.side_effect=stop_error
             with self.client.session_transaction() as sess:
                 headers={'X-CSRF':sess['csrf']}

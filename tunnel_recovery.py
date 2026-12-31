@@ -16,13 +16,45 @@ import server_access as ssh
 
 
 @contextmanager
-def guard(directory, key):
+def guard(directory, key, *, wait=True):
     if not isinstance(key,str) or not re.fullmatch('[a-f0-9]{24}',key):
         yield
         return
     with (Path(directory)/('.operation-'+key)).open('a') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX)
+        fcntl.flock(lock,fcntl.LOCK_EX if wait else fcntl.LOCK_EX|fcntl.LOCK_NB)
         yield
+
+
+CHANGE_TIMEOUT=180
+
+
+def expired(v):
+    stamp=v.get('checked')
+    return v.get('status')=='changing' and (
+        not isinstance(stamp,(int,float)) or time.time()-stamp>=CHANGE_TIMEOUT)
+
+
+def resume_monitoring(directory,connect,tunnels):
+    """Release abandoned reservations only. Never invoke SSH or replay an operation."""
+    changed=False
+    for key,seen in tunnels.items():
+        if not expired(seen) or not re.fullmatch('[a-f0-9]{24}',key):
+            continue
+        try:
+            # A slow worker still owns the same lock, even after the timeout.
+            with guard(directory,key,wait=False), connect() as db:
+                db.execute('begin immediate')
+                state=json.loads(db.execute("select v from config where k='state'").fetchone()[0])
+                v=state['tunnels'].get(key)
+                if v!=seen or not expired(v):
+                    continue
+                v.pop('cleanupReservation',None)
+                v.update(status='unknown',armed=False,error=v.get('error') or 'operationInterrupted')
+                db.execute("update config set v=? where k='state'",(json.dumps(state),))
+                changed=True
+        except BlockingIOError:
+            continue
+    return changed
 
 
 def configure(tunnel,data):

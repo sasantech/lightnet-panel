@@ -154,6 +154,11 @@ class LiveStatus:
         with self.connect() as db:
             cfg=dict(db.execute("select k,v from config where k in ('state','tokens','telegram')"))
         state,tokens=json.loads(cfg['state']),json.loads(cfg['tokens'])
+        if recovery.resume_monitoring(self.directory,self.connect,state['tunnels']):
+            # Reload the committed snapshot before sampling either endpoint.
+            with self.connect() as db:
+                cfg=dict(db.execute("select k,v from config where k in ('state','tokens','telegram')"))
+            state,tokens=json.loads(cfg['state']),json.loads(cfg['tokens'])
         keys=identities(state,tokens)
         servers=monitoring.snapshot(self.directory,state,tokens,True)
         graph=topology.snapshot(self.directory,state,tokens,True,None)

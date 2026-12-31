@@ -187,9 +187,9 @@ def manage_identity(data, profiles, db):
     return dict(id=key,items=identity_list(profiles))
 
 
-def dispatch(op, d, state, tokens, db):
+def dispatch(op, d, state, tokens, db, new_key=None):
     _, servers, accounts, _, tunnels, settings, notes = (state[k] for k in tables)
-    key = d.get("id") or secrets.token_hex(12)
+    key = d.get("id") or new_key or secrets.token_hex(12)
     now = int(time.time())
     def confirm(change):
         signature = hmac.new(app.secret_key.encode(), json.dumps([session["csrf"],op,change], sort_keys=True).encode(),
@@ -334,7 +334,7 @@ def dispatch(op, d, state, tokens, db):
     def run_link(tunnel,action,authorize,previous=None):
         if not app.config["SSH_ENABLED"]:
             raise Failure("sshOffline")
-        if tunnel.get("status")=="changing" and now-tunnel.get("checked",0)<180:
+        if tunnel.get("status")=="changing" and not recovery.expired(tunnel):
             raise Failure("busy")
         def reserve():
             if action in ('start','stop','restart'):
@@ -672,7 +672,7 @@ def dispatch(op, d, state, tokens, db):
     elif op == "removeTunnel":
         tunnel = json.loads(json.dumps(tunnels[key]))
         previous_status=tunnel.get("status","stopped")
-        if previous_status=="changing" and now-tunnel.get("checked",0)<180:
+        if previous_status=="changing" and not recovery.expired(tunnel):
             raise Failure("busy")
         if previous_status!="stopped":
             check(inventory.managed(tunnel))
@@ -700,10 +700,15 @@ def dispatch(op, d, state, tokens, db):
         db.execute("update config set v=? where k='state'",(json.dumps(state),))
         db.commit()
         error=""
+        issues=[]
         try:
             links.remove_instances(app.config["DATA"],servers,tokens,key,hosts)
         except Exception as exc:
             error=str(exc) if isinstance(exc,Failure) else "cleanupIncomplete"
+            for issue in getattr(exc,"issues",[]):
+                sid=issue['server']
+                role=next((k for k in ('source','destination') if tunnel[k]==sid),'previous')
+                issues.append(dict(side=role,address=hosts[sid]['address'],reason=issue['reason']))
         db.execute("begin immediate")
         fresh=dict(db.execute("select k,v from config where k in ('state','tokens')"))
         state.update(json.loads(fresh["state"]))
@@ -721,8 +726,8 @@ def dispatch(op, d, state, tokens, db):
                         current[field]=original[field]
                     else:
                         current.pop(field,None)
-            current.update(status=status,error=error)
-            return {"error":error}
+            current.update(status=status,error=error,cleanupIssues=issues)
+            return {"error":error,"cleanupIssues":issues}
         del state["tunnels"][key]
         return {}
     elif op == "tunnel":
@@ -755,7 +760,7 @@ def dispatch(op, d, state, tokens, db):
                 "checked" in old or all(servers[old[k]].get("sshChecked") for k in ("source","destination"))):
             links.remember_hosts(old,servers)
         old.setdefault("installedHosts",{})
-        retained = {k:v for k,v in old.items() if k not in ("performance","lastEngineVersion","visionDomain","publicForward","portForward","direction","transport","ipxProfile","tunLocal","tunRemote","mtu","forward","target","checked","error","sourceNet","destinationNet")}
+        retained = {k:v for k,v in old.items() if k not in ("cleanupIssues","performance","lastEngineVersion","visionDomain","publicForward","portForward","direction","transport","ipxProfile","tunLocal","tunRemote","mtu","forward","target","checked","error","sourceNet","destinationNet")}
         candidate=dict(retained, **cfg, id=key, status="stopped")
         tunnels[key]=candidate
         if apply:
@@ -796,11 +801,17 @@ def live_events():
     return response
 
 
-def workspace_state(d):
-    # Read a consistent snapshot without taking a write lock or adding audit events.
+def workspace_state(d,check_expired=True):
+    # Normal reads take no write lock. Also support installations without a background sampler.
     with connect() as db:
         db.execute("begin")
         cfg=dict(db.execute("select k,v from config where k in ('state','tokens','admin_name','ssh_identities')"))
+        if check_expired and 'changing' in cfg['state']:
+            tunnels=json.loads(cfg['state'])['tunnels']
+            if any(recovery.expired(v) for v in tunnels.values()):
+                db.rollback()
+                recovery.resume_monitoring(app.config["DATA"],connect,tunnels)
+                return workspace_state(d,False)
         telegram=telegram_alerts.load(db)
         revision=hmac.new(app.secret_key.encode(),(telegram.get('revision','')+cfg['state']+'\0'+cfg['tokens']+'\0'+cfg.get('admin_name','admin')+'\0'+cfg.get('ssh_identities','{}')).encode(),'sha256').hexdigest()
         audit_revision=db.execute("select coalesce(max(rowid),0) from audit").fetchone()[0]
@@ -925,7 +936,8 @@ def handle(op):
         except Exception:
             return {"error":"closed"},400
     locked=d.get("id") if op in ("link","autoRecovery","removeTunnel","tunnel") else None
-    with recovery.guard(app.config["DATA"],locked), connect() as db:
+    new_key=secrets.token_hex(12) if op=="tunnel" and not locked and d.get("apply") and d.get("confirm") else None
+    with recovery.guard(app.config["DATA"],locked or new_key), connect() as db:
         db.execute("begin immediate")
         cfg = dict(db.execute("select * from config"))
         state, tokens = json.loads(cfg["state"]),json.loads(cfg["tokens"])
@@ -985,7 +997,7 @@ def handle(op):
                     session["csrf"]=secrets.token_hex()
                     result={"csrf":session["csrf"]}
             else:
-                result = dispatch(op,d,state,tokens,db)
+                result = dispatch(op,d,state,tokens,db,new_key)
                 if (op!="autoBackup" or d.get("action")=="restore") and op not in ("providerServers","reboot","cloud") and not (op in ("zones","records","dns") and state["accounts"].get(d.get("id"),{}).get("cdnLive")):
                     save("state",state)
                     save("tokens",tokens)

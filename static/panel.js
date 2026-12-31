@@ -144,6 +144,10 @@ async function api(op, payload = {}, full = false, quiet = false, signal, errorT
       apiNotice(op,payload,result)
       return result.data
     }
+    if (!response.ok && op==='removeTunnel' && result.data?.cleanupIssues?.length){
+      if(!quiet)notify(cleanupMessage(result.data),'failure')
+      return
+    }
     if (!response.ok) throw Error(result.error)
     if(!quiet)apiNotice(op,payload,result)
     return full ? result : result.data

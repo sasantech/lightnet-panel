@@ -2699,6 +2699,32 @@ function testSession(footer,key=''){
  return state
 }
 
+function cleanupMessage(v){
+ const roles={source:t('Source','مبدأ'),destination:t('Destination','مقصد'),previous:t('Previous host','سرور قبلی')}
+ const reasons={
+  active:t('Active service without verified metadata','سرویس فعال بدون مشخصات تأییدشده'),
+  unitState:t('Unexpected service state','وضعیت غیرمنتظرهٔ سرویس'),
+  pathType:t('Unexpected file type or symbolic link','نوع فایل غیرمنتظره یا پیوند نمادین'),
+  owner:t('Unexpected file or directory owner','مالک فایل یا پوشه معتبر نیست'),
+  permissions:t('Group or others have write access','گروه یا سایر کاربران اجازهٔ نوشتن دارند'),
+  unexpectedFile:t('Unexpected file in tunnel directory','فایل ناشناس در پوشهٔ تونل'),
+  missingConfig:t('Missing config.json','فایل config.json وجود ندارد'),
+  invalidConfig:t('Invalid config.json','فایل config.json نامعتبر است'),
+  peerMismatch:t('Peer address mismatch','آدرس سرور مقابل مطابقت ندارد'),
+  notRoot:t('Remote check requires root','بررسی روی سرور به root نیاز دارد'),
+  timeout:t('Operation timed out','مهلت عملیات تمام شد'),
+  systemctl:t('systemctl failed','اجرای systemctl ناموفق بود'),
+  accessDenied:t('File access denied','دسترسی به فایل رد شد'),
+  incomplete:t('Instance still present','نمونهٔ سرویس هنوز موجود است'),
+  noReply:t('No response from Python helper','اسکریپت پایتون پاسخی نداد'),
+  badReply:t('Invalid helper response','پاسخ اسکریپت نامعتبر است'),
+  offline:t('SSH connection refused or timed out','اتصال SSH رد شد یا مهلت آن پایان یافت'),
+  unclassified:t('Cause unavailable','علت دقیق در دسترس نیست')
+ }
+ const detail=(v.cleanupIssues||[]).map(x=>[roles[x.side],x.address,reasons[x.reason]||messages[x.reason]||reasons.unclassified].join(' · '))
+ return [messages[v.error]||v.error||'—',...detail].join(' — ')
+}
+
 function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
  const root=sections.tunnels
  const catalog=Object.fromEntries(s.tunnelCatalog.map(f=>[f.kind,{...f,modes:Object.fromEntries(f.modes),ipx:Object.fromEntries(f.ipx)}]))
@@ -4033,7 +4059,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
      ]:[]),
      ...(v.ipxProfile?[['IPX',v.ipxProfile.toUpperCase()]]:[]),
      ...(v.kind==='Backpack'?[[t('Available engine','موتور در دسترس'),catalog.Backpack.version],[t('Last successful start','نسخه در آخرین شروع موفق'),v.lastEngineVersion||'—']]:[]),
-     [t('Last check','آخرین بررسی'),date(v.checked)],[lastError,v.error||'—']]
+     [t('Last check','آخرین بررسی'),date(v.checked)],[lastError,cleanupMessage(v)]]
     for(const [k,val] of details)add(modal,'p',k+' · '+val)
     dialogFooter(modal,[action(modal,t('Close','بستن'),()=>dismissWindow(modal))])
     openWindow(modal)
@@ -4128,6 +4154,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
 
 localize(()=>{
 Object.assign(messages,{
+ operationInterrupted:t('Operation interrupted. Monitoring resumed without replaying it.','عملیات قطع شد. پایش بدون تکرار عملیات از سر گرفته شد.'),
  cleanupAccess:t('Verify SSH and the original server addresses before deleting.','دسترسی SSH و آدرس اصلی سرورها را برای حذف بررسی کنید.'),
  cleanupUnsafe:t('Preflight failed. Check SSH, service identity and file ownership. Nothing was removed.','بررسی اولیه ناموفق بود. دسترسی SSH، شناسهٔ سرویس‌ها و مالکیت فایل‌ها را بررسی کنید. چیزی حذف نشد.'),
  cleanupIncomplete:t('Cleanup incomplete. Profile retained. Verify access and retry Delete.','پاک‌سازی کامل نشد. پروفایل حفظ شد. دسترسی را بررسی و دوباره حذف را بزنید.'),

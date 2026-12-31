@@ -3,6 +3,7 @@ import datetime
 from pathlib import Path
 import shlex
 import engine_install
+import tunnel_cleanup
 from bench_worker import ENGINES
 import ipaddress
 import json
@@ -346,6 +347,7 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve,previous=
                 status=previous['status']
             else:
                 tunnel.update(armed=False,manualStop=True)
+    tunnel.pop('cleanupIssues',None)
     tunnel.update(status=status,error=failure,checked=int(time.time()))
     return dict(status=status,error=failure)
 
@@ -361,7 +363,6 @@ def remember_hosts(tunnel,servers):
 
 
 def cleanup_host(directory,servers,tokens,sid,key,host,apply):
-    import tunnel_cleanup
     def send(transport,sock):
         if sock.getpeername()[0]!=host['address']:
             raise Failure('linkIP')
@@ -372,8 +373,27 @@ def cleanup_host(directory,servers,tokens,sid,key,host,apply):
             channel.shutdown_write()
             reply=channel.makefile('rb').readline(64).strip()
             if reply!=(b'removed' if apply is True else b'ready'):
-                raise Failure('cleanupUnsafe')
+                detail=reply.decode('ascii',errors='replace')
+                if detail.startswith('unsafe:') and detail[7:] in tunnel_cleanup.REASONS:
+                    raise Failure(detail[7:])
+                raise Failure('badReply' if reply else 'noReply')
     ssh.open_session(directory,sid,servers[sid],tokens,None,False,None,monitor=send)
+
+
+class CleanupFailure(Failure):
+    def __init__(self,code,issues):
+        super().__init__(code)
+        self.issues=issues
+
+
+def cleanup_reason(exc):
+    allowed={'sshAuth','sshFailed','keyChanged','unverified','offline','publicOnly','reenter',
+             'linkIP','noReply','badReply','busySSH','sshPort','sshUser'}
+    if isinstance(exc,Failure) and str(exc) in allowed|tunnel_cleanup.REASONS:
+        return str(exc)
+    if isinstance(exc,TimeoutError):
+        return 'timeout'
+    return 'unclassified'
 
 
 def remove_instances(directory,servers,tokens,key,hosts):
@@ -383,15 +403,16 @@ def remove_instances(directory,servers,tokens,key,hosts):
         server=servers[sid]
         if (server.get('sample') or not server.get('sshChecked') or server['address']!=host['address']
                 or not ipaddress.ip_address(host['address']).is_global):
-            raise Failure('cleanupAccess')
+            raise CleanupFailure('cleanupAccess',[dict(server=sid,reason='cleanupAccess')])
     with ThreadPoolExecutor(max_workers=4) as pool:
         for apply in (False,"stop",True):
-            futures=[pool.submit(cleanup_host,directory,servers,tokens,sid,key,host,apply)
-                     for sid,host in hosts.items()]
-            if any(f.exception() is not None for f in futures):
-                if apply=='stop':
-                    raise Failure('cleanupStop')
-                raise Failure('cleanupIncomplete' if apply else 'cleanupUnsafe')
+            futures={sid:pool.submit(cleanup_host,directory,servers,tokens,sid,key,host,apply)
+                     for sid,host in hosts.items()}
+            issues=[dict(server=sid,reason=cleanup_reason(exc)) for sid,future in futures.items()
+                    if (exc:=future.exception()) is not None]
+            if issues:
+                code='cleanupStop' if apply=='stop' else 'cleanupIncomplete' if apply else 'cleanupUnsafe'
+                raise CleanupFailure(code,issues)
 
 
 # Retain known fingerprints when upgrading a bundled engine. Never execute

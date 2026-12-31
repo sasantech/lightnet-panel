@@ -50,6 +50,20 @@ class Cleanup(unittest.TestCase):
         self.assertTrue((self.other/'host.key').is_file())
         self.assertTrue((self.folder/'config.json').is_file())
 
+    def test_precise_preflight(self):
+        for name,reason in [('config.json','peerMismatch'),('runtime.env','permissions')]:
+            path=self.folder/name
+            if name=='config.json':
+                path.write_text('{"Peer":"other"}')
+            else:
+                path.chmod(0o666)
+            with self.assertRaises(ValueError) as raised:
+                cleanup.cleanup(self.root,self.key,[self.peer],False)
+            self.assertEqual(cleanup.reason(raised.exception),reason)
+            self.assertTrue(path.exists())
+            path.write_text(json.dumps({'Peer':self.peer}))
+        self.assertEqual(cleanup.reason(ValueError('private data')),'unclassified')
+
     def test_running_instance(self):
         for family in ('link','backpack','native'):
             target='lightnet-'+family+'@'+self.key+'.service'
