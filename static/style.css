@@ -1090,3 +1090,9 @@ body.invert-surface :is(header,form,.sheet,dialog,.overview-panel,.overview-tota
 .port-conflicts bdi{display:block;color:var(--text);font-size:12px;overflow-wrap:anywhere;margin-top:4px}
 .port-blocked{color:var(--error)}
 .port-advisory{color:var(--muted)}
+dialog.engine-preflight{width:min(480px,95vw)}
+.engine-preflight .error{white-space:pre-line;overflow-wrap:anywhere}
+.engine-need{display:grid;gap:6px;border:1px solid var(--line);border-radius:10px;padding:12px;margin-block:8px;background:var(--bg)}
+.engine-need bdi{font-size:13px;overflow-wrap:anywhere}
+.engine-need label{margin:0}
+.engine-preflight .window-actions{flex-wrap:wrap}

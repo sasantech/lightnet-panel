@@ -1140,6 +1140,7 @@ async function commit(op,data,done=()=>syncPanel()){
        t('This will save the changes and start the tunnel.','تغییرات ذخیره و تونل شروع می‌شود.'),
       restarting?t('Save and restart','ذخیره و راه‌اندازی مجدد'):t('Save and start','ذخیره و شروع')))return
    if(!modal.open||!editor.isConnected)return
+   if(!await editor.ensureEngines(data)||!modal.open||!editor.isConnected)return
    modal.close()
    const pending=box(sections.tunnels,'tunnel-starting')
    pending.setAttribute('role','status')
@@ -2009,6 +2010,134 @@ function moreMenu(cell){
  }
  return menu
 }
+// One preflight per user operation, even for an Auto queue with many trials.
+async function ensureEngines(state,pair,profiles){
+ const engines=new Set()
+ for(const v of profiles){
+  if(!v||v.kind==='Lightnet'&&v.transport==='tun'&&['gre','ipip'].includes(v.ipxProfile))continue
+  if(v.kind==='Lightnet')engines.add('lightnet-link')
+  if(v.kind==='Backpack')engines.add('backpack')
+ }
+ if(!engines.size)return true
+ const dialog=add(document.body,'dialog','')
+ dialog.className='engine-preflight'
+ add(dialog,'h2',t('Tunnel engines','هسته‌های تونل'))
+ const status=add(dialog,'p',t('Checking both servers over SSH…','در حال بررسی هر دو سرور با SSH…'))
+ status.setAttribute('role','status')
+ const error=box(dialog,'error')
+ error.hidden=true
+ const form=add(dialog,'form','')
+ form.className='engine-form'
+ const list=box(form,'engine-needs')
+ const apply=add(form,'button',t('Install and continue','نصب و ادامه'))
+ apply.className='primary'
+ apply.hidden=true
+ const cancel=action(form,t('Cancel','انصراف'),()=>dialog.close())
+ dialogFooter(form,[cancel,apply])
+ const stop=new AbortController()
+ let ready=false
+ const closed=new Promise(resolve=>{
+  dialog.onclose=()=>{stop.abort();dialog.remove();resolve(ready)}
+ })
+ openWindow(dialog)
+ const ids=[...new Set([pair.source,pair.destination])]
+ const host=id=>[state.servers[id]?.label||state.servers[id]?.name,state.servers[id]?.address].filter(Boolean).join(' · ')
+ const name=key=>key==='backpack'?'Backpack':'Backhaul'
+ let installing=false
+ dialog.oncancel=e=>{if(installing)e.preventDefault()}
+ async function inspect(){
+  list.replaceChildren()
+  apply.hidden=true
+  error.hidden=true
+  const failures=[]
+  const reports=await Promise.all(ids.map(async id=>{
+   const detail=document.createElement('span')
+   const report=await api('engineStatus',{id},false,false,stop.signal,detail)
+   if(!report)failures.push(detail.textContent||host(id)+' · '+messages.engineInspect)
+   return report
+  }))
+  if(!dialog.open)return
+  const needs=[]
+  ids.forEach((id,i)=>{
+   if(!reports[i])return
+   for(const engine of engines){
+    const item=reports[i][engine]
+    if(item?.status==='current')continue
+    if(!item||item.status==='unknown'){
+     failures.push(host(id)+' · '+name(engine)+' · '+t('Unknown engine. Check Manage engines.','هسته ناشناخته است. مدیریت هسته‌ها را بررسی کنید.'))
+     continue
+    }
+    needs.push({id,engine,item})
+   }
+  })
+  if(failures.length){
+   status.textContent=t('Could not verify the engines','بررسی هسته‌ها کامل نشد')
+   error.textContent=failures.join('\n')
+   error.hidden=false
+   retry.hidden=false
+   return
+  }
+  if(!needs.length){ready=true;dialog.close();return}
+  status.textContent=t('Choose how to install the required engines. Only the listed servers will be changed.','روش نصب هسته‌های مورد نیاز را انتخاب کنید. فقط سرورهای زیر تغییر می‌کنند.')
+  for(const entry of needs){
+   const {id,engine,item}=entry
+   const row=box(list,'engine-need')
+   const reason=({missing:t('Not installed','نصب نشده'),update:t('Update required','نیازمند آپدیت'),repair:t('Repair required','نیازمند تعمیر'),alternate:t('Install in managed path','نصب در مسیر پنل')})[item.status]
+   add(row,'strong',name(engine)+' · '+reason)
+   add(row,'bdi',host(id))
+   const source=entry.source=select(add(row,'label',t('Install from','روش نصب')),{
+    panel:t('Panel via SSH','انتقال از پنل با SSH'),github:t('GitHub · direct download','دانلود مستقیم از GitHub'),url:t('Custom HTTPS link','لینک مستقیم HTTPS')
+   })
+   const url=entry.url=add(add(row,'label',t('Engine file URL','لینک فایل هسته')),'input','')
+   Object.assign(url,{type:'url',pattern:'https://.+',maxLength:2048,dir:'ltr',required:true,autocomplete:'off'})
+   source.onchange=()=>{url.disabled=url.parentElement.hidden=source.value!=='url'}
+   source.onchange()
+  }
+  apply.hidden=false
+  form.onsubmit=async event=>{
+   event.preventDefault()
+   if(installing||apply.hidden)return
+   installing=true
+   form.inert=true
+   error.hidden=true
+   apply.setAttribute('aria-busy','true')
+   try{
+    for(const entry of needs){
+     const {id,engine,source,url}=entry
+     if(entry.installed)continue
+     status.textContent=t('Installing','در حال نصب')+' · '+name(engine)+' · '+host(id)
+     const data={id,engine,source:source.value,confirm:true}
+     if(data.source==='url')data.url=url.value.trim()
+     const result=await api('installEngine',data,false,false,undefined,error)
+     if(!result){
+      status.textContent=t('Installation failed','نصب ناموفق بود')+' · '+host(id)
+      error.hidden=false
+      retry.hidden=false
+      return
+     }
+     entry.installed=true
+     source.disabled=url.disabled=true
+    }
+    status.textContent=t('Verifying installation…','در حال تأیید نصب…')
+    await inspect()
+   }finally{
+    installing=false
+    form.inert=false
+    apply.removeAttribute('aria-busy')
+   }
+  }
+ }
+ const retry=action(form,t('Check again','بررسی دوباره'),async()=>{
+  retry.hidden=true
+  status.textContent=t('Checking engines…','در حال بررسی هسته‌ها…')
+  await inspect()
+ })
+ retry.hidden=true
+ apply.before(retry)
+ await inspect()
+ return closed
+}
+
 function manageEngines(id,v){
  modal.replaceChildren()
  add(modal,'h2',t('Manage tunnel engines','مدیریت هسته‌های تونل'))
@@ -2979,12 +3108,13 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
    visionDomain:[t('Your HTTPS domain','دامنه HTTPS متعلق به شما'),v.visionDomain||'','text',true],
    portForward:[forward,forwarding(v)]
   },{id,save:true},data=>({...data,performance:kernel?'auto':data.performance,apply:canApply()}),syncAfterChange)
+  f.ensureEngines=data=>ensureEngines(s,data,[data])
   const restarting=!!id&&v.status!=='stopped'
+  function unverifiedHosts(){
+   return ['source','destination'].map(k=>s.servers[f.elements[k].value]).filter(host=>!host?.sshChecked||host.sample)
+  }
   function canApply(){
-   return restarting||s.sshEnabled&&['source','destination'].every(k=>{
-    const host=s.servers[f.elements[k].value]
-    return host?.sshChecked&&!host.sample
-   })
+   return restarting||s.sshEnabled&&!unverifiedHosts().length
   }
   const submit=f.querySelector('.window-actions .primary')
   const activation=add(f,'small','')
@@ -3189,6 +3319,11 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
    submit.textContent=restarting?t('Save and restart','ذخیره و راه‌اندازی مجدد'):canApply()?t('Save and start','ذخیره و شروع'):save
    activation.textContent=canApply()?'':t('Profile only. Verify SSH on both servers to start automatically.','فقط پروفایل ذخیره می‌شود. برای شروع خودکار، SSH هر دو سرور را تأیید کنید.')
    activation.hidden=canApply()
+   if(!activation.hidden&&s.sshEnabled){
+    for(const host of unverifiedHosts()){
+     if(host)activation.textContent+=' · '+[host.label||host.name,host.address].filter(Boolean).join(' ')
+    }
+   }
    bindHint.textContent=t('Start and Restart expose these ports on the public source IP. Restrict access as needed.','پس از شروع یا راه‌اندازی مجدد تونل، این پورت‌ها روی IP عمومی مبدأ در دسترس خواهند بود. در صورت نیاز دسترسی را محدود کنید.')+' · '+(s.servers[f.elements.source.value]?.address||'')
    route.textContent=native?'':directionText(dir.value,f.elements.source.value,f.elements.destination.value)
    for(const [k,visible] of entries({visionDomain:backpack&&(method.value==='vision'||ipxMode==='sni'),port:!native,transport:false,portForward:!tun,tunLocal:tun,tunRemote:tun,mtu:tun,ipxProfile:tun})){
@@ -3425,6 +3560,8 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
    }
    if(!queue.length){notify(messages.testsOff,'failure');return}
    const pair={source:from.value,destination:to.value}
+   const needed=queue.map(item=>item.trial?trials.get(item.key):s.tunnels[item.key])
+   if(!await ensureEngines(s,pair,needed)||!modal.open)return
    overview.textContent=(quickRun?'Reverse + Direct':directionNames[directionChoice])+' · '+fmt(queue.length)+(presetBox.hidden?'':' · '+options.find(o=>o[0]===trialPreset)[1])
    showStep(3)
    back.hidden=true
@@ -4229,6 +4366,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
      await api(op,{...data,confirm:result.confirm})
      await finish()
     }
+    if(['start','restart'].includes(cmd)&&!await ensureEngines(s,v,[v]))return finish()
     if(!deleting)return execute()
     feedback.replaceChildren()
     const hosts=result.data.cleanupHosts||[]
@@ -4257,6 +4395,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
      const footer=dialogFooter(modal,[action(modal,t('Close','بستن'),()=>dismissWindow(modal))])
      footer.lastElementChild.className='hide-test'
      openWindow(modal)
+     if(!await ensureEngines(s,v,[v])){modal.close();return}
      const session=testSession(footer,id)
      const r=await session.measure({id,source:v.source,destination:v.destination}).finally(session.finish)
      out.textContent=session.failed?error.textContent:session.stopping?labels.stopped:r?r.mbps+' Mbps · RTT '+r.ms+' ms · ICMP '+(r.ping==null?t('Unavailable','در دسترس نیست'):r.ping+' ms'):''

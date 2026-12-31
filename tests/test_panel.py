@@ -531,12 +531,13 @@ class TestPanel(unittest.TestCase):
                         raise adapters.Failure('operationTimeout')
                     return remote(*args)
                 with patch('links.remote',side_effect=stall):
-                    self.post('tunnel',expected=400,confirm=prepare(params),**params)
+                    result=self.post('tunnel',expected=400,confirm=prepare(params),**params)
                 failed=self.post('state')['tunnels'][key]
                 self.assertNotEqual(failed['status'],'changing')
                 self.assertEqual(failed['error'],'operationTimeout')
                 self.assertEqual(failed['operationStage']['step'],step)
                 self.assertIn(failed['operationStage']['server'],('a','c'))
+                self.assertEqual(result['server']['address'],hosts[failed['operationStage']['server']]['address'])
                 self.post('link',id=key,action='status')
                 self.assertNotIn('operationStage',self.post('state')['tunnels'][key])
 
@@ -601,6 +602,15 @@ class TestPanel(unittest.TestCase):
         threading.Thread(target=server.serve_forever,daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
+        offline=True
+        installs=[]
+        def inspect(directory,state,tokens,d):
+            right=d['id']=='right'
+            if offline and right:
+                raise adapters.Failure('sshFailed')
+            return {'lightnet-link':dict(status='missing' if right and not installs else 'current'),'backpack':dict(status='current')}
+        self.enterContext(patch('links.engine_status',side_effect=inspect))
+        self.enterContext(patch('links.install_engine',side_effect=lambda *a:installs.append(a[-1]) or {'ok':True}))
         with patch.dict(app.config,SSH_ENABLED=True),patch('links.remote',side_effect=remote),patch('topology.snapshot',side_effect=snapshot),sync_playwright() as pw:
             browser=pw.chromium.launch(executable_path='/usr/bin/chromium',args=['--no-sandbox'])
             page=browser.new_page()
@@ -630,7 +640,24 @@ class TestPanel(unittest.TestCase):
             row=page.locator('[data-view=tunnels] tr').filter(has_text='Live test')
             try:
                 page.get_by_text('Save and start',exact=True).click()
+                prompt=page.locator('.engine-preflight')
+                prompt.get_by_text('Check again').wait_for()
+                self.assertIn('right · 1.1.1.1 · SSH connection error',prompt.inner_text())
+                self.assertFalse(started.is_set())
+                offline=False
+                prompt.get_by_text('Check again').click()
+                prompt.locator('select').select_option('url')
+                self.assertTrue(prompt.locator('input').is_visible())
+                prompt.get_by_text('Cancel',exact=True).click()
+                prompt.wait_for(state='detached')
+                self.assertFalse(installs)
+                self.assertFalse(started.is_set())
+                self.assertEqual(page.input_value('#modal [name=portForward]'),'8080')
+                page.get_by_text('Save and start',exact=True).click()
+                prompt.locator('select').select_option('github')
+                prompt.locator('.primary').click()
                 self.assertTrue(started.wait(4))
+                self.assertEqual(installs,[dict(id='right',engine='lightnet-link',source='github',confirm=True)])
                 page.wait_for_selector('#modal',state='hidden')
                 row.get_by_text('Connecting…',exact=True).wait_for()
                 row.locator('.operation-stage').filter(has_text='Starting service').wait_for(timeout=6000)
@@ -1311,6 +1338,12 @@ class TestPanel(unittest.TestCase):
                 if payload['pathVersion'] in unavailable:
                     return route.fulfill(status=400,json={'error':'testAddress'})
                 route.fulfill(json={'data':{'ping':12,'mbps':70,'ms':14}})
+            engine_installs=[]
+            def engine_check(route):
+                missing=not engine_installs
+                route.fulfill(json={'data':{'lightnet-link':{'status':'current'},'backpack':{'status':'missing' if missing else 'current'}}})
+            page.route("**/api/engineStatus",engine_check)
+            page.route("**/api/installEngine",lambda r:engine_installs.append(r.request.post_data_json) or r.fulfill(json={'data':{'ok':True}}))
             page.route("**/api/pathTest",quick_probe)
             page.click('[data-path="both"]')
             page.fill('[data-address="4"]','8.8.8.8')
@@ -1321,6 +1354,11 @@ class TestPanel(unittest.TestCase):
             self.assertFalse(quick_calls)
             page.fill('.vision-prompt input','test.example')
             page.click('.vision-prompt .primary')
+            page.wait_for_selector('.engine-preflight .primary')
+            self.assertFalse(quick_calls)
+            page.click('.engine-preflight .primary')
+            page.wait_for_selector('.engine-preflight',state='detached')
+            self.assertEqual([x['engine'] for x in engine_installs],['backpack','backpack'])
             page.wait_for_selector('.ranking tbody tr:nth-child(42)',timeout=15000)
             self.assertEqual([x['pathVersion'] for x in quick_calls],[4]*36+[6]*10)
             self.assertEqual(quick_calls[-1]['sourceAddress'],'2606:4700:4700::1111')

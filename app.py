@@ -189,6 +189,13 @@ def manage_identity(data, profiles, db):
     return dict(id=key,items=identity_list(profiles))
 
 
+def error_host(servers,sid):
+    host=servers.get(sid) if isinstance(sid,str) else None
+    if not host:
+        return None
+    return dict(name=host.get('label') or host.get('name') or '',address=host.get('address',''))
+
+
 def dispatch(op, d, state, tokens, db, new_key=None):
     _, servers, accounts, _, tunnels, settings, notes = (state[k] for k in tables)
     key = d.get("id") or new_key or secrets.token_hex(12)
@@ -373,6 +380,8 @@ def dispatch(op, d, state, tokens, db, new_key=None):
             db.execute("update config set v=? where k='state'",(json.dumps(state),))
             db.commit()
         result=links.operate(app.config["DATA"],servers,tokens,tunnel,key,action,authorize,reserve,previous=previous,progress=lambda stage:progress(stage,tunnel if previous is not None else None))
+        if result.get("error"):
+            result['server']=error_host(servers,tunnel.get('operationStage',{}).get('server'))
         if "status" in result:
             db.execute("begin immediate")
             fresh=dict(db.execute("select k,v from config where k in ('state','tokens')"))
@@ -949,16 +958,18 @@ def handle(op):
             return {"error":"sshOffline"},403
         with connect() as db:
             cfg = dict(db.execute("select k,v from config where k in ('state','tokens')"))
+        state=json.loads(cfg["state"])
         try:
             if op=="removeEngine":
-                return jsonify(data=links.remove_engine(app.config["DATA"],json.loads(cfg["state"]),json.loads(cfg["tokens"]),d))
+                return jsonify(data=links.remove_engine(app.config["DATA"],state,json.loads(cfg["tokens"]),d))
             if op=="engineStatus":
-                return jsonify(data=links.engine_status(app.config["DATA"],json.loads(cfg["state"]),json.loads(cfg["tokens"]),d))
+                return jsonify(data=links.engine_status(app.config["DATA"],state,json.loads(cfg["tokens"]),d))
             if op=="installEngine":
-                return jsonify(data=links.install_engine(app.config["DATA"],json.loads(cfg["state"]),json.loads(cfg["tokens"]),d))
-            return jsonify(data=path_test.run(app.config["DATA"],json.loads(cfg["state"]),json.loads(cfg["tokens"]),d,session["csrf"]))
+                return jsonify(data=links.install_engine(app.config["DATA"],state,json.loads(cfg["tokens"]),d))
+            return jsonify(data=path_test.run(app.config["DATA"],state,json.loads(cfg["tokens"]),d,session["csrf"]))
         except Failure as exc:
-            return {"error":str(exc)},400
+            sid=getattr(exc,'server_id',None) if op=='pathTest' else d.get('id')
+            return {"error":str(exc),"server":error_host(state['servers'],sid)},400
         except Exception:
             return {"error":{"engineStatus":"engineInspect","installEngine":"installFailed","removeEngine":"engineRemovalFailed"}.get(op,"probeFailed")},400
     if op == "tunnelLogs":
@@ -1058,6 +1069,8 @@ def handle(op):
                     error=result.get("error","")
         except Exception as exc:
             error = str(exc) if isinstance(exc,Failure) else "invalid"
+            if getattr(exc,'server_id',None):
+                result=dict(server=error_host(state['servers'],exc.server_id))
             if op in ("import","refresh","test") and error in ("remote","rate","credentials","missing"):
                 save("state",state)
         if op not in ("state","providerServers"):

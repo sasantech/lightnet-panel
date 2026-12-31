@@ -109,12 +109,18 @@ const sessionActions=new Set(['login','logout'])
 const flash=sessionStorage.getItem('panelFlash')
 sessionStorage.removeItem('panelFlash')
 if(Object.hasOwn(actionMessages,flash))notify(actionMessages[flash])
+function tunnelFailure(code,host){
+ const ssh=['offline','sshFailed','sshAuth','keyChanged','publicOnly','unverified','reenter','operationTimeout'].includes(code)
+ const detail=code==='offline'?t('Connection refused or timed out','اتصال رد شد یا مهلت آن تمام شد'):messages[code]
+ return [host?.name,host?.address,ssh?t('SSH connection error','خطای اتصال SSH'):'',
+  detail||t('Operation failed. Check the server and try again.','عملیات ناموفق بود. سرور را بررسی و دوباره تلاش کنید.')].filter(Boolean).join(' · ')
+}
 function apiNotice(op,payload,result){
  if(result.confirm)return
  if(op==='autoBackup'&&payload.action==='restore')return notify(actionMessages.restore)
  if(op==='note'&&payload.action==='delete')return notify(t('Note deleted','یادداشت حذف شد'))
  if(op==='tunnel'&&payload.apply){
-  if(result.data?.error)notify(messages[result.data.error]||t('Could not apply tunnel settings. Check the tunnel status.','اعمال تنظیمات ناموفق بود. وضعیت تونل را بررسی کنید.'),'failure')
+  if(result.data?.error)notify(tunnelFailure(result.data.error,result.data.server),'failure')
   else notify(result.data?.action==='restart'?actionMessages.tunnelRestarted:actionMessages.tunnelStarted)
   return
  }
@@ -156,6 +162,14 @@ async function api(op, payload = {}, full = false, quiet = false, signal, errorT
     }
     if (!response.ok && op==='removeTunnel' && result.data?.cleanupIssues?.length){
       if(!quiet)notify(cleanupMessage(result.data),'failure')
+      return
+    }
+    if(!response.ok&&(result.server||result.data?.server)){
+      if(!quiet){
+       const message=tunnelFailure(result.error,result.server||result.data.server)
+       if(errorTarget){errorTarget.textContent=message;errorTarget.hidden=false}
+       notify(message,'failure')
+      }
       return
     }
     if (!response.ok) throw Error(result.error)

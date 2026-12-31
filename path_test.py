@@ -494,7 +494,9 @@ def measure(directory,state,tokens,data):
     check(a != b and servers[a]['address'] != servers[b]['address'])
     for sid in (a,b):
         if servers[sid].get('sample') or not servers[sid].get('sshChecked'):
-            raise Failure('unverified')
+            error=Failure('unverified')
+            error.server_id=sid
+            raise error
     version=data.get('pathVersion')
     direction=data.get('direction','reverse')
     requested=data.get('pathAddress','')
@@ -563,7 +565,13 @@ def measure(directory,state,tokens,data):
         check(type(port) is int and 1024 <= port <= 65535)
     def visit(sid, callback):
         checkpoint()
-        return ssh.open_session(directory,sid,servers[sid],tokens,None,False,None,monitor=callback)
+        try:
+            return ssh.open_session(directory,sid,servers[sid],tokens,None,False,None,monitor=callback)
+        except Failure as exc:
+            # Nested destination failures pass through the source session.
+            if not hasattr(exc,'server_id') and str(exc) in ('sshAuth','sshFailed','keyChanged','unverified','offline','reenter','publicOnly','operationTimeout'):
+                exc.server_id=sid
+            raise
     def source(src,source_sock):
         def destination(dst,sock):
             if version:

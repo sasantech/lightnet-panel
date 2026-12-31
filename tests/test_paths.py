@@ -81,6 +81,18 @@ class Paths(unittest.TestCase):
                 self.assertEqual(probe.measure('',state,{},data),{'4':'8.8.8.8'})
                 self.assertEqual(visit.call_args.args[1],host)
 
+    def test_ssh_failure_identifies_endpoint(self):
+        state=dict(servers={k:dict(address=k,sshChecked=123) for k in 'ab'},tunnels={})
+        for failed in 'ab':
+            def visit(directory,sid,*args,monitor):
+                if sid==failed:
+                    raise probe.Failure('sshFailed')
+                return monitor(None,None)
+            with patch.object(probe.ssh,'open_session',side_effect=visit):
+                with self.assertRaisesRegex(probe.Failure,'sshFailed') as caught:
+                    probe.measure('',state,{},dict(source='a',destination='b'))
+                self.assertEqual(caught.exception.server_id,failed)
+
     def test_source_address_mismatch(self):
         state=dict(servers={k:dict(address=k,sshChecked=123) for k in 'ab'},tunnels={})
         data=dict(source='a',destination='b',pathVersion=4,sourceAddress='8.8.8.8')

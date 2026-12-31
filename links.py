@@ -261,7 +261,9 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve,previous=
     for sid,addr in zip(ids,addresses):
         server=servers[sid]
         if server.get('sample') or not server.get('sshChecked'):
-            raise Failure('unverified')
+            error=Failure('unverified')
+            error.server_id=sid
+            raise error
         try:
             ip=(ipaddress.IPv6Address if profile.get('ipxProfile')=='ip6gre' else ipaddress.IPv4Address)(addr)
         except ValueError:
