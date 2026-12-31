@@ -113,6 +113,26 @@ configure_updater() {
 
 load_images() { sh personal/runtime.sh; }
 
+stage() {
+    if [[ -n ${LIGHTNET_PROGRESS:-} ]]; then printf '%s\n' "$1" >>"$LIGHTNET_PROGRESS"; fi
+}
+
+rollback_update() {
+    local rc=$?
+    trap - EXIT
+    if (( rc == 0 )) || [[ $(git rev-parse HEAD) == "$prior" ]]; then return; fi
+    stage rollback
+    # Never overwrite concurrent edits or restore a database automatically.
+    if [[ $(git rev-parse HEAD) == "$expected_commit" && -z $(git status --porcelain --untracked-files=no) ]] &&
+       git reset --keep "$prior" &&
+       { [[ $restarting == no ]] || dc up -d --pull never --no-build --wait --wait-timeout 120; }; then
+        stage restored
+    else
+        stage rollbackFailed
+    fi
+    exit "$rc"
+}
+
 manage() {
     local choice reply
     printf '\nLightnet Panel  |  %s\n1) Update (keep data and admin)\n2) Reinstall (reload images, keep data and admin)\n3) Uninstall\n0) Exit\n' "$target"
@@ -151,17 +171,31 @@ manage() {
         read -rp 'Recreate all panel containers? Type REINSTALL: ' reply
         [[ $reply == REINSTALL ]] || return 0
     fi
+    stage backup
     snapshot
+    stage source
+    if [[ -n ${LIGHTNET_PROGRESS:-} && -n ${expected_commit:-} ]]; then
+        prior=$(git rev-parse HEAD)
+        restarting=no
+        trap rollback_update EXIT
+    fi
     latest
     dc config -q
     load_images
     configure_updater install
+    stage restart
+    restarting=yes
     if [[ $choice == 2 ]]; then
         dc up -d --pull never --no-build --force-recreate --wait --wait-timeout 120
     else
         dc up -d --pull never --no-build --wait --wait-timeout 120
     fi
+    stage health
     dc exec -T app python -c 'import sqlite3,sys; db=sqlite3.connect("file:/data/light.db?mode=ro",uri=True); sys.exit(0 if db.execute("select 1 from config where k=?",("admin",)).fetchone() else "No admin configured. Follow README recovery steps.")'
+    if [[ -n ${LIGHTNET_PROGRESS:-} ]]; then
+        [[ $(dc exec -T app python -c 'from version import VERSION; print(VERSION)') == "$(python3 -I -c 'import runpy; print(runpy.run_path("version.py")["VERSION"])')" ]] || fail 'Version mismatch.'
+        trap - EXIT
+    fi
     echo 'Panel ready. Sign in with your existing account.'
 }
 

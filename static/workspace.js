@@ -388,6 +388,70 @@ function updatePage(root){
  nav.querySelector('b').after(summary)
  const installed=add(summary,'bdi','')
  const label=add(summary,'span','')
+ const report=box(card,'update-report')
+ report.hidden=true
+ const headline=box(report,'update-head')
+ const phase=add(headline,'strong','')
+ const percent=add(headline,'bdi','')
+ const bar=add(report,'progress','')
+ bar.max=100
+ const stats=add(report,'small','')
+ const steps=add(report,'ol','')
+ const outcome=add(report,'strong','')
+ const logs=add(report,'details','')
+ const caption=add(logs,'summary','')
+ const entries=add(logs,'div','')
+ entries.setAttribute('role','log')
+ function renderRun(run){
+  report.hidden=!run
+  if(!run)return ''
+  const names={
+   check:t('Check installation','بررسی نصب فعلی'),backup:t('Encrypted backup','پشتیبان‌گیری رمزگذاری‌شده'),
+   source:t('Verify release revision','بررسی نسخهٔ گیت‌هاب'),engines:t('Prepare engines','آماده‌سازی موتورها'),
+   download:t('Download images','دانلود بستهٔ نصب'),verify:t('Verify SHA-256','بررسی صحت فایل'),
+   install:t('Load images','نصب تصاویر داکر'),restart:t('Restart panel','راه‌اندازی مجدد پنل'),
+   health:t('Check health, admin and version','بررسی سلامت پنل، مدیر و نسخه'),
+   rollback:t('Rolling back…','بازگشت به نسخهٔ قبلی…'),restored:t('Previous release restored','نسخهٔ قبلی بازگردانده شد'),
+   rollbackFailed:t('Rollback failed. Manual review required.','بازگشت ناموفق بود. بررسی دستی لازم است.'),
+   done:t('Update complete','به‌روزرسانی کامل شد'),failed:t('Update failed','به‌روزرسانی ناموفق بود')
+  }
+  const done=run.result==='done',failed=run.result==='failed'
+  const index=run.steps.indexOf(run.step)
+  const fraction=run.step==='download'&&run.total?Math.min(1,run.size/run.total):0
+  const value=done?100:Math.max(0,Math.floor(100*(index+fraction)/run.steps.length))
+  report.dataset.result=run.result
+  phase.textContent='v'+run.target+' · '+(done?names.done:failed?names.failed+' · '+names[run.step]:names[run.rollback||run.step])
+  percent.textContent=value+'%'
+  bar.value=value
+  bar.setAttribute('aria-label',t('Installation progress','پیشرفت نصب'))
+  const mb=n=>(n/1048576).toFixed(1)+' MiB'
+  const clock=[Math.floor(run.elapsed/60),run.elapsed%60].map(n=>String(n).padStart(2,'0')).join(':')
+  const metrics=[t('Elapsed','زمان سپری‌شده')+' '+clock]
+  if(run.size!=null){
+   metrics.push(mb(run.size)+(run.total?' / '+mb(run.total):''))
+   if(run.step==='download'&&!failed&&!run.rollback)metrics.push(mb(run.speed)+'/s')
+  }
+  stats.textContent=metrics.join(' · ')
+  steps.replaceChildren()
+  run.steps.forEach((key,i)=>{
+   const state=done||i<index?'ok':i>index?'pending':failed||run.rollback?'error':'active'
+   const row=add(steps,'li','')
+   row.dataset.state=state
+   add(row,'span',({ok:'✓',error:'!',pending:'○',active:'●'})[state])
+   add(row,'span',names[key])
+   if(state==='active')row.setAttribute('aria-current','step')
+  })
+  outcome.textContent=names[run.rollback]||''
+  outcome.hidden=!run.rollback
+  caption.textContent=t('View logs','مشاهدهٔ گزارش')
+  const lines=run.events.map(([stamp,key])=>new Date(stamp*1000).toLocaleTimeString(fa?'fa-IR':'en-GB')+'  ·  '+names[key]).join('\n')
+  if(entries.textContent!==lines){
+   const follow=entries.scrollTop+entries.clientHeight>=entries.scrollHeight-10
+   entries.textContent=lines
+   if(follow)entries.scrollTop=entries.scrollHeight
+  }
+  return value+'%'
+ }
  const changes=box(card,'release-notes')
  changes.hidden=true
  add(changes,'h3',t('What’s new','تغییرات نسخهٔ جدید'))
@@ -448,12 +512,14 @@ function updatePage(root){
    link.href='https://github.com/sasantech/lightnet-panel/releases/tag/v'+encodeURIComponent(info.latest)
   }
   const message=newer?t('Update available','نسخهٔ جدید'):known?t('Up to date','به‌روز است'):busy?t('Checking…','در حال بررسی'):t('Unknown','نامشخص')
-  label.textContent=info.status==='updating'?t('Updating…','در حال نصب'):message
+  const progress=renderRun(info.run)
+  label.textContent=info.status==='updating'?t('Updating','در حال نصب')+' '+(progress||'…'):info.status==='failed'?t('Update failed','خطای نصب'):message
+  anchors.update.dataset.progress=info.status==='updating'?progress:''
   summary.dataset.state=newer?'new':known?'current':'unknown'
   anchors.update.classList.toggle('has-update',!!newer)
   anchors.update.title=pages.update+' · '+label.textContent
   anchors.update.setAttribute('aria-label',anchors.update.title)
-  status.textContent=hints[info.status]||message
+  status.textContent=info.run&&info.status==='updating'?t('You can leave this page. Installation continues in the background.','می‌توانید از این صفحه خارج شوید. نصب در پس‌زمینه ادامه دارد.'):hints[info.status]||message
   return busy
  }
  document.addEventListener('panel-language',()=>{
@@ -469,10 +535,17 @@ function updatePage(root){
    status.textContent=hints.checking
   }
   if(action==='apply')apply.disabled=refresh.disabled=true
-  const result=await api('panelUpdate',{action,commit,confirm:action==='apply'},false,true)
+  const controller=new AbortController()
+  const limit=setTimeout(()=>controller.abort(),10000)
+  const result=await api('panelUpdate',{action,commit,confirm:action==='apply'},false,true,controller.signal)
+  clearTimeout(limit)
   pending=false
-  if(result)retries=0
-  if(!result&&info?.status==='updating'&&++retries<60){schedule(3000);return}
+  if((!result||result.status==='unavailable')&&(action==='apply'||info?.status==='updating'||retries)&&++retries<600){
+   status.textContent=t('Reconnecting to the panel…','در حال اتصال مجدد به پنل…')
+   schedule(3000)
+   return
+  }
+  retries=0
   info=result||{status:'unavailable',current:initialVersion}
   initialVersion ||= info.current
   const busy=paintVersion()
@@ -480,7 +553,7 @@ function updatePage(root){
   const age=Date.now()-Math.max(lastCheck,(info.checked||0)*1000)
   if(action==='status'&&!busy&&info.status!=='failed'&&info.status!=='unavailable'&&
      (info.status==='idle'||age>=300000))return load('check')
-  schedule(busy?2000:60000)
+  schedule(info.status==='updating'?1000:busy?2000:60000)
  }
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)load('status')})
  load('status')

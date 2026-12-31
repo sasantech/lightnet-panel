@@ -1063,3 +1063,24 @@ body.invert-surface :is(header,form,.sheet,dialog,.overview-panel,.overview-tota
 .tunnel-controls>.server-more{padding-inline:4px;min-width:28px;letter-spacing:0}
 .tunnel-starting{margin-block:8px;gap:8px;white-space:normal;overflow-wrap:anywhere}
 .operation-stage{display:block;white-space:normal;overflow-wrap:anywhere;line-height:1.35;margin-top:3px}
+
+.update-report{border:1px solid var(--line);border-radius:12px;padding:16px;margin-block:14px;min-width:0}
+.update-head,.update-report li{display:flex;align-items:center;gap:10px}
+.update-head{justify-content:space-between}
+.update-report progress{display:block;width:100%;height:7px;appearance:none;border:0;border-radius:6px;overflow:hidden;background:var(--line);accent-color:var(--accent);margin:12px 0 6px}
+.update-report progress::-webkit-progress-bar{background:var(--line)}
+.update-report progress::-webkit-progress-value{background:var(--accent);transition:width .35s ease}
+.update-report small,.update-report li{color:var(--muted);font-variant-numeric:tabular-nums}
+.update-report ol{padding:0;margin:14px 0;list-style:none}
+.update-report li{font-size:13px;padding:3px 0}
+.update-report li span:first-child{width:18px;text-align:center;font-weight:700}
+.update-report li[data-state=ok] span:first-child,.update-report[data-result=done] .update-head{color:#168660}
+.dark .update-report li[data-state=ok] span:first-child,.dark .update-report[data-result=done] .update-head{color:#51dfad}
+.update-report li[data-state=active]{color:var(--text);font-weight:600}
+.update-report li[data-state=active] span:first-child{color:#e28b27}
+.update-report li[data-state=error],.update-report[data-result=failed] .update-head{color:var(--error)}
+.update-report details{border-top:1px solid var(--line);padding-top:10px;margin-top:8px}
+.update-report summary{cursor:pointer;font-size:13px;font-weight:600}
+.update-report [role=log]{margin-top:8px;background:var(--bg);padding:10px;border-radius:8px;white-space:pre-wrap;max-height:180px;overflow:auto;font:12px/1.9 monospace}
+#side-menu a[data-progress]:not([data-progress=""])::after{content:attr(data-progress);margin-inline-start:auto;font-size:11px}
+.rail #side-menu a[data-progress]:not([data-progress=""])::after{display:none}

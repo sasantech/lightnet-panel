@@ -6,6 +6,8 @@ import re
 import socketserver
 import subprocess
 import threading
+import tempfile
+import signal
 import time
 import urllib.request
 
@@ -43,6 +45,65 @@ def release_notes(version):
     return ''
 
 
+STEPS = ('check', 'backup', 'source', 'engines', 'download', 'verify', 'install', 'restart', 'health')
+
+
+def record(line):
+    """Only protocol events enter the browser, never shell output or URLs."""
+    event = line.strip()
+    now = int(time.time())
+    with lock:
+        run = state['run']
+        if event in STEPS:
+            run['step'] = event
+        elif event in ('rollback', 'restored', 'rollbackFailed'):
+            run['rollback'] = event
+        elif re.fullmatch(r'bytes [0-9]{1,14} [0-9]{1,14} [0-9]{1,14}', event):
+            size, total, speed = map(int, event.split()[1:])
+            run.update(size=size, total=total, speed=speed)
+            return
+        else:
+            return
+        run['events'].append([now, event])
+
+
+def install(commit):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder)/'events'
+        with path.open('w+', encoding='ascii') as events:
+            proc = subprocess.Popen(['bash', 'setup', '--web-update', commit],
+                stdin=subprocess.DEVNULL, start_new_session=True,
+                env=dict(os.environ, LIGHTNET_PROGRESS=str(path)))
+            deadline = time.monotonic()+1800
+            try:
+                while True:
+                    finished = proc.poll() is not None
+                    for line in events:
+                        record(line)
+                    if finished:
+                        if proc.returncode:
+                            raise subprocess.CalledProcessError(proc.returncode, 'setup')
+                        return
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError
+                    time.sleep(.25)
+            finally:
+                if proc.poll() is None:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    proc.wait()
+
+
+def finish(status):
+    with lock:
+        state['status'] = status
+        run = state['run']
+        run.update(result=status, ended=int(time.time()))
+        run['events'].append([run['ended'], status])
+
+
 def worker(command, commit):
     try:
         if command == 'check':
@@ -51,30 +112,41 @@ def worker(command, commit):
             with lock:
                 state.update(status='ready', latest=version, notes=notes, commit=head, checked=int(time.time()))
         else:
-            subprocess.run(['bash', 'setup', '--web-update', commit], check=True,
-                           stdin=subprocess.DEVNULL, timeout=1800)
-            with lock:
-                state.update(status='done')
+            install(commit)
+            finish('done')
     except Exception as error:
         print(command, type(error).__name__, flush=True)
-        with lock:
-            state.update(status='checkFailed' if command == 'check' else 'failed')
+        if command == 'check':
+            with lock:
+                state.update(status='checkFailed')
+        else:
+            finish('failed')
+
+
+def snapshot():
+    data = state.copy()
+    if 'run' in data:
+        run = data['run'] = dict(state['run'], events=list(state['run']['events']), steps=STEPS)
+        run['elapsed'] = max(0, run.get('ended', int(time.time()))-run['started'])
+    return data
 
 
 def request(command, expected=None):
     with lock:
         if state['status'] in ('checking','updating'):
-            return state.copy()
+            return snapshot()
         if command == 'apply':
             if expected!=state['commit'] or state['status'] != 'ready' or time.time()-state['checked'] > 600:
                 return dict(status='expired')
-            state['status']='updating'
+            now = int(time.time())
+            state.update(status='updating', run=dict(started=now, target=state['latest'],
+                         step='check', result='updating', events=[[now, 'check']]))
         elif command == 'check':
             state.update(status='checking', latest='', commit='', notes='')
         else:
-            return state.copy()
+            return snapshot()
         threading.Thread(target=worker, args=(command,state['commit']), daemon=True).start()
-        return state.copy()
+        return snapshot()
 
 
 class Handler(socketserver.StreamRequestHandler):
