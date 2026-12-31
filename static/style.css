@@ -1062,3 +1062,4 @@ body.invert-surface :is(header,form,.sheet,dialog,.overview-panel,.overview-tota
 .tunnel-controls>button{padding-inline:6px}
 .tunnel-controls>.server-more{padding-inline:4px;min-width:28px;letter-spacing:0}
 .tunnel-starting{margin-block:8px;gap:8px;white-space:normal;overflow-wrap:anywhere}
+.operation-stage{display:block;white-space:normal;overflow-wrap:anywhere;line-height:1.35;margin-top:3px}

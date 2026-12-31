@@ -4,6 +4,7 @@ from pathlib import Path
 import shlex
 import engine_install
 import tunnel_cleanup
+import tunnel_worker as worker
 from bench_worker import ENGINES
 import ipaddress
 import json
@@ -201,6 +202,9 @@ def provision(channel,action,payload):
 
 
 def remote(directory,servers,tokens,sid,action,key,files=None):
+    return worker.invoke('remote',action,directory,{sid:servers[sid]},tokens,sid,sid,action,key,files)
+
+def _remote(directory,servers,tokens,sid,action,key,files=None):
     def send(transport,sock):
         if sock.getpeername()[0]!=servers[sid]['address']:
             raise Failure('linkIP')
@@ -230,7 +234,7 @@ def remote(directory,servers,tokens,sid,action,key,files=None):
     return ssh.open_session(directory,sid,servers[sid],tokens,None,False,None,monitor=send)
 
 
-def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve,previous=None):
+def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve,previous=None,progress=None):
     check(re.fullmatch('[a-f0-9]{24}',key) and inventory.managed(tunnel))
     check(action in ('start','stop','restart','status'))
     profile=inventory.profile(tunnel,servers)
@@ -278,24 +282,43 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve,previous=
         preview['automaticInstall']=True
     if action!='status' and not confirm([key,tunnel,preview]):
         return preview
+    def perform(sid,op,files=None):
+        nonlocal stage
+        stage=dict(step=op,server=sid,since=int(time.time()))
+        if progress:
+            progress(stage)
+        token=worker.deadline.set(end)
+        try:
+            return remote(directory,servers,tokens,sid,op,key,files)
+        finally:
+            worker.deadline.reset(token)
     def call(i,op,files=None):
-        return remote(directory,servers,tokens,ids[i],op,key,files)
+        return perform(ids[i],op,files)
     def stop(endpoints):
+        nonlocal stage
         errors=[]
         for sid in endpoints:
             try:
-                if remote(directory,servers,tokens,sid,'stop',key,None)!='stopped':
-                    errors.append('serviceFailed')
-            except Exception:
-                errors.append('stopFailed')
+                if perform(sid,'stop')!='stopped':
+                    errors.append(stage)
+            except Exception as exc:
+                if str(exc)=='operationTimeout':
+                    raise
+                errors.append(stage)
         if errors:
+            stage=errors[0]
             raise Failure('stopFailed')
     old_ids=[previous['source'],previous['destination']] if previous else ids
     status=tunnel.get('status','unknown')
+    tunnel.pop('operationStage',None)
     reserve()
+    end=time.monotonic()+worker.OPERATION_LIMIT
+    stage=dict(step='prepare',since=int(time.time()))
     failure=''
     try:
         if action in ('start','restart'):
+            if progress:
+                progress(stage)
             files=credentials(profile,addresses,key)
             if profile.get('performance'):
                 for side in files:
@@ -321,9 +344,13 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve,previous=
                 for i in ((0,1) if reverse else (1,0)):
                     if call(i,'start',files[i])!='running':
                         raise Failure('serviceFailed')
-            except Exception:
+            except Exception as exc:
                 status='unknown'
+                if str(exc)=='operationTimeout':
+                    raise
+                failed_stage=stage
                 stop(ids)
+                stage=failed_stage
                 status='stopped'
                 raise
             status='running'
@@ -347,6 +374,9 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve,previous=
                 status=previous['status']
             else:
                 tunnel.update(armed=False,manualStop=True)
+        if status=='changing':
+            status='unknown'
+        tunnel['operationStage']=stage
     tunnel.pop('cleanupIssues',None)
     tunnel.update(status=status,error=failure,checked=int(time.time()))
     return dict(status=status,error=failure)
@@ -363,6 +393,9 @@ def remember_hosts(tunnel,servers):
 
 
 def cleanup_host(directory,servers,tokens,sid,key,host,apply):
+    return worker.invoke('cleanup','cleanup',directory,{sid:servers[sid]},tokens,sid,sid,key,host,apply)
+
+def _cleanup_host(directory,servers,tokens,sid,key,host,apply):
     def send(transport,sock):
         if sock.getpeername()[0]!=host['address']:
             raise Failure('linkIP')
@@ -387,6 +420,8 @@ class CleanupFailure(Failure):
 
 
 def cleanup_reason(exc):
+    if str(exc)=='operationTimeout':
+        return 'timeout'
     allowed={'sshAuth','sshFailed','keyChanged','unverified','offline','publicOnly','reenter',
              'linkIP','noReply','badReply','busySSH','sshPort','sshUser'}
     if isinstance(exc,Failure) and str(exc) in allowed|tunnel_cleanup.REASONS:
@@ -396,7 +431,7 @@ def cleanup_reason(exc):
     return 'unclassified'
 
 
-def remove_instances(directory,servers,tokens,key,hosts):
+def remove_instances(directory,servers,tokens,key,hosts,progress=None):
     from concurrent.futures import ThreadPoolExecutor
     check(re.fullmatch('[a-f0-9]{24}',key))
     for sid,host in hosts.items():
@@ -404,9 +439,18 @@ def remove_instances(directory,servers,tokens,key,hosts):
         if (server.get('sample') or not server.get('sshChecked') or server['address']!=host['address']
                 or not ipaddress.ip_address(host['address']).is_global):
             raise CleanupFailure('cleanupAccess',[dict(server=sid,reason='cleanupAccess')])
+    end=time.monotonic()+worker.OPERATION_LIMIT
+    def clean(sid,host,phase):
+        token=worker.deadline.set(end)
+        try:
+            return cleanup_host(directory,servers,tokens,sid,key,host,phase)
+        finally:
+            worker.deadline.reset(token)
     with ThreadPoolExecutor(max_workers=4) as pool:
         for apply in (False,"stop",True):
-            futures={sid:pool.submit(cleanup_host,directory,servers,tokens,sid,key,host,apply)
+            if progress:
+                progress(dict(step='stop' if apply=='stop' else 'remove' if apply else 'preflight',since=int(time.time())))
+            futures={sid:pool.submit(clean,sid,host,apply)
                      for sid,host in hosts.items()}
             issues=[dict(server=sid,reason=cleanup_reason(exc)) for sid,future in futures.items()
                     if (exc:=future.exception()) is not None]
@@ -500,6 +544,13 @@ def core_usage(state,sid,report):
 
 def engine_status(directory,state,tokens,d):
     sid=d.get('id')
+    engine_host(state,tokens,sid)
+    subset=dict(servers=state['servers'],tunnels=state.get('tunnels',{}))
+    return worker.invoke('inspect','check',directory,subset,tokens,sid,d)
+
+
+def _engine_status(directory,state,tokens,d):
+    sid=d.get('id')
     host=engine_host(state,tokens,sid)
     def inspect(transport,sock):
         with transport.open_session(timeout=5) as channel:
@@ -517,6 +568,13 @@ def engine_status(directory,state,tokens,d):
 
 
 def install_engine(directory,state,tokens,d):
+    sid=d.get('id')
+    engine_host(state,tokens,sid)
+    subset=dict(servers=state['servers'],tunnels=state.get('tunnels',{}))
+    return worker.invoke('install','download',directory,subset,tokens,sid,d)
+
+
+def _install_engine(directory,state,tokens,d):
     from version import VERSION
     sid,name,source=d.get('id'),d.get('engine'),d.get('source')
     check(d.get('confirm') is True and name in ('lightnet-link','backpack'))
@@ -555,6 +613,13 @@ def install_engine(directory,state,tokens,d):
 
 
 def remove_engine(directory,state,tokens,d):
+    sid=d.get('id')
+    engine_host(state,tokens,sid)
+    subset=dict(servers=state['servers'],tunnels=state.get('tunnels',{}))
+    return worker.invoke('remove','stop',directory,subset,tokens,sid,d)
+
+
+def _remove_engine(directory,state,tokens,d):
     sid,name=d.get('id'),d.get('engine')
     host=engine_host(state,tokens,sid)
     check(d.get('confirm') is True and name in CORE_HISTORY)

@@ -140,6 +140,7 @@ def pack(data, password, restore=False, *, private=None):
     for note in state["notes"].values():
         validate_note(note, state)
     for t in state["tunnels"].values():
+        t.pop("operationStage",None)
         t.update(status="stopped", checked=None, error="")
         if "recovery" in t or "armed" in t:
             t.update(armed=False, manualStop=True)
@@ -331,6 +332,19 @@ def dispatch(op, d, state, tokens, db, new_key=None):
     if op=="autoRecovery":
         check(app.config["SSH_ENABLED"] and key in tunnels)
         return recovery.configure(tunnels[key],d)
+    def progress(stage):
+        db.execute("begin immediate")
+        try:
+            latest=json.loads(db.execute("select v from config where k='state'").fetchone()[0])
+            item=latest['tunnels'][key]
+            check(item.get('status')=='changing' and item.get('checked')==now)
+            item['operationStage']=stage
+            db.execute("update config set v=? where k='state'",(json.dumps(latest),))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+
     def run_link(tunnel,action,authorize,previous=None):
         if not app.config["SSH_ENABLED"]:
             raise Failure("sshOffline")
@@ -344,7 +358,7 @@ def dispatch(op, d, state, tokens, db, new_key=None):
             tunnel.update(status="changing",checked=now)
             db.execute("update config set v=? where k='state'",(json.dumps(state),))
             db.commit()
-        result=links.operate(app.config["DATA"],servers,tokens,tunnel,key,action,authorize,reserve,previous=previous)
+        result=links.operate(app.config["DATA"],servers,tokens,tunnel,key,action,authorize,reserve,previous=previous,progress=progress)
         if "status" in result:
             db.execute("begin immediate")
             fresh=dict(db.execute("select k,v from config where k in ('state','tokens')"))
@@ -702,7 +716,7 @@ def dispatch(op, d, state, tokens, db, new_key=None):
         error=""
         issues=[]
         try:
-            links.remove_instances(app.config["DATA"],servers,tokens,key,hosts)
+            links.remove_instances(app.config["DATA"],servers,tokens,key,hosts,progress=progress)
         except Exception as exc:
             error=str(exc) if isinstance(exc,Failure) else "cleanupIncomplete"
             for issue in getattr(exc,"issues",[]):
@@ -760,7 +774,7 @@ def dispatch(op, d, state, tokens, db, new_key=None):
                 "checked" in old or all(servers[old[k]].get("sshChecked") for k in ("source","destination"))):
             links.remember_hosts(old,servers)
         old.setdefault("installedHosts",{})
-        retained = {k:v for k,v in old.items() if k not in ("cleanupIssues","performance","lastEngineVersion","visionDomain","publicForward","portForward","direction","transport","ipxProfile","tunLocal","tunRemote","mtu","forward","target","checked","error","sourceNet","destinationNet")}
+        retained = {k:v for k,v in old.items() if k not in ("operationStage","cleanupIssues","performance","lastEngineVersion","visionDomain","publicForward","portForward","direction","transport","ipxProfile","tunLocal","tunRemote","mtu","forward","target","checked","error","sourceNet","destinationNet")}
         candidate=dict(retained, **cfg, id=key, status="stopped")
         tunnels[key]=candidate
         if apply:
@@ -937,7 +951,9 @@ def handle(op):
             return {"error":"closed"},400
     locked=d.get("id") if op in ("link","autoRecovery","removeTunnel","tunnel") else None
     new_key=secrets.token_hex(12) if op=="tunnel" and not locked and d.get("apply") and d.get("confirm") else None
-    with recovery.guard(app.config["DATA"],locked or new_key), connect() as db:
+    with recovery.guard(app.config["DATA"],locked or new_key,skip_busy=True) as acquired, connect() as db:
+        if not acquired:
+            return {"error":"busy"},409
         db.execute("begin immediate")
         cfg = dict(db.execute("select * from config"))
         state, tokens = json.loads(cfg["state"]),json.loads(cfg["tokens"])

@@ -504,6 +504,24 @@ class TestPanel(unittest.TestCase):
             self.assertEqual([x for x in calls if x[1]=='stop'],[('a','stop'),('b','stop')])
             self.assertEqual(self.post('state')['tunnels'][key]['portForward'],'8083')
 
+            import tunnel_recovery
+            with tunnel_recovery.guard(app.config['DATA'],key):
+                self.post('link',expected=409,id=key,action='status')
+            for step in ('check','install','stop','status','start'):
+                def stall(*args):
+                    if args[4]==step:
+                        raise adapters.Failure('operationTimeout')
+                    return remote(*args)
+                with patch('links.remote',side_effect=stall):
+                    self.post('tunnel',expected=400,confirm=prepare(params),**params)
+                failed=self.post('state')['tunnels'][key]
+                self.assertNotEqual(failed['status'],'changing')
+                self.assertEqual(failed['error'],'operationTimeout')
+                self.assertEqual(failed['operationStage']['step'],step)
+                self.assertIn(failed['operationStage']['server'],('a','c'))
+                self.post('link',id=key,action='status')
+                self.assertNotIn('operationStage',self.post('state')['tunnels'][key])
+
     def test_live_tunnel_editor(self):
         import json
         from app import connect
@@ -557,6 +575,7 @@ class TestPanel(unittest.TestCase):
                 self.assertTrue(started.wait(4))
                 page.wait_for_selector('#modal',state='hidden')
                 row.get_by_text('Connecting…',exact=True).wait_for()
+                row.locator('.operation-stage').filter(has_text='Starting service').wait_for(timeout=6000)
             finally:
                 release.set()
             row.get_by_text('Running',exact=True).wait_for()

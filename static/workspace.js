@@ -955,7 +955,7 @@ function workspace(s){
   liveStatus.title=ok?t('Panel synced · ','همگام‌سازی پنل · ')+new Date().toLocaleTimeString(fa?'fa-IR':'en-GB'):t('Sync interrupted','ارتباط پنل قطع شده است')
  }
  function paused(){
-  return document.hidden||document.querySelector('dialog[open],.tunnel-feedback:not([hidden]),.server-menu:not([popover]):not([hidden])')||
+  return document.hidden||document.querySelector('dialog[open],.tunnel-feedback:not([hidden]):not([data-live]),.server-menu:not([popover]):not([hidden])')||
    (CSS.supports('selector(:popover-open)')&&document.querySelector('.server-menu:popover-open'))
  }
  async function sync(){
@@ -4031,6 +4031,17 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
    tunnelRows.set(id,cell.parentElement)
    const light=add(cell,'span','')
    const text=add(cell,'span','')
+   const stage=v.operationStage
+   if(stage){
+    const labels={prepare:t('Preparing engine','آماده‌سازی موتور'),check:t('SSH & engine check','بررسی SSH و موتور'),
+     install:t('Engine installation','نصب موتور'),start:t('Starting service','راه‌اندازی سرویس'),stop:t('Stopping service','توقف سرویس'),
+     status:t('Checking service','بررسی سرویس'),preflight:t('Cleanup check','بررسی پاک‌سازی'),remove:t('Removing files','حذف فایل‌ها')}
+    const host=s.servers[stage.server]
+    const note=add(cell,'small',[v.status==='changing'?'':v.error==='operationTimeout'?t('Timed out','اتمام مهلت'):t('Last failed step','آخرین مرحله ناموفق'),
+     labels[stage.step],host?.label||host?.address].filter(Boolean).join(' · '))
+    note.className='operation-stage'
+    note.title=date(stage.since)
+   }
    function show(current){
     const color=health(current)
     light.className='tunnel-light '+color
@@ -4079,6 +4090,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
      buttons.forEach(el=>el.disabled=false)
     }
     const progress=()=>{
+     feedback.dataset.live=''
      feedback.hidden=false
      feedback.textContent=['start','restart'].includes(cmd)?t('Connecting…','در حال اتصال…'):t('Working…','در حال انجام…')
     }
@@ -4154,6 +4166,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
 
 localize(()=>{
 Object.assign(messages,{
+ operationTimeout:t('SSH operation timed out. Check service status before retrying.','مهلت عملیات SSH تمام شد. پیش از تلاش مجدد وضعیت سرویس را بررسی کنید.'),
  operationInterrupted:t('Operation interrupted. Monitoring resumed without replaying it.','عملیات قطع شد. پایش بدون تکرار عملیات از سر گرفته شد.'),
  cleanupAccess:t('Verify SSH and the original server addresses before deleting.','دسترسی SSH و آدرس اصلی سرورها را برای حذف بررسی کنید.'),
  cleanupUnsafe:t('Preflight failed. Check SSH, service identity and file ownership. Nothing was removed.','بررسی اولیه ناموفق بود. دسترسی SSH، شناسهٔ سرویس‌ها و مالکیت فایل‌ها را بررسی کنید. چیزی حذف نشد.'),

@@ -95,7 +95,7 @@ class Install(unittest.TestCase):
             channel=transport.open_session.return_value.__enter__.return_value
             channel.makefile.return_value=BytesIO(b'need\ninstalled\n' if source=='panel' else b'installed\n')
             with patch.object(links.ssh,'open_session',side_effect=lambda *a,monitor: monitor(transport,None)):
-                links.install_engine('.',state,{'ssh:id':'token'},dict(id='id',engine='lightnet-link',
+                links._install_engine('.',state,{'ssh:id':'token'},dict(id='id',engine='lightnet-link',
                     confirm=True,source=source,url='https://example.org/bin'))
             header,*body=[call.args[0] for call in channel.sendall.call_args_list]
             self.assertEqual(json.loads(header.splitlines()[1])[:3],['lightnet-link',len(binary),inst.digest(binary)])
@@ -108,9 +108,9 @@ class Install(unittest.TestCase):
         with patch.object(links.ssh,'open_session') as session:
             for fields in [dict(confirm=False),dict(engine='control.py'),dict(source='url',url='file:///tmp/x')]:
                 with self.assertRaises(Failure):
-                    links.install_engine('.',state,{'ssh:id':'token'},dict(data,**fields))
+                    links._install_engine('.',state,{'ssh:id':'token'},dict(data,**fields))
             with self.assertRaises(Failure):
-                links.install_engine('.',state,{},data)
+                links._install_engine('.',state,{},data)
             session.assert_not_called()
 
     def test_core_inventory(self):
@@ -207,7 +207,7 @@ class Install(unittest.TestCase):
                 data=dict(id='s',engine='backpack',key='backpack',confirm=True,digest=links.ENGINES['backpack'])
                 data.update(fields)
                 with self.assertRaises(Failure):
-                    links.remove_engine('.',state,{'ssh:s':'token'},data)
+                    links._remove_engine('.',state,{'ssh:s':'token'},data)
             session.assert_not_called()
 
     def test_usage_by_server_and_engine(self):
@@ -251,7 +251,7 @@ class Install(unittest.TestCase):
             for units,busy in [([],False),([['abc','active']],True),([],False)]:
                 report=dict(usage={'backpack':units,'lightnet-link':[]})
                 channel.makefile.return_value=BytesIO(json.dumps(report).encode())
-                data=links.engine_status('.',state,{'ssh:s':'token'},dict(id='s',usageOnly=True))
+                data=links._engine_status('.',state,{'ssh:s':'token'},dict(id='s',usageOnly=True))
                 self.assertEqual(json.loads(channel.sendall.call_args.args[0]),['inspectUsage',{}])
                 self.assertEqual(data['backpack']['busy'],busy)
                 self.assertNotIn('removal',data['backpack'])

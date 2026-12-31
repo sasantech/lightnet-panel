@@ -16,13 +16,19 @@ import server_access as ssh
 
 
 @contextmanager
-def guard(directory, key, *, wait=True):
+def guard(directory, key, *, wait=True, skip_busy=False):
     if not isinstance(key,str) or not re.fullmatch('[a-f0-9]{24}',key):
-        yield
+        yield True
         return
     with (Path(directory)/('.operation-'+key)).open('a') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX if wait else fcntl.LOCK_EX|fcntl.LOCK_NB)
-        yield
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX if wait and not skip_busy else fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            if not skip_busy:
+                raise
+            yield False
+            return
+        yield True
 
 
 CHANGE_TIMEOUT=180
@@ -99,6 +105,14 @@ else:
 
 
 def start_side(directory,state,tokens,key,index):
+    import tunnel_worker
+    v=state['tunnels'][key]
+    sid=v[['source','destination'][index]]
+    data=dict(tunnels={key:v},servers={k:state['servers'][k] for k in (v['source'],v['destination'])})
+    return tunnel_worker.invoke('recovery','start',directory,data,tokens,sid,key,index)
+
+
+def _start_side(directory,state,tokens,key,index):
     v=state['tunnels'][key]
     ids=[v['source'],v['destination']]
     sid=ids[index]
