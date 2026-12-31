@@ -851,8 +851,12 @@ function workspace(s){
    replace('tunnels',signal=>{showLinks=tunnelsPage(next,signal,focused,running,dashboard.topology,syncAfterChange)})
   }
   if(providers){
-   const account=sections.dns.querySelector('.cdn-content')?.dataset.account
-   replace('dns',signal=>cdn(sections.dns,next,signal,account))
+   const view=sections.dns
+   const account={id:view.querySelector('.cdn-content')?.dataset.account,
+    zone:view.querySelector('.cdn-domains select')?.value,
+    query:view.querySelector('.cdn-filters input')?.value,
+    type:view.querySelector('.cdn-filters select')?.value}
+   replace('dns',signal=>cdn(sections.dns,next,signal,account,syncAfterChange))
   }
   if(changed('adminName'))replace('security',()=>securityPage(sections.security,next))
   if(changed('settings')||changed('telegram')){
@@ -1166,7 +1170,7 @@ function panelSettings(s,sync,previous){
 
 }
 const networks={Cloudflare:'Cloudflare',ArvanCloud:t('ArvanCloud','ابر آروان')}
-function cdn(root,s,signal,previousAccount){
+function cdn(root,s,signal,previousAccount,syncAfterChange){
  const top=box(root,'cdn-top')
  const home=action(top,'CDN',()=>show(''))
  home.className='provider-home'
@@ -1199,7 +1203,8 @@ function cdn(root,s,signal,previousAccount){
   delete content.dataset.account
   const current=controller.signal
   if(network)cdnProvider(content,s,current,previousAccount,network,updateCount)
-  else cdnAccounts(content,s,current,updateCount)
+  else cdnAccounts(content,s,current,updateCount,syncAfterChange)
+  previousAccount=null
   let busy=false
   async function otherCounts(){
    if(busy||root.hidden||document.hidden||modal.open)return
@@ -1233,13 +1238,13 @@ function cdn(root,s,signal,previousAccount){
  updateCount()
  show(buttons.has(initial)?initial:'')
 }
-function cdnAccounts(root,s,signal,updateCount){
+function cdnAccounts(root,s,signal,updateCount,syncAfterChange){
  const accounts=entries(s.accounts).filter(([,a])=>Object.hasOwn(networks,a.provider))
  function cloudAccount(id='',a={}){
   const live=id?!!a.cdnLive:s.cdnEnabled
   const fields={provider:[provider,a.provider||'Cloudflare',id?{[a.provider]:networks[a.provider]}:networks],label:[nameLabel,a.label]}
   if(live||!s.offline)fields.token=[tokenLabel,'','password',!!id&&s.connected.includes(id)]
-  const f=form('account','CDN',fields,{id,cdnLive:live})
+  const f=form('account','CDN',fields,{id,cdnLive:live},d=>d,syncAfterChange)
   if(f.elements.token){
    const hint=add(f.elements.token.parentElement,'small','')
    const update=()=>hint.textContent=(f.elements.provider.value==='Cloudflare'
@@ -1261,7 +1266,7 @@ function cdnAccounts(root,s,signal,updateCount){
   },cell=>{
    const tools=box(cell,'server-actions')
    action(tools,edit,()=>cloudAccount(id,a))
-   if(a.cdnLive)action(tools,t('Disconnect','قطع اتصال'),()=>commit('removeCDN',{id})).className='danger'
+   if(a.cdnLive)action(tools,t('Disconnect','قطع اتصال'),()=>commit('removeCDN',{id},syncAfterChange)).className='danger'
    if(!local){
     const test=action(tools,t('Test connection','آزمون اتصال'),async()=>{
      test.disabled=true
@@ -1310,21 +1315,28 @@ function cdnProvider(root,s,signal,saved,network,updateCount){
   recordData=lastSuccess=''
   list.replaceChildren()
  }
+ // Providers may serve a stale snapshot immediately after a successful write.
+ let reconcileUntil=0
  function schedule(){
   clearTimeout(timer)
-  if(active()&&accounts.some(([,a])=>!local(a)))timer=setTimeout(()=>sync(),Math.min(120000,15000*2**failures))
+  if(!active()||!accounts.some(([,a])=>!local(a)))return
+  const followUp=!failures&&Date.now()<reconcileUntil
+  timer=setTimeout(()=>sync(!followUp),followUp?3000:Math.min(120000,15000*2**failures))
  }
  function resume(){
   clearTimeout(timer)
   if(active())sync()
  }
- zones.onchange=()=>{clearRecords();sync(false,true)}
+ zones.onchange=()=>{reconcileUntil=0;clearRecords();sync(false,true)}
  window.addEventListener('hashchange',resume,{signal})
  document.addEventListener('visibilitychange',resume,{signal})
  modal.addEventListener('close',schedule,{signal})
  signal.addEventListener('abort',()=>{version++;clearTimeout(timer)})
  resume()
- function load(){return sync(false,true)}
+ function load(){
+  reconcileUntil=Date.now()+15000
+  return sync(false,true)
+ }
  async function sync(includeZones=true,manual=false){
   clearTimeout(timer)
   if(!active())return
@@ -1349,8 +1361,13 @@ function cdnProvider(root,s,signal,saved,network,updateCount){
     if(!groups.length){failed();return}
     const snapshot=JSON.stringify(groups)
     if(zoneData!==snapshot){
-     const owner=zones.selectedOptions[0]?.dataset.account||saved
-     const previous=zones.value
+     const owner=zones.selectedOptions[0]?.dataset.account||saved?.id
+     const previous=zones.value||saved?.zone
+     if(saved?.zone){
+      query.value=saved.query||''
+      if(saved.type)kind.add(new Option(saved.type,saved.type,false,true))
+     }
+     saved=null
      zones.replaceChildren()
      for(const [id,a,rows] of groups){
       const group=accounts.length>1?add(zones,'optgroup',''):zones

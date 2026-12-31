@@ -2433,6 +2433,7 @@ class TestPanel(unittest.TestCase):
     def test_zz_cdn_browser(self):
         import provider_bridge
         writes=[]
+        stale=[]
         reads=[]
         domains=['example.org','other.example.org']
         records=[]
@@ -2442,10 +2443,15 @@ class TestPanel(unittest.TestCase):
                 return [dict(id=d,name=d) for d in domains]
             if op['cmd']=='records':
                 reads.append(op['zone'])
-                return list(records)
+                return stale.pop() if stale else list(records)
             if op['cmd']=='review':
                 return dict(old=None,new=op['record'],domain='example.org',digest='sample')
+            if provider=='Cloudflare':
+                stale.append(list(records))
             writes.append(op)
+            records[:]=[r for r in records if r['id']!=op['rid']]
+            if op['record']:
+                records.append(dict(op['record'],id=op['rid'] or 'created'))
             return dict(applied=True)
         server=make_server("127.0.0.1",0,app)
         threading.Thread(target=server.serve_forever,daemon=True).start()
@@ -2478,8 +2484,9 @@ class TestPanel(unittest.TestCase):
             page.select_option('#modal [name=provider]','ArvanCloud')
             page.fill('#modal [name=label]','Test Browser')
             page.fill('#modal [name=token]',secrets.token_urlsafe())
-            with page.expect_navigation():
-                page.click('#modal form .window-actions button.primary')
+            page.evaluate('window.sameCDNPage=true')
+            page.click('#modal form .window-actions button.primary')
+            page.get_by_text('Test Browser',exact=True).first.wait_for()
             account=page.locator('.cdn-content tr').filter(has_text='Test Browser')
             self.assertEqual(account.locator('button').all_text_contents(),['Edit','Disconnect','Test connection'])
             for width in (360,1280):
@@ -2568,6 +2575,24 @@ class TestPanel(unittest.TestCase):
             page.wait_for_selector('#modal',state='hidden')
             self.assertEqual(len(writes),1)
             self.assertTrue(writes[0]['record']['proxied'])
+            query.fill('www')
+            kind.select_option('A')
+            row=page.locator('.cdn-content tbody tr').filter(has_text='www.example.org')
+            row.get_by_role('switch',checked=True).click()
+            click('Confirm changes')
+            row.get_by_role('switch',checked=False).wait_for()
+            row.get_by_role('button',name='Edit',exact=True).click()
+            page.fill('#modal [name=content]','192.0.2.55')
+            click('Preview')
+            click('Confirm changes')
+            row.get_by_text('192.0.2.55',exact=True).wait_for()
+            row.get_by_role('button',name='Delete',exact=True).click()
+            click('Confirm deletion')
+            row.wait_for(state='detached')
+            self.assertEqual(query.input_value(),'www')
+            self.assertEqual(kind.input_value(),'A')
+            self.assertEqual(selector.input_value(),'example.org')
+            self.assertTrue(page.evaluate('window.sameCDNPage'))
             page.context.grant_permissions(['clipboard-read','clipboard-write'])
             records[:]=[dict(type=kind,id=str(i),name='edge.example.org',content=value,ttl=120,proxied=False)
                         for i,(kind,value) in enumerate([('A','192.0.2.43, 192.0.2.44'),('AAAA','2001:db8::1'),('TXT','192.0.2.45')])]
@@ -2587,7 +2612,14 @@ class TestPanel(unittest.TestCase):
                         item.locator(target).click()
                         page.wait_for_function('async ip=>await navigator.clipboard.readText()===ip',arg=ip)
                 self.assertTrue(page.evaluate('document.documentElement.scrollWidth<=innerWidth'))
-            self.assertEqual(len(writes),1)
+            page.evaluate('window.sameCDNPage=true')
+            switch=page.locator('.cdn-content tbody tr').first.get_by_role('switch')
+            switch.click()
+            click('Confirm changes')
+            page.locator('.cdn-content').get_by_role('switch',checked=True).wait_for(timeout=9000)
+            self.assertTrue(page.evaluate('window.sameCDNPage'))
+            self.assertEqual(stale,[])
+            self.assertEqual(len(writes),5)
             self.assertEqual(errors,[])
             browser.close()
 
