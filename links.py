@@ -371,7 +371,7 @@ def cleanup_host(directory,servers,tokens,sid,key,host,apply):
             channel.sendall((json.dumps([key,host['peers'],apply])+'\n').encode())
             channel.shutdown_write()
             reply=channel.makefile('rb').readline(64).strip()
-            if reply!=(b'removed' if apply else b'ready'):
+            if reply!=(b'removed' if apply is True else b'ready'):
                 raise Failure('cleanupUnsafe')
     ssh.open_session(directory,sid,servers[sid],tokens,None,False,None,monitor=send)
 
@@ -385,10 +385,12 @@ def remove_instances(directory,servers,tokens,key,hosts):
                 or not ipaddress.ip_address(host['address']).is_global):
             raise Failure('cleanupAccess')
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for apply in (False,True):
+        for apply in (False,"stop",True):
             futures=[pool.submit(cleanup_host,directory,servers,tokens,sid,key,host,apply)
                      for sid,host in hosts.items()]
             if any(f.exception() is not None for f in futures):
+                if apply=='stop':
+                    raise Failure('cleanupStop')
                 raise Failure('cleanupIncomplete' if apply else 'cleanupUnsafe')
 
 

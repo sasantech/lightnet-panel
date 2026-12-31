@@ -3894,7 +3894,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
     if(!deleting)return execute()
     feedback.replaceChildren()
     const hosts=result.data.cleanupHosts||[]
-    const warning=hosts.length?t('Remove service and configuration from ','حذف سرویس و تنظیمات از ')+hosts.join(' · ')+t(' and delete profile?',' و حذف پروفایل؟'):
+    const warning=hosts.length?t('Stop this tunnel and remove its service and configuration from ','توقف این تونل و حذف سرویس و تنظیمات آن از ')+hosts.join(' · ')+t(' and delete profile?',' و حذف پروفایل؟'):
      t('Delete saved profile?','پروفایل حذف شود؟')
     feedback.hidden=true
     const accepted=await askPanel(t('Delete tunnel?','تونل حذف شود؟'),warning,t('Confirm deletion','تأیید حذف'),
@@ -3926,11 +3926,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    if(v.managed||v.status==='stopped')action(menu,edit,()=>profile(id,v)).disabled=v.status==='changing'
    const remove=action(menu,t('Delete','حذف'),()=>manage('delete'))
    remove.className='danger'
-   if(v.status!=='stopped'){
-    remove.disabled=true
-    remove.title=messages.stopFirst
-    add(menu,'small',messages.stopFirst)
-   }
+   remove.disabled=v.status==='changing'&&Date.now()/1000-v.checked<180||!v.managed&&v.status!=='stopped'
    cell.append(cell.querySelector('.server-more'),menu,feedback)
   }]))
  const noMatches=add(root,'aside',empty)
@@ -3950,11 +3946,11 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
 
 Object.assign(messages,{
  cleanupAccess:t('Verify SSH and the original server addresses before deleting.','دسترسی SSH و آدرس اصلی سرورها را برای حذف بررسی کنید.'),
- cleanupUnsafe:t('Preflight failed. Check SSH, stopped services and file ownership. Nothing was removed.','بررسی اولیه ناموفق بود. دسترسی SSH، توقف سرویس‌ها و مالکیت فایل‌ها را بررسی کنید. چیزی حذف نشد.'),
+ cleanupUnsafe:t('Preflight failed. Check SSH, service identity and file ownership. Nothing was removed.','بررسی اولیه ناموفق بود. دسترسی SSH، شناسهٔ سرویس‌ها و مالکیت فایل‌ها را بررسی کنید. چیزی حذف نشد.'),
  cleanupIncomplete:t('Cleanup incomplete. Profile retained. Verify access and retry Delete.','پاک‌سازی کامل نشد. پروفایل حفظ شد. دسترسی را بررسی و دوباره حذف را بزنید.'),
  duplicateProvider:t('Already linked to another account.','این سرور از قبل به حساب دیگری متصل است.'),
  providerLinked:t('An address changed on a tunnel endpoint. Sync cancelled to preserve the tunnel.','آدرس یکی از سرورهای تونل تغییر کرده است. برای حفظ تونل همگام‌سازی لغو شد.'),
- stopFirst:t('Stop the tunnel before deleting.','برای حذف، ابتدا تونل را متوقف کنید.'),
+ cleanupStop:t('Could not verify both ends stopped. Configuration retained. Check SSH and retry Delete.','توقف هر دو سمت تأیید نشد. تنظیمات حفظ شد. دسترسی SSH را بررسی و دوباره حذف را بزنید.'),
  badForward:t('Use ports 1024–65535 and equal-length ranges. Example 8080,8081=9090,9100-9110','پورت‌های ۱۰۲۴ تا ۶۵۵۳۵ و بازه‌های هم‌اندازه وارد کنید. نمونه 8080,8081=9090,9100-9110'),
  duplicateForward:t('Each source port can appear only once.','پورت مبدأ تکراری است.'),
  forwardLimit:t('Maximum 256 source ports.','حداکثر ۲۵۶ پورت مبدأ مجاز است.'),

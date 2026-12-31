@@ -1,4 +1,4 @@
-"""Run over verified SSH. Only the exact stopped instance may be removed."""
+"""Run over verified SSH. Validate, stop and remove only the named instance."""
 import json
 import os
 from pathlib import Path
@@ -11,12 +11,17 @@ FILES = {'runtime.env','config.json','backpack.toml','ca.crt','host.crt','host.k
 
 
 def system(*args):
-    return subprocess.run(['/usr/bin/systemctl',*args],capture_output=True,timeout=5,check=True).stdout.decode()
+    return subprocess.run(['/usr/bin/systemctl',*args],capture_output=True,timeout=15 if args[0]=="disable" else 5,check=True).stdout.decode()
 
 
-def inspect(unit):
+def inspect(unit, allow_stop=False):
     result = system('show','-p','LoadState','-p','ActiveState','-p','UnitFileState',unit)
     fields = dict(line.split('=',1) for line in result.splitlines() if '=' in line)
+    if (allow_stop and fields.get('LoadState')=='loaded'
+            and fields.get('UnitFileState') in ('enabled','disabled','static')
+            and fields.get('ActiveState') in ('active','inactive','failed','activating','deactivating','reloading')
+            and (fields['UnitFileState']=='enabled' or fields['ActiveState'] not in ('inactive','failed'))):
+        return 'stop'
     if fields.get('ActiveState') not in ('inactive','failed'):
         raise ValueError('active')
     if fields.get('LoadState')=='not-found' and not fields.get('UnitFileState'):
@@ -51,11 +56,19 @@ def cleanup(root,key,peers,apply):
                 cfg=json.loads((folder/'config.json').read_text())
                 if cfg.get('Peer') not in peers:
                     raise ValueError('peer mismatch')
-    # Stop already disables the instance. Never disable a template or reload systemd.
+    # Never act on a shared template or an instance without verified metadata.
     units=[f'lightnet-{family}@{key}.service' for family in ('link','tun','native','backpack','bpnet','bpraw','bpl3')]
-    failed=[unit for unit in units if inspect(unit)]
-    if not apply:
+    if apply is False or apply=='stop':
+        pending=[unit for unit in units if inspect(unit,bool(files))=='stop']
+        if apply=='stop':
+            for unit in pending:
+                system('disable','--now',unit)
+            for unit in units:
+                inspect(unit)
         return
+    if apply is not True:
+        raise ValueError('invalid phase')
+    failed=[unit for unit in units if inspect(unit)]
     for unit in failed:
         system('reset-failed',unit)
     # Keep the ownership metadata until last so interrupted cleanup can resume.
@@ -73,6 +86,6 @@ if __name__=='__main__':
             raise PermissionError()
         key,peers,apply=json.loads(sys.stdin.buffer.readline(8192))
         cleanup(Path('/etc/lightnet-links'),key,peers,apply)
-        print('removed' if apply else 'ready')
+        print('removed' if apply is True else 'ready')
     except Exception:
         print('unsafe')

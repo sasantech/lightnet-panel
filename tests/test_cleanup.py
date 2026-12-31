@@ -49,3 +49,25 @@ class Cleanup(unittest.TestCase):
             cleanup.cleanup(self.root,self.key,[self.peer],True)
         self.assertTrue((self.other/'host.key').is_file())
         self.assertTrue((self.folder/'config.json').is_file())
+
+    def test_running_instance(self):
+        for family in ('link','backpack','native'):
+            target='lightnet-'+family+'@'+self.key+'.service'
+            stopped=[]
+            def system(*args):
+                if args[0]=='show':
+                    if args[-1]==target and not stopped:
+                        return 'LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n'
+                    return self.inactive
+                self.assertEqual(args,('disable','--now',target))
+                stopped.append(target)
+            with patch.object(cleanup,'system',side_effect=system):
+                cleanup.cleanup(self.root,self.key,[self.peer],False)
+                self.assertFalse(stopped)
+                cleanup.cleanup(self.root,self.key,[self.peer],'stop')
+                self.assertEqual(stopped,[target])
+                self.assertTrue((self.folder/'config.json').exists())
+        with patch.object(cleanup,'system',return_value=self.inactive):
+            cleanup.cleanup(self.root,self.key,[self.peer],True)
+        self.assertFalse(self.folder.exists())
+        self.assertTrue((self.other/'config.json').exists())

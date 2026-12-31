@@ -670,9 +670,13 @@ def dispatch(op, d, state, tokens, db):
             return cf.pages("zones/"+d["zone"]+"/dns_records")
         return cf.change(d["zone"], d["rid"], d["record"], lambda preview: confirm([key,preview]))
     elif op == "removeTunnel":
-        tunnel = tunnels[key]
-        if tunnel.get("status") != "stopped":
-            raise Failure("stopFirst")
+        tunnel = json.loads(json.dumps(tunnels[key]))
+        previous_status=tunnel.get("status","stopped")
+        if previous_status=="changing" and now-tunnel.get("checked",0)<180:
+            raise Failure("busy")
+        if previous_status!="stopped":
+            check(inventory.managed(tunnel))
+            links.remember_hosts(tunnel,servers)
         # Older deployments predate host tracking. Check both endpoints if previously used.
         if inventory.managed(tunnel) and "installedHosts" not in tunnel and (
                 "checked" in tunnel or all(servers[tunnel[k]].get("sshChecked") for k in ("source","destination"))):
@@ -690,7 +694,9 @@ def dispatch(op, d, state, tokens, db):
             raise Failure("cleanupAccess")
         # Reserve only this profile while SSH runs, then merge into fresh state.
         reservation=secrets.token_hex(16)
-        tunnel.update(status="changing",checked=now,cleanupReservation=reservation)
+        original=tunnels[key]
+        tunnels[key]=tunnel
+        tunnel.update(status="changing",checked=now,cleanupReservation=reservation,armed=False,manualStop=True)
         db.execute("update config set v=? where k='state'",(json.dumps(state),))
         db.commit()
         error=""
@@ -707,7 +713,15 @@ def dispatch(op, d, state, tokens, db):
         check(current.get("cleanupReservation")==reservation and current.get("status")=="changing")
         if error:
             current.pop("cleanupReservation")
-            current.update(status="stopped",error=error)
+            status="stopped" if error=="cleanupIncomplete" else "unknown"
+            if error in ("cleanupAccess","cleanupUnsafe") and previous_status!="changing":
+                status=previous_status
+                for field in ("armed","manualStop"):
+                    if field in original:
+                        current[field]=original[field]
+                    else:
+                        current.pop(field,None)
+            current.update(status=status,error=error)
             return {"error":error}
         del state["tunnels"][key]
         return {}

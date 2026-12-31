@@ -380,6 +380,51 @@ class TestPanel(unittest.TestCase):
             self.assertEqual([x for x in calls if x[1]=='stop'],[('a','stop'),('b','stop')])
             self.assertEqual(self.post('state')['tunnels'][key]['portForward'],'8083')
 
+    def test_running_delete_browser(self):
+        import json
+        from app import connect
+        hosts={sid:dict(label=sid,address=addr,sshChecked=123,country=country)
+               for sid,addr,country in [('left','8.8.8.8','IR'),('right','1.1.1.1','DE')]}
+        key=secrets.token_hex(12)
+        with connect() as db:
+            state=json.loads(db.execute("select v from config where k='state'").fetchone()[0])
+            state['servers'].update(hosts)
+            state['tunnels'][key]=dict(name='Disposable',kind='Lightnet',source='left',destination='right',
+                port=46123,forward=8000,target=8080,transport='ws-smux',status='running',armed=True)
+            db.execute("update config set v=? where k='state'",(json.dumps(state),))
+        server=make_server('127.0.0.1',0,app,threaded=True)
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.dict(app.config,SSH_ENABLED=True),patch('links.cleanup_host') as cleanup,sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path='/usr/bin/chromium',args=['--no-sandbox'])
+            page=browser.new_page()
+            page.set_default_timeout(5000)
+            page.goto(f'http://127.0.0.1:{server.server_port}')
+            page.click('#lang')
+            page.wait_for_selector('html[dir=ltr]')
+            page.fill('[name=username]','admin')
+            page.fill('[name=password]',self.password)
+            page.click('#login button[type=submit]')
+            navigate(page,"nav a[href='#tunnels']")
+            for choice in ['Cancel','Confirm deletion']:
+                row=page.locator('[data-view=tunnels] tr').filter(has_text='Disposable')
+                row.locator('.server-more').click()
+                row.get_by_role('button',name='Delete',exact=True).click()
+                dialog=page.get_by_role('dialog',name='Delete tunnel?')
+                dialog.wait_for()
+                cleanup.assert_not_called()
+                self.assertEqual(self.post('state')['tunnels'][key],dict(state['tunnels'][key],managed=True))
+                if choice=='Cancel':
+                    dialog.get_by_role('button',name=choice).click()
+                else:
+                    with page.expect_navigation():
+                        dialog.get_by_role('button',name=choice).click()
+            self.assertNotIn(key,self.post('state')['tunnels'])
+            self.assertEqual([c.args[-1] for c in cleanup.call_args_list],[False,False,'stop','stop',True,True])
+            self.assertTrue(all(c.args[4]==key for c in cleanup.call_args_list))
+            browser.close()
+
     def test_managed_link(self):
         import json
         from app import connect
@@ -429,7 +474,10 @@ class TestPanel(unittest.TestCase):
                 self.assertTrue(self.post('state')['tunnels'][key]['publicForward'])
                 self.assertEqual(self.post('link',id=key,action='status')['status'],'running')
                 self.post('tunnel',expected=400,id=key,**settings)
-                self.post('removeTunnel',expected=400,id=key)
+                preview=self.post('removeTunnel',id=key)
+                self.assertEqual(len(preview['cleanupHosts']),2)
+                self.assertEqual(running,set(hosts))
+                self.assertTrue(self.post('state')['tunnels'][key]['armed'])
                 self.assertNotIn('PRIVATE KEY',json.dumps(self.post('state')))
             self.assertEqual(confirmed('link',id=key,action='stop')['status'],'stopped')
             self.assertFalse(running)
@@ -460,18 +508,29 @@ class TestPanel(unittest.TestCase):
                     status=confirmed('link',id=key,action=op)['status']
                     self.assertEqual(status,'stopped' if op=='stop' else 'running')
 
+            confirmed('link',id=key,action='start')
         # No SSH: simulate a failure on the second host, then retry deletion.
         with patch.dict(app.config,SSH_ENABLED=True),patch('links.cleanup_host') as cleanup:
             original=self.post('state')['tunnels']
             def fail_right(directory,servers,tokens,sid,tid,host,apply):
-                if sid=='right' and apply:
+                if sid=='right' and apply is True:
                     raise OSError()
-            cleanup.side_effect=fail_right
+            def stop_error(directory,servers,tokens,sid,tid,host,apply):
+                if sid=='right' and apply=='stop':
+                    raise OSError()
+            cleanup.side_effect=stop_error
             with self.client.session_transaction() as sess:
                 headers={'X-CSRF':sess['csrf']}
             first=self.client.post('/api/removeTunnel',json=dict(id=key),headers=headers)
             cleanup.assert_not_called()
             self.assertEqual(len(first.json['data']['cleanupHosts']),2)
+            self.post('removeTunnel',expected=400,id=key,confirm=first.json['confirm'])
+            retry=self.post('state')['tunnels'][key]
+            self.assertEqual(retry['error'],'cleanupStop')
+            self.assertFalse(retry['armed'])
+            self.assertFalse(any(c.args[-1] is True for c in cleanup.call_args_list))
+            cleanup.side_effect=fail_right
+            first=self.client.post('/api/removeTunnel',json=dict(id=key),headers=headers)
             self.post('removeTunnel',expected=400,id=key,confirm=first.json['confirm'])
             retry=self.post('state')['tunnels'][key]
             self.assertEqual((retry['status'],retry['error']),('stopped','cleanupIncomplete'))
