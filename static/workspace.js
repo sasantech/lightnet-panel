@@ -789,12 +789,13 @@ function workspace(s){
    setTimeout(checkImported,500)
   }
  }
+ const providerCache={catalog:new Map(),poll:new Map()}
  let pendingImport=null
  function imported(result){
   pendingImport=result
   modal.close()
   location.hash='servers'
-  sync()
+  syncAfterChange()
  }
  function replace(key,draw){
   controllers[key]?.abort()
@@ -834,13 +835,20 @@ function workspace(s){
     input.setSelectionRange(...selection)
    }
   }
-  if(servers||providers)replace('accounts',signal=>providersPage(next,imported,signal))
+  if(servers||providers){
+   if(providers){
+    for(const id of providerCache.catalog.keys()){
+     if(!next.connected.includes(id)||JSON.stringify(next.accounts[id])!==JSON.stringify(old?.accounts[id]))providerCache.catalog.delete(id)
+    }
+   }
+   replace('accounts',signal=>providersPage(next,imported,signal,syncAfterChange,providerCache))
+  }
   if(servers||changed('tunnels')){
    const map=sections.topology
    const focused=map.querySelector('select')?.value
    const running=map.querySelector('input')?.checked
    map.replaceChildren()
-   replace('tunnels',signal=>{showLinks=tunnelsPage(next,signal,focused,running,dashboard.topology,syncTunnels)})
+   replace('tunnels',signal=>{showLinks=tunnelsPage(next,signal,focused,running,dashboard.topology,syncAfterChange)})
   }
   if(providers){
    const account=sections.dns.querySelector('.cdn-content')?.dataset.account
@@ -865,9 +873,9 @@ function workspace(s){
  if(s.liveFrame)subscribeStatus(display,s.liveFrame)
  setTimeout(checkImported,0)
  let timer,busy=false,queued=false,delay=1500
- let tunnelRevision=0
- function syncTunnels(){
-  tunnelRevision++
+ let mutationRevision=0
+ function syncAfterChange(){
+  mutationRevision++
   return sync()
  }
  function status(ok){
@@ -894,10 +902,10 @@ function workspace(s){
   const request=new AbortController()
   const timeout=setTimeout(()=>request.abort(),8000)
   try{
-   const before=tunnelRevision
+   const before=mutationRevision
    const next=await api('state',pendingImport?{}:{revision:s.revision,auditRevision:s.auditRevision},false,true,request.signal)
    if(!next)throw new Error()
-   if(before!==tunnelRevision||paused())return
+   if(before!==mutationRevision||paused())return
    if(next.unchanged){
     if(next.audit){
      replace('audit',()=>activity(sections.audit,next.audit))
@@ -2185,7 +2193,7 @@ function serverPage(s,monitor,signal,filtersState){
 function hardware(v){
  return [v.vcpus?fmt(v.vcpus)+' vCPU':'',v.ramGB?fmt(v.ramGB)+' GB RAM':'',v.diskGB?fmt(v.diskGB)+' GB '+t('disk','دیسک'):''].filter(Boolean).join(' · ')
 }
-function providersPage(s,onImported,signal){
+function providersPage(s,onImported,signal,syncAfterChange,cache){
  const root=sections.accounts
  function account(id='',a={}){
   const fields={provider:[provider,a.provider||root.dataset.provider,options(a.provider?[a.provider]:s.providers)],label:[nameLabel,a.label]}
@@ -2193,8 +2201,8 @@ function providersPage(s,onImported,signal){
   if(s.providersEnabled&&!a.fixture)fields.manage=[t('Allow cloud management and billable operations','اجازهٔ مدیریت ابری و عملیات هزینه‌دار'),!!a.manage,'checkbox']
   if(!id&&s.providersEnabled)fields.fixture=[t('Use offline sample inventory','استفاده از نمونه آفلاین'),false,'checkbox']
   const f=form('account',pages.accounts,fields,{id,fixture:a.fixture??!s.providersEnabled},d=>d,r=>{
-   if(root.dataset.provider)sessionStorage.providerFocus=r.id
-   location.reload()
+   cache.catalog.delete(r.id)
+   syncAfterChange()
   })
   if(f.elements.token){
    f.elements.token.autocomplete='new-password'
@@ -2222,9 +2230,7 @@ function providersPage(s,onImported,signal){
  home.className='provider-home'
  const switches=box(toolbar,'cdn-switch provider-switch')
  const accounts=entries(s.accounts).filter(([,a])=>!Object.hasOwn(networks,a.provider))
- const saved=sessionStorage.providerFocus
- if(saved&&s.accounts[saved])root.dataset.provider=s.accounts[saved].provider
- const catalog=new Map()
+ const {catalog,poll}=cache
  const importedByAccount=new Map()
  const consoles=new Map()
  const buttons=new Map()
@@ -2287,6 +2293,7 @@ function providersPage(s,onImported,signal){
         notify(t('Server imported. Add SSH credentials in Edit to start monitoring.','سرور وارد شد. برای شروع پایش، دسترسی SSH را در ویرایش وارد کنید.'),'info')
         importedByAccount.get(id).add(rid)
         if(!signal.aborted)draw()
+        syncAfterChange()
        }
       }finally{button.disabled=false}
      })
@@ -2300,22 +2307,35 @@ function providersPage(s,onImported,signal){
  }
  const pending=new Set()
  let last=0
- async function refresh(key){
+ async function refresh(key,quiet=false,onlyId){
   let refreshed=false,failed=false
-  if(signal.aborted||root.hidden||document.hidden||modal.open)return
+  if(signal.aborted||root.hidden||document.hidden)return
   for(const [id,a] of accounts){
+   if(onlyId&&id!==onlyId)continue
    if(signal.aborted||root.hidden||document.hidden)return
    if(a.fixture||!buttons.has(a.provider)||!s.connected.includes(id)||key&&a.provider!==key||pending.has(id))continue
    pending.add(id)
-   draw()
+   const silent=quiet&&catalog.has(id)
+   let redraw=!silent
+   if(!silent)draw()
    try{
     const rows=await api('providerServers',{id},false,true,signal)
     if(signal.aborted)return
-    if(Array.isArray(rows)){catalog.set(id,rows);refreshed=true}
-    else{catalog.delete(id);failed=true}
-   }finally{pending.delete(id);if(!signal.aborted)draw()}
+    if(Array.isArray(rows)){
+     redraw=redraw||JSON.stringify(catalog.get(id))!==JSON.stringify(rows)
+     catalog.set(id,rows)
+     refreshed=true
+    }else{catalog.delete(id);failed=redraw=true}
+   }finally{
+    pending.delete(id)
+    if(!signal.aborted){
+     if(redraw)draw()
+     else refreshList.disabled=accounts.some(([aid,acc])=>acc.provider===root.dataset.provider&&pending.has(aid))
+    }
+   }
   }
   if(!key)last=Date.now()
+  else if(quiet)return
   else if(failed)notify(t('Could not refresh all accounts','دریافت اطلاعات بعضی حساب‌ها ناموفق بود'),'failure')
   else if(refreshed)notify(t('Server list refreshed','فهرست سرورها به‌روز شد'))
  }
@@ -2377,17 +2397,22 @@ function providersPage(s,onImported,signal){
    groups.push({a,line})
    if(!a.fixture&&s.providersEnabled){
     const controls=box(line,'provider-controls')
-    const consoleActions=cloudConsole(id,a,s.sshEnabled,onImported)
+    const consoleActions=cloudConsole(id,a,s.sshEnabled,onImported,()=>{
+     if(signal.aborted)return
+     poll.set(id,Date.now()+45000)
+     refresh(a.provider,true,id)
+     syncAfterChange()
+    })
     consoles.set(id,consoleActions)
     action(controls,t('Create Server','ساخت سرور'),()=>consoleActions.plans()).className='primary'
     if(!['ManageIt','Doprax'].includes(a.provider))action(controls,t('SSH keys','کلیدهای SSH'),consoleActions.keysPage)
    }
    action(cell,a.fixture?t('Test sample','تست نمونه'):t('Test connection','آزمون اتصال'),()=>load('test'))
    if(a.fixture)action(cell,t('Sample inventory','سرورهای نمونه'),()=>load('import'))
-   action(cell,t('Refresh imported','به‌روزرسانی واردشده‌ها'),()=>commit('refresh',{id})).disabled=!imported.size
+   action(cell,t('Refresh imported','به‌روزرسانی واردشده‌ها'),()=>commit('refresh',{id},syncAfterChange)).disabled=!imported.size
    const menu=moreMenu(cell)
    action(menu,edit,()=>account(id,a))
-   action(menu,t('Delete','حذف'),()=>commit('removeProvider',{id})).className='danger'
+   action(menu,t('Delete','حذف'),()=>commit('removeProvider',{id},syncAfterChange)).className='danger'
   }]
  }))
  const listing=box(root,'provider-list')
@@ -2410,11 +2435,20 @@ function providersPage(s,onImported,signal){
  }
  filterAccounts()
  draw()
- const resume=()=>{if(Date.now()-last>60000)refresh()}
+ const resume=()=>{
+  if(signal.aborted||root.hidden||document.hidden)return
+  const now=Date.now()
+  if(now-last>=60000){last=now;refresh('',true);return}
+  for(const [id,until] of poll){
+   if(until<=now||!s.accounts[id])poll.delete(id)
+   else refresh(s.accounts[id].provider,true,id)
+  }
+ }
+ const timer=setInterval(resume,5000)
+ signal.addEventListener('abort',()=>clearInterval(timer),{once:true})
  window.addEventListener('hashchange',resume,{signal})
  document.addEventListener('visibilitychange',resume,{signal})
  resume()
- delete sessionStorage.providerFocus
 }
 function manageSSHChoice(parent){
  const line=add(parent,'label','')
@@ -2548,7 +2582,7 @@ function testSession(footer,key=''){
  return state
 }
 
-function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncTunnels){
+function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
  const root=sections.tunnels
  const catalog=Object.fromEntries(s.tunnelCatalog.map(f=>[f.kind,{...f,modes:Object.fromEntries(f.modes),ipx:Object.fromEntries(f.ipx)}]))
  const directionLabel=t('Connection direction','جهت اتصال')
@@ -2705,7 +2739,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncTunnels){
    port:[port,v.port||51820,'number'],
    visionDomain:[t('Your HTTPS domain','دامنه HTTPS متعلق به شما'),v.visionDomain||'','text',true],
    portForward:[forward,forwarding(v)]
-  },{id,save:true},data=>({...data,performance:kernel?'auto':data.performance,apply:canApply()}),syncTunnels)
+  },{id,save:true},data=>({...data,performance:kernel?'auto':data.performance,apply:canApply()}),syncAfterChange)
   const restarting=!!id&&v.status!=='stopped'
   function canApply(){
    return restarting||s.sshEnabled&&['source','destination'].every(k=>{
@@ -3889,7 +3923,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncTunnels){
     const result=await api(op,data,true)
     const finish=async()=>{
      feedback.hidden=true
-     try{await syncTunnels()}finally{reset()}
+     try{await syncAfterChange()}finally{reset()}
     }
     if(!result?.confirm)return finish()
     const execute=async()=>{
@@ -4479,7 +4513,7 @@ Object.assign(messages,{
  cloudRejected:t('Provider rejected the request. Check permissions, limits, location and server state.','ارائه‌دهنده درخواست را نپذیرفت. مجوزها، محدودیت‌ها، منطقه و وضعیت سرور را بررسی کنید.'),
  badKey:t('Use an OpenSSH public key (Ed25519 or RSA).','کلید عمومی OpenSSH از نوع Ed25519 یا RSA وارد کنید.')
 })
-function cloudConsole(id,account,sshEnabled,onImported){
+function cloudConsole(id,account,sshEnabled,onImported,onChanged){
  const manageIt=account.provider==='ManageIt',doprax=account.provider==='Doprax'
  const snapshotsOnly=manageIt||doprax
  const titles={create:t('Create server','ساخت سرور'),keys:t('SSH keys','کلیدهای SSH'),
@@ -4588,12 +4622,12 @@ function cloudConsole(id,account,sshEnabled,onImported){
     const page=version
     submit.disabled=true
     const response=await api('cloud',{id,operation,confirm:r.confirm,typed:typed?.value})
+    if(response)onChanged()
     if(page!==version||!response)return
     screen(titles[cmd])
     if(cmd==='delete'&&details.inventoryId){
      add(body,'p',response.tracking?t('Deletion requested. The entry will disappear from Servers when the provider confirms.','درخواست حذف ارسال شد. بعد از تأیید ارائه‌دهنده، رکورد از سرورها حذف می‌شود.'):t('Deletion requested. Inventory changed, so the local entry was kept.','درخواست حذف ارسال شد. به دلیل تغییر فهرست، رکورد محلی حفظ شد.'))
-     action(body,t('View in Servers','مشاهده در سرورها'),()=>{location.hash='servers';location.reload()}).className='primary'
-     modal.addEventListener('close',()=>location.reload(),{once:true})
+     action(body,t('View in Servers','مشاهده در سرورها'),()=>{modal.close();location.hash='servers'}).className='primary'
      return
     }
     if(cmd==='create'||cmd==='rebuild'){
@@ -4621,11 +4655,10 @@ function cloudConsole(id,account,sshEnabled,onImported){
      }else if(!response.sshPending){
       add(body,'p',t('Check your provider account or email for the initial password. Use the provider console to reset it if needed.','رمز اولیه را از حساب ارائه‌دهنده یا ایمیل دریافت کنید. در صورت نیاز از کنسول ارائه‌دهنده برای بازنشانی رمز استفاده کنید.'))
      }
-     action(body,t('View in Servers','مشاهده در سرورها'),()=>{location.hash='servers';location.reload()}).className='primary'
-     modal.addEventListener('close',()=>location.reload(),{once:true})
+     action(body,t('View in Servers','مشاهده در سرورها'),()=>{modal.close();location.hash='servers'}).className='primary'
      return
     }
-    add(body,'p',t('Request accepted. Refresh the provider list to verify completion.','درخواست پذیرفته شد. برای بررسی نتیجه فهرست ارائه‌دهنده را دوباره دریافت کنید.')+' '+(response.reference||'')).className='good'
+    add(body,'p',t('Request accepted. The server list will update automatically.','درخواست پذیرفته شد. فهرست سرورها خودکار به‌روز می‌شود.')+' '+(response.reference||'')).className='good'
    })
    submit.className=typed?'remove-entry':'primary'
    if(typed){

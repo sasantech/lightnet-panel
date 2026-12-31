@@ -2018,10 +2018,17 @@ class TestPanel(unittest.TestCase):
         sid=aid+'-123'
         initial=secrets.token_urlsafe()
         writes=[]
+        reboot_reads=[]
         def mock_cloud(provider,token,spec):
             if spec['cmd']=='absent':
                 return spec['rid']=='123' and writes[-1]['cmd']=='delete'
             if spec['cmd']=='machines' and writes:
+                if writes[-1]['cmd']=='delete':
+                    return {}
+                if writes[-1]['cmd']=='reboot':
+                    reboot_reads.append(True)
+                    if len(reboot_reads)>1:
+                        return {'123':dict(name='test-one',address='8.8.8.8',region='fsn1',country='DE',status='rebooting')}
                 return {'123':dict(name='test-one',address='8.8.8.8',region='fsn1',country='DE',status='running')}
             if spec['cmd']=='machines':
                 return {'11':dict(name='vm-one',address='192.0.2.99',region='fsn1',country='DE',status='running')}
@@ -2060,8 +2067,9 @@ class TestPanel(unittest.TestCase):
             row.locator(".server-more").click()
             row.get_by_role("button",name="Edit",exact=True).click()
             page.check("#modal [name=manage]")
-            with page.expect_navigation():
-                page.click("#modal form .window-actions button.primary")
+            page.evaluate("window.providerDoc=true")
+            page.click("#modal form .window-actions button.primary")
+            page.wait_for_selector('#modal[open]',state='detached')
             page.click('.provider-switch [aria-label=Hetzner]')
             row=page.locator(f'.provider-line[data-account="{aid}"]')
             self.assertEqual(row.locator('.provider-controls button').all_text_contents(),['Create Server','SSH keys'])
@@ -2115,7 +2123,9 @@ class TestPanel(unittest.TestCase):
             self.assertEqual(password.get_attribute('type'),'password')
             button("Show password").click()
             self.assertEqual(password.input_value(),initial)
+            page.locator('.provider-list tr').filter(has_text='test-one').wait_for()
             button("View in Servers").click()
+            self.assertTrue(page.evaluate("window.providerDoc"))
             page.get_by_text("Waiting for public IP…").wait_for()
             pending=self.post("state")['servers'][sid]
             self.assertNotIn('sshUser',pending)
@@ -2127,11 +2137,11 @@ class TestPanel(unittest.TestCase):
             page.route('**/api/ssh',ssh_preview)
             with patch("inventory.discover",return_value={'123':dict(name='test-one',provider='Hetzner',country='DE',region='fsn1',address='8.8.8.8',status='running')}):
                 provision.reconcile(connect,app.config)
-            page.locator('tr').filter(has_text='test-one').get_by_text('8.8.8.8').wait_for(timeout=10000)
+            page.locator('[data-view=servers] tr').filter(has_text='test-one').get_by_text('8.8.8.8').wait_for(timeout=10000)
             page.wait_for_selector('.host-pin code')
             button('Cancel').click()
-            page.reload()
-            page.locator('tr').filter(has_text='test-one').get_by_text('8.8.8.8').wait_for()
+            self.assertTrue(page.evaluate("window.providerDoc"))
+            page.locator('[data-view=servers] tr').filter(has_text='test-one').get_by_text('8.8.8.8').wait_for()
             self.assertTrue(self.post("state")['servers'][sid]['sshSaved'])
             with connect() as db:
                 self.assertNotIn(initial,str(db.execute("select * from config").fetchall()))
@@ -2139,7 +2149,7 @@ class TestPanel(unittest.TestCase):
                 state,tokens=provision.load(db)
                 import server_access
                 self.assertEqual(server_access.read_access(app.config['DATA'],sid,state['servers'][sid],tokens)['password'],initial)
-            created=page.locator("tr").filter(has_text='test-one')
+            created=page.locator("[data-view=servers] tr").filter(has_text='test-one')
             page.context.grant_permissions(['clipboard-read','clipboard-write'])
             def check_ip(target):
                 page.evaluate("navigator.clipboard.writeText('')")
@@ -2204,11 +2214,20 @@ class TestPanel(unittest.TestCase):
             page.click('.provider-switch [aria-label=Hetzner]')
             self.assertEqual(check_ip(machine),server_style)
             machine.get_by_role('button',name='More').click()
+            machine.get_by_role('button',name='Reboot',exact=True).click()
+            button('Confirm · Reboot').click()
+            page.locator('.cloud-body .good').wait_for()
+            button('Close').click()
+            machine.get_by_text('rebooting',exact=True).wait_for(timeout=10000)
+            self.assertTrue(page.evaluate("window.providerDoc"))
+            machine.get_by_role('button',name='More').click()
             machine.get_by_role('button',name='Delete server').click()
             page.get_by_text("Note text is kept.",exact=False).wait_for()
             page.fill(".cloud-body input","test-one")
             button("Confirm · Delete server").click()
+            page.locator('.provider-list tr').filter(has_text='test-one').wait_for()
             button("View in Servers").click()
+            self.assertTrue(page.evaluate("window.providerDoc"))
             page.get_by_text('Confirming provider deletion…').wait_for()
             with patch('inventory.discover',return_value={}):
                 provision.reconcile(connect,app.config)
@@ -2226,8 +2245,8 @@ class TestPanel(unittest.TestCase):
             page.locator(".region-list button").filter(has_text="آلمان").click()
             page.wait_for_selector(".region-picker summary img[src$='/de.svg']")
             self.assertTrue(page.eval_on_selector(".region-picker summary img","el=>el.naturalWidth>0"))
-            self.assertEqual([w['cmd'] for w in writes],['create','delete'])
-            self.assertEqual(writes[1]['rid'],'123')
+            self.assertEqual([w['cmd'] for w in writes],['create','reboot','delete'])
+            self.assertEqual(writes[2]['rid'],'123')
             self.assertFalse(set(writes[0]) & {'sshUser','sshPassword','key','panelPublic'})
             self.assertEqual(errors,[])
             browser.close()

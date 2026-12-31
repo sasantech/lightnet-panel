@@ -83,7 +83,7 @@ const actionMessages={
  dns:t('DNS changes saved','تغییرات DNS ذخیره شد'),tunnel:t('Tunnel saved','تونل ذخیره شد'),
  removeTunnel:t('Tunnel removed','تونل حذف شد'),link:t('Tunnel status updated','وضعیت تونل به‌روز شد')
 }
-const reloadActions=new Set(['login','logout','settings','security','restore','account','removeProvider','removeCDN'])
+const reloadActions=new Set(['login','logout','settings','security','restore','removeCDN'])
 const flash=sessionStorage.getItem('panelFlash')
 sessionStorage.removeItem('panelFlash')
 if(Object.hasOwn(actionMessages,flash))notify(actionMessages[flash])
@@ -96,6 +96,7 @@ function apiNotice(op,payload,result){
   else notify(result.data?.action==='restart'?actionMessages.tunnelRestarted:actionMessages.tunnelStarted)
   return
  }
+ if(op==='account'&&payload.cdnLive){sessionStorage.panelFlash='account';return}
  if(op==='logout')sessionStorage.removeItem('pendingSSH')
  if(op==='cloud'&&payload.confirm){
   if(result.data?.linkFailed)notify(messages.createdConflict,'failure')
