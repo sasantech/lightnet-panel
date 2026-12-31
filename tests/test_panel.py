@@ -418,8 +418,10 @@ class TestPanel(unittest.TestCase):
                 if choice=='Cancel':
                     dialog.get_by_role('button',name=choice).click()
                 else:
-                    with page.expect_navigation():
-                        dialog.get_by_role('button',name=choice).click()
+                    page.evaluate('window.samePage=true')
+                    dialog.get_by_role('button',name=choice).click()
+                    row.wait_for(state='detached')
+                    self.assertTrue(page.evaluate('window.samePage'))
             self.assertNotIn(key,self.post('state')['tunnels'])
             self.assertEqual([c.args[-1] for c in cleanup.call_args_list],[False,False,'stop','stop',True,True])
             self.assertTrue(all(c.args[4]==key for c in cleanup.call_args_list))
@@ -1512,7 +1514,7 @@ class TestPanel(unittest.TestCase):
             page.route("**/api/link",reject_link)
             active_row=page.locator("[data-view=tunnels] tbody tr").first
             active_row.locator(".server-more").click()
-            self.assertTrue(active_row.get_by_role("button",name="حذف",exact=True).is_disabled())
+            self.assertTrue(active_row.get_by_role("button",name="حذف",exact=True).is_enabled())
             active_row.get_by_role("button",name="ویرایش",exact=True).click()
             page.click('.wizard-next')
             page.wait_for_selector("#modal[open] [name=portForward]")
@@ -1561,8 +1563,9 @@ class TestPanel(unittest.TestCase):
             self.assertTrue(page.is_visible('#modal'))
             self.assertEqual(len(edits),1)
             page.click('#modal .window-actions .primary:visible')
-            with page.expect_navigation():
-                page.click('.panel-question .confirm-actions button.primary')
+            page.evaluate('window.sameTunnelPage=true')
+            page.click('.panel-question .confirm-actions button.primary')
+            page.wait_for_selector('#modal[open]',state='detached')
             self.assertFalse(requests)
             self.assertEqual(len(edits),3)
             self.assertTrue(edits[-1]['apply'])
@@ -1573,8 +1576,8 @@ class TestPanel(unittest.TestCase):
             page.click('.wizard-next')
             page.click('.wizard-next')
             page.click('.wizard-next')
-            with page.expect_navigation():
-                click("ذخیره و شروع")
+            click("ذخیره و شروع")
+            page.wait_for_selector('#modal[open]',state='detached')
             self.assertEqual(len(edits),2)
             self.assertTrue(edits[0]['apply'])
             self.assertFalse(edits[0]['id'])
@@ -1594,9 +1597,10 @@ class TestPanel(unittest.TestCase):
                 route.fulfill(json={"data":{"status":status}})
             page.route("**/api/link",simulate_action)
             for label in ("راه‌اندازی مجدد","توقف","شروع"):
-                with page.expect_navigation():
-                    active_row.get_by_role("button",name=label,exact=True).click()
-                active_row.wait_for()
+                active_row.get_by_role("button",name=label,exact=True).click()
+                active_row.get_by_role("button",name="شروع" if label=="توقف" else "توقف",exact=True).wait_for()
+                page.wait_for_selector('.tunnel-feedback:not([hidden])',state='detached')
+                self.assertTrue(page.evaluate('window.sameTunnelPage'))
                 self.assertFalse(page.is_visible("#modal"))
             self.assertEqual(calls,["restart","stop","start"])
             self.assertFalse(errors,errors)

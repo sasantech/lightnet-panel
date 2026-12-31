@@ -840,7 +840,7 @@ function workspace(s){
    const focused=map.querySelector('select')?.value
    const running=map.querySelector('input')?.checked
    map.replaceChildren()
-   replace('tunnels',signal=>{showLinks=tunnelsPage(next,signal,focused,running,dashboard.topology)})
+   replace('tunnels',signal=>{showLinks=tunnelsPage(next,signal,focused,running,dashboard.topology,syncTunnels)})
   }
   if(providers){
    const account=sections.dns.querySelector('.cdn-content')?.dataset.account
@@ -865,6 +865,11 @@ function workspace(s){
  if(s.liveFrame)subscribeStatus(display,s.liveFrame)
  setTimeout(checkImported,0)
  let timer,busy=false,queued=false,delay=1500
+ let tunnelRevision=0
+ function syncTunnels(){
+  tunnelRevision++
+  return sync()
+ }
  function status(ok){
   liveStatus.classList.toggle('retrying',!ok)
   liveStatus.textContent=ok?t('Live','زنده'):t('Retrying…','تلاش مجدد…')
@@ -889,9 +894,10 @@ function workspace(s){
   const request=new AbortController()
   const timeout=setTimeout(()=>request.abort(),8000)
   try{
+   const before=tunnelRevision
    const next=await api('state',pendingImport?{}:{revision:s.revision,auditRevision:s.auditRevision},false,true,request.signal)
    if(!next)throw new Error()
-   if(paused())return
+   if(before!==tunnelRevision||paused())return
    if(next.unchanged){
     if(next.audit){
      replace('audit',()=>activity(sections.audit,next.audit))
@@ -2542,7 +2548,7 @@ function testSession(footer,key=''){
  return state
 }
 
-function tunnelsPage(s,signal,focused,runningOnly,onTopology){
+function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncTunnels){
  const root=sections.tunnels
  const catalog=Object.fromEntries(s.tunnelCatalog.map(f=>[f.kind,{...f,modes:Object.fromEntries(f.modes),ipx:Object.fromEntries(f.ipx)}]))
  const directionLabel=t('Connection direction','جهت اتصال')
@@ -2699,7 +2705,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
    port:[port,v.port||51820,'number'],
    visionDomain:[t('Your HTTPS domain','دامنه HTTPS متعلق به شما'),v.visionDomain||'','text',true],
    portForward:[forward,forwarding(v)]
-  },{id,save:true},data=>({...data,performance:kernel?'auto':data.performance,apply:canApply()}))
+  },{id,save:true},data=>({...data,performance:kernel?'auto':data.performance,apply:canApply()}),syncTunnels)
   const restarting=!!id&&v.status!=='stopped'
   function canApply(){
    return restarting||s.sshEnabled&&['source','destination'].every(k=>{
@@ -3345,7 +3351,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
  action(root,t('Test tunnels','تست تونل‌ها'),compare)
  action(root,'',resumeTest).className='test-progress'
  drawTestStatus()
- add(root,'aside',t('Saving leaves the tunnel stopped. Start installs or updates the required engine on both servers.','تونل پس از ذخیره متوقف می‌ماند. هنگام شروع، موتور لازم روی هر دو سرور نصب یا به‌روز می‌شود.'))
+ add(root,'aside',t('With verified SSH on both servers, saving starts the tunnel automatically.','با تأیید SSH هر دو سرور، تونل پس از ذخیره خودکار شروع می‌شود.'))
  const profiles=entries(s.tunnels).filter(([,v])=>v.kind!=='WireGuard')
  const stateLabel=v=>v.status==='stale'?t('Stale','قدیمی')+' · '+date(v.checked):!v.managed&&v.status==='stopped'?t('Legacy · edit to convert','قدیمی · ویرایش برای تبدیل'):v.managed&&v.status!=='stopped'?({
    connecting:t('Connecting…','در حال اتصال…'),running:t('Services running','سرویس‌ها فعال'),unknown:t('Unknown','نامشخص'),partial:t('One side unavailable','یک سمت در دسترس نیست'),changing:t('Checking…','در حال بررسی…')
@@ -3881,15 +3887,15 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology){
     }
     progress()
     const result=await api(op,data,true)
-    if(!result)return reset()
-    const finish=response=>{
-     if(!response)return reset()
-     location.reload()
+    const finish=async()=>{
+     feedback.hidden=true
+     try{await syncTunnels()}finally{reset()}
     }
-    if(!result.confirm)return finish(result.data)
+    if(!result?.confirm)return finish()
     const execute=async()=>{
      progress()
-     finish(await api(op,{...data,confirm:result.confirm}))
+     await api(op,{...data,confirm:result.confirm})
+     await finish()
     }
     if(!deleting)return execute()
     feedback.replaceChildren()

@@ -83,20 +83,17 @@ const actionMessages={
  dns:t('DNS changes saved','تغییرات DNS ذخیره شد'),tunnel:t('Tunnel saved','تونل ذخیره شد'),
  removeTunnel:t('Tunnel removed','تونل حذف شد'),link:t('Tunnel status updated','وضعیت تونل به‌روز شد')
 }
-const reloadActions=new Set(['login','logout','settings','security','restore','account','removeProvider','removeCDN','tunnel','removeTunnel','link'])
+const reloadActions=new Set(['login','logout','settings','security','restore','account','removeProvider','removeCDN'])
 const flash=sessionStorage.getItem('panelFlash')
 sessionStorage.removeItem('panelFlash')
 if(Object.hasOwn(actionMessages,flash))notify(actionMessages[flash])
-const applyFailure=sessionStorage.tunnelApplyError
-sessionStorage.removeItem('tunnelApplyError')
-if(applyFailure)setTimeout(()=>notify(messages[applyFailure]||t('Could not apply tunnel settings. Check the tunnel status.','اعمال تنظیمات ناموفق بود. وضعیت تونل را بررسی کنید.'),'failure'),0)
 function apiNotice(op,payload,result){
  if(result.confirm)return
  if(op==='autoBackup'&&payload.action==='restore')sessionStorage.panelFlash='restore'
  if(op==='note'&&payload.action==='delete')return notify(t('Note deleted','یادداشت حذف شد'))
  if(op==='tunnel'&&payload.apply){
-  if(result.data?.error)sessionStorage.tunnelApplyError=result.data.error
-  else sessionStorage.panelFlash=result.data?.action==='restart'?'tunnelRestarted':'tunnelStarted'
+  if(result.data?.error)notify(messages[result.data.error]||t('Could not apply tunnel settings. Check the tunnel status.','اعمال تنظیمات ناموفق بود. وضعیت تونل را بررسی کنید.'),'failure')
+  else notify(result.data?.action==='restart'?actionMessages.tunnelRestarted:actionMessages.tunnelStarted)
   return
  }
  if(op==='logout')sessionStorage.removeItem('pendingSSH')
