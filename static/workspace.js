@@ -4000,7 +4000,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
   poll()
  }
  const tunnelRows=new Map()
- const profileTable=table(root,[kind,source,destination,statusLabel,'Ping',rateLabel,recoveryTitle,''],profiles.map(([id,v])=>[
+ const profileTable=table(root,[kind,source,destination,statusLabel,recoveryTitle,''],profiles.map(([id,v])=>[
   [v.name,mode(v)].filter(Boolean).join(' · '),endpoints[v.source],endpoints[v.destination],cell=>{
    tunnelRows.set(id,cell.parentElement)
    const light=add(cell,'span','')
@@ -4013,7 +4013,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
    }
    lights.set(id,show)
    show(v)
-  },bind(id,'row-ping'),bind(id,'row-rate'),bind(id,'row-recovery'),
+  },bind(id,'row-recovery'),
   cell=>{
    cell=box(cell,'server-actions')
    const menu=moreMenu(cell)
