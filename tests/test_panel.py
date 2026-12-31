@@ -540,6 +540,38 @@ class TestPanel(unittest.TestCase):
                 self.post('link',id=key,action='status')
                 self.assertNotIn('operationStage',self.post('state')['tunnels'][key])
 
+    def test_port_conflicts(self):
+        import json
+        from app import connect
+        hosts={k:dict(address=v,sshChecked=123) for k,v in zip('abc',('8.8.8.8','1.1.1.1','9.9.9.9'))}
+        params=dict(kind='Backpack',transport='tcpmux',source='a',destination='c',port=46123,
+                    portForward='8081-8085',direction='reverse',apply=True)
+        with connect() as db:
+            state=json.loads(db.execute("select v from config where k='state'").fetchone()[0])
+            state['servers'].update(hosts)
+            db.execute("update config set v=? where k='state'",(json.dumps(state),))
+        with patch.dict(app.config,SSH_ENABLED=True),patch('links.remote') as remote:
+            self.client.get("/")
+            with self.client.session_transaction() as sess:
+                headers={'X-CSRF':sess['csrf']}
+            token=self.client.post('/api/tunnel',json=params,headers=headers).json['confirm']
+            with connect() as db:
+                state['tunnels']['a'*24]=dict(params,name='Primary',destination='b',status='running',
+                                              portForward='8081-8083',forward=8081,target=8081)
+                state['tunnels']['b'*24]=dict(params,name='Alternate',status='stopped',forward=8081,target=8081)
+                db.execute("update config set v=? where k='state'",(json.dumps(state),))
+            before=self.post('state')['tunnels']
+            for payload in (params,dict(params,confirm=token),dict(params,id='b'*24,save=True,apply=False)):
+                data=self.post('tunnel',expected=400,**payload)
+                self.assertEqual(data['error'],'portConflict')
+                self.assertEqual(data['conflicts'][0]['ports'],[8081,8082,8083,46123])
+            self.assertEqual(self.post('link',expected=400,id='b'*24,action='start')['error'],'portConflict')
+            hits=self.post('tunnelPorts',id='a'*24,**params)['conflicts']
+            self.assertEqual([x['name'] for x in hits],['Alternate'])
+            self.assertTrue(hits[0]['stopped'])
+            remote.assert_not_called()
+            self.assertEqual(self.post('state')['tunnels'],before)
+
     def test_live_tunnel_editor(self):
         import json
         from app import connect
@@ -559,6 +591,8 @@ class TestPanel(unittest.TestCase):
         with connect() as db:
             state=json.loads(db.execute("select v from config where k='state'").fetchone()[0])
             state['servers'].update(hosts)
+            state['tunnels']['e'*24]=dict(source='left',destination='right',kind='Backpack',transport='tcpmux',
+                name='Existing tunnel',status='running',port=49222,forward=8181,target=8080,portForward='8181-8183')
             db.execute("update config set v=? where k='state'",(json.dumps(state),))
         def snapshot(directory,state,tokens,enabled,after):
             links={key:dict(status=v['status'],checked=v.get('checked')) for key,v in state['tunnels'].items()}
@@ -584,7 +618,13 @@ class TestPanel(unittest.TestCase):
             page.get_by_text('New profile',exact=True).click()
             page.click('#modal .wizard-next')
             page.fill('#modal [name=name]','Live test')
+            page.fill('#modal [name=portForward]','8180-8182=9190-9192')
+            warning=page.locator('#modal .port-blocked')
+            warning.wait_for()
+            self.assertIn('Existing tunnel',warning.inner_text())
+            self.assertIn('8181–8182',warning.inner_text())
             page.fill('#modal [name=portForward]','8080')
+            warning.wait_for(state='hidden')
             page.click('#modal .wizard-next')
             page.click('#modal .wizard-next')
             row=page.locator('[data-view=tunnels] tr').filter(has_text='Live test')
@@ -623,6 +663,17 @@ class TestPanel(unittest.TestCase):
             tabs.get_by_text('Review').click()
             page.get_by_text('Save and restart',exact=True).click()
             self.assertTrue(page.is_visible('#modal [name=port]'))
+            page.fill('#modal [name=port]','49222')
+            tabs.get_by_text('Review').click()
+            warning.wait_for()
+            self.assertIn('49222',warning.inner_text())
+            self.assertIn('Existing tunnel',warning.inner_text())
+            with page.expect_response(lambda r:r.url.endswith('/api/tunnel')) as denied:
+                page.get_by_text('Save and restart',exact=True).click()
+            self.assertEqual(denied.value.status,400)
+            self.assertFalse(page.is_visible('.panel-question'))
+            self.assertEqual(running,{'left','right'})
+            tabs.get_by_text('Tunnel',exact=True).click()
             page.fill('#modal [name=port]','46124')
             tabs.get_by_text('Review').click()
             page.get_by_text('Save and restart',exact=True).click()

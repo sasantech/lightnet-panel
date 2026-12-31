@@ -141,6 +141,7 @@ def pack(data, password, restore=False, *, private=None):
         validate_note(note, state)
     for t in state["tunnels"].values():
         t.pop("operationStage",None)
+        t.pop("pendingProfile",None)
         t.update(status="stopped", checked=None, error="")
         if "recovery" in t or "armed" in t:
             t.update(armed=False, manualStop=True)
@@ -366,6 +367,8 @@ def dispatch(op, d, state, tokens, db, new_key=None):
                 # pointing at the original services, not the unverified draft.
                 original=dict(previous,status='changing',checked=now,armed=False,manualStop=True)
                 original.pop('operationStage',None)
+                # Reserve both sets of sockets until the old services have stopped.
+                original['pendingProfile']=inventory.profile(tunnel,servers)
                 tunnels[key]=original
             db.execute("update config set v=? where k='state'",(json.dumps(state),))
             db.commit()
@@ -384,7 +387,16 @@ def dispatch(op, d, state, tokens, db, new_key=None):
                 current.update(armed=bool(current.get('recovery',{}).get('enabled')),manualStop=False,recoveryId=secrets.token_hex(12))
         return result
 
+    def conflict_error(profile):
+        conflicts=inventory.port_conflicts(profile,servers,tunnels,key)
+        if any(not item['stopped'] for item in conflicts):
+            return dict(error='portConflict',conflicts=conflicts)
+
     if op == "link":
+        if d["action"] in ("start","restart"):
+            conflict=conflict_error(tunnels[key])
+            if conflict:
+                return conflict
         return run_link(tunnels[key],d["action"],confirm)
 
     if op in ("ssh","terminal","removeServer","reboot"):
@@ -759,6 +771,10 @@ def dispatch(op, d, state, tokens, db, new_key=None):
         cfg = inventory.profile(d,servers)
         old = tunnels.get(key,{})
         check(not d.get("id") or old)
+        # Recheck inside the immediate transaction, including after confirmation.
+        conflict=conflict_error(cfg)
+        if conflict:
+            return conflict
         apply=d.get("apply") is True
         running=old.get("status","stopped")!="stopped"
         if running and (not apply or old.get("status")=="changing" or not inventory.managed(old)):
@@ -785,7 +801,7 @@ def dispatch(op, d, state, tokens, db, new_key=None):
                 "checked" in old or all(servers[old[k]].get("sshChecked") for k in ("source","destination"))):
             links.remember_hosts(old,servers)
         old.setdefault("installedHosts",{})
-        retained = {k:v for k,v in old.items() if k not in ("operationStage","cleanupIssues","performance","lastEngineVersion","visionDomain","publicForward","portForward","direction","transport","ipxProfile","tunLocal","tunRemote","mtu","forward","target","checked","error","sourceNet","destinationNet")}
+        retained = {k:v for k,v in old.items() if k not in ("pendingProfile","operationStage","cleanupIssues","performance","lastEngineVersion","visionDomain","publicForward","portForward","direction","transport","ipxProfile","tunLocal","tunRemote","mtu","forward","target","checked","error","sourceNet","destinationNet")}
         # remember_hosts mutates nested peer lists; isolate the draft from rollback state.
         candidate=dict(json.loads(json.dumps(retained)), **cfg, id=key, status="stopped")
         tunnels[key]=candidate
@@ -871,7 +887,7 @@ def workspace_state(d,check_expired=True):
 @app.post("/api/<op>")
 def handle(op):
     if op not in {"appearance","autoBackup","stopPathTest","telegram","telegramTest","recoveryDefaults","autoRecovery","removeEngine","engineStatus","installEngine","panelUpdate","sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
-                  "zones","records","dns","note","export","restore","tunnel"}:
+                  "zones","records","dns","note","export","restore","tunnel","tunnelPorts"}:
         return {"error":"unknown"},404
     if not session.get("csrf") or request.headers.get("X-CSRF") != session["csrf"]:
         return {"error":"login"},403
@@ -909,6 +925,15 @@ def handle(op):
                 "Content-Disposition":f'attachment; filename="{d["name"]}"'})
         except (Failure,KeyError) as exc:
             return {"error":str(exc) if isinstance(exc,Failure) else "invalid"},400
+    if op=="tunnelPorts":
+        with connect() as db:
+            state=json.loads(db.execute("select v from config where k='state'").fetchone()[0])
+        try:
+            cfg=inventory.profile(d,state['servers'])
+            conflicts=inventory.port_conflicts(cfg,state['servers'],state['tunnels'],d.get('id'))
+        except (Failure,KeyError,ValueError,TypeError):
+            return {"error":"invalid"},400
+        return jsonify(data=dict(conflicts=conflicts))
     if op=="panelUpdate":
         import panel_update
         return jsonify(data=panel_update.request(d))

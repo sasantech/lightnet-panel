@@ -187,6 +187,73 @@ def forward_pairs(data):
     return list(pairs.items())
 
 
+def tunnel_bindings(cfg, servers):
+    """Public sockets a managed profile would listen on, excluding dial targets."""
+    if not managed(cfg):
+        return set()
+    mode = cfg['transport']
+    carrier = cfg.get('ipxProfile') if mode == 'tun' else mode
+    if mode == 'tun' and carrier in backpack_config.PORTLESS:
+        return set()
+
+    def address(side):
+        value = servers[cfg[side]]['address'].strip()
+        try:
+            return str(ipaddress.ip_address(value))
+        except ValueError:
+            return value.rstrip('.').lower()
+
+    bindings = set()
+    if carrier != 'xdi':  # XDI uses ICMP.
+        sides = ('source', 'destination') if carrier in ('fou-gre','gue-ipip') else (
+            'source' if direction(cfg)=='reverse' else 'destination',)
+        proto = 'UDP' if carrier in (*UDP_MODES,'awg','masque','fou-gre','gue-ipip') else 'TCP'
+        for side in sides:
+            bindings.add((address(side), proto, cfg['port']))
+    if mode != 'tun':
+        host = address('source')
+        proto = 'UDP' if mode=='udp' else 'TCP'
+        for port, _ in forward_pairs(cfg):
+            bindings.add((host, proto, port))
+    return bindings
+
+
+def port_conflicts(cfg, servers, tunnels, exclude=None):
+    requested = tunnel_bindings(cfg, servers)
+    if not requested:
+        return []
+    matches = []
+    for key, saved in tunnels.items():
+        if key == exclude:
+            continue
+        profiles = [saved]
+        if saved.get('status')=='changing' and saved.get('pendingProfile'):
+            profiles.append(saved['pendingProfile'])
+        seen = set()
+        for other in profiles:
+            try:
+                overlap = requested.intersection(tunnel_bindings(other, servers)) - seen
+                if not overlap:
+                    continue
+                family = TUNNEL_CATALOG[other['kind']]
+                mode = family['modes'][other['transport']]
+                if other['transport']=='tun':
+                    mode = family['ipx'].get(other.get('ipxProfile'), mode)
+                endpoints = [servers[other[k]]['address'] for k in ('source','destination')]
+            except (Failure, KeyError, TypeError, ValueError):
+                # Legacy records may reference a removed server or an obsolete mode.
+                continue
+            seen.update(overlap)
+            grouped = {}
+            for host, proto, port in sorted(overlap):
+                grouped.setdefault((host,proto), []).append(port)
+            for (host,proto),ports in grouped.items():
+                matches.append(dict(id=key, name=other.get('name',''), engine=family['title'],
+                                    mode=mode, endpoints=endpoints, address=host, protocol=proto,
+                                    ports=ports, stopped=saved.get('status')=='stopped'))
+    return sorted(matches, key=lambda match: match['stopped'])
+
+
 def forward_config(data):
     pairs=forward_pairs(data)
     side=0 if direction(data)=='reverse' else 1

@@ -2772,6 +2772,29 @@ function testSession(footer,key=''){
  return state
 }
 
+function conflictLine(item){
+ const ranges=[]
+ for(const n of item.ports){
+  const prev=ranges.at(-1)
+  if(prev&&prev[1]+1===n)prev[1]=n
+  else ranges.push([n,n])
+ }
+ const ports=ranges.map(([a,b])=>a===b?a:a+'–'+b).join(', ')
+ const owner=[item.name,item.engine,item.mode].filter(Boolean).join(' · ')
+ return [item.protocol+' '+ports,item.address,owner,item.endpoints.join(' → '),'#'+item.id.slice(0,8)].join(' · ')
+}
+function showPortConflicts(target,items){
+ target.replaceChildren()
+ target.hidden=!items.length
+ for(const stopped of [false,true]){
+  const group=items.filter(item=>item.stopped===stopped)
+  if(!group.length)continue
+  const section=box(target,stopped?'port-advisory':'port-blocked')
+  add(section,'strong',stopped?t('Also saved in stopped tunnels','این پورت‌ها در تونل‌های متوقف هم ذخیره شده‌اند'):
+   t('Port conflict · Change the overlapping ports','تداخل پورت · پورت‌های مشترک را تغییر دهید'))
+  for(const item of group)add(section,'bdi',conflictLine(item)).dir='ltr'
+ }
+}
 function cleanupMessage(v){
  const roles={source:t('Source','مبدأ'),destination:t('Destination','مقصد'),previous:t('Previous host','سرور قبلی')}
  const reasons={
@@ -3038,6 +3061,29 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
   next.className='wizard-next primary'
   footer.append(back,next,submit)
   let step=0,kernel=false
+  const warning=box(f,'port-conflicts')
+  warning.hidden=true
+  warning.setAttribute('role','status')
+  let portTimer,portRequest
+  function checkPorts(){
+   clearTimeout(portTimer)
+   portRequest?.abort()
+   warning.hidden=true
+   if(step!==1&&step!==3)return
+   steps[step].prepend(warning)
+   portTimer=setTimeout(async()=>{
+    if(!modal.open||!f.isConnected)return
+    const data=Object.fromEntries(new FormData(f))
+    data.id=id
+    data.port=Number(data.port)
+    data.mtu=Number(data.mtu)
+    const request=portRequest=new AbortController()
+    const result=await api('tunnelPorts',data,false,true,request.signal)
+    if(result&&request===portRequest&&f.isConnected)showPortConflicts(warning,result.conflicts)
+   },220)
+  }
+  f.addEventListener('input',checkPorts)
+  f.addEventListener('change',checkPorts)
   const showStep=index=>{
    step=index===2&&kernel?(step===3?1:3):index
    steps.forEach((section,i)=>{
@@ -3058,6 +3104,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
     if(!kernel)rows.push([titles[2],options.find(o=>o[0]===f.elements.performance.value)[1]])
     for(const [key,val] of rows){add(summary,'span',key);add(summary,'bdi',val)}
    }
+   checkPorts()
    modal.scrollTop=0
    steps[step].tabIndex=-1
    steps[step].focus({preventScroll:true})
@@ -3149,6 +3196,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
     el.parentElement.hidden=!visible
     el.required=visible
    }
+   checkPorts()
    const udp=(direct&&!['xdi','sni'].includes(ipxMode))||['quic','udp','kcp'].includes(method.value)||ipxMode==='udp'
    f.elements.port.parentElement.firstChild.textContent=port+' · '+(dir.value==='reverse'?source:destination)+' · '+(ipxMode==='xdi'||method.value==='xdi'?'ICMP':udp?'UDP':'TCP')
    const version='Backpack '+catalog.Backpack.version+' · '

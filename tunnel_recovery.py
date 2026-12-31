@@ -55,6 +55,7 @@ def resume_monitoring(directory,connect,tunnels):
                 if v!=seen or not expired(v):
                     continue
                 v.pop('cleanupReservation',None)
+                v.pop('pendingProfile',None)
                 v.update(status='unknown',armed=False,error=v.get('error') or 'operationInterrupted')
                 db.execute("update config set v=? where k='state'",(json.dumps(state),))
                 changed=True

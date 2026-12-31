@@ -1084,3 +1084,9 @@ body.invert-surface :is(header,form,.sheet,dialog,.overview-panel,.overview-tota
 .update-report [role=log]{margin-top:8px;background:var(--bg);padding:10px;border-radius:8px;white-space:pre-wrap;max-height:180px;overflow:auto;font:12px/1.9 monospace}
 #side-menu a[data-progress]:not([data-progress=""])::after{content:attr(data-progress);margin-inline-start:auto;font-size:11px}
 .rail #side-menu a[data-progress]:not([data-progress=""])::after{display:none}
+
+.port-conflicts{margin-block:8px 14px;max-height:24vh;overflow:auto}
+.port-conflicts>div{border-inline-start:3px solid currentColor;padding:8px 12px;border-radius:6px;background:var(--bg);font-size:13px}
+.port-conflicts bdi{display:block;color:var(--text);font-size:12px;overflow-wrap:anywhere;margin-top:4px}
+.port-blocked{color:var(--error)}
+.port-advisory{color:var(--muted)}

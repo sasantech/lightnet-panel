@@ -138,6 +138,16 @@ async function api(op, payload = {}, full = false, quiet = false, signal, errorT
     if (csrf!==$('meta[name=csrf]').content) return
     if (op==='security'&&response.ok&&result.data?.csrf) $('meta[name=csrf]').content=result.data.csrf
     if (result.error === 'login') return location.reload()
+    if(!response.ok&&result.error==='portConflict'&&result.data?.conflicts?.length){
+      const conflicts=result.data.conflicts
+      const target=$('dialog[open] .port-conflicts')
+      if(target){
+        showPortConflicts(target,conflicts)
+        target.scrollIntoView({block:'nearest'})
+      }
+      notify(t('Port conflict','تداخل پورت')+' · '+conflictLine(conflicts[0]),'failure')
+      return
+    }
     // A failed remote start can already have saved the profile. Reconcile
     // the table instead of leaving a creation form that would duplicate it.
     if (!response.ok && op==='tunnel' && payload.apply && result.data?.id && result.data.error){

@@ -145,6 +145,9 @@ tunnel_worker.serve_session()
                                 return
                             channel.sendall(b'running\n')
                             channel.shutdown_write()
+                    # Keep the mock SSH transport alive until the client reads
+                    # the second reply, just like a persistent SSH server.
+                    self.received.wait(8)
 
         peer=Peer('fixture')
         self.addCleanup(peer.listener.close)
@@ -173,6 +176,7 @@ tunnel_worker.serve_session()
                     for _ in range(2):
                         result=worker.session_call(folder,host,{'ssh:a':token},'a','status','a'*24,None,40)
                         self.assertEqual(result,'running')
+                    peer.received.set()
                     connector.result(timeout=3)
                     self.assertEqual(peer.logins,1)
                 finally:
