@@ -1,16 +1,24 @@
-const pages={
+let pages
+localize(()=>{
+pages={
  dashboard:t('Dashboard','داشبورد'),
  servers:t('Servers','سرورها'), tunnels:t('Tunnels','تونل‌ها'),topology:t('Topology','توپولوژی'),monitoring:t('Monitoring','مانیتورینگ'),automation:t('Automation','خودکارسازی'),accounts:t('Providers','ارائه‌دهندگان'),dns:'CDN',
  notes:t('Notes','یادداشت‌ها'),backup:t('Backup & Restore','پشتیبان و بازیابی'),
  security:t('Security','امنیت'),audit:t('Activity log','گزارش فعالیت'),settings:t('Settings','تنظیمات'),update:t('Update','به‌روزرسانی')
 }
+})
 const entries=Object.entries, keys=Object.keys, count=o=>keys(o).length
 const box=(p,c)=>{const el=add(p,'div','');el.className=c;return el}
 const action=(p,label,fn)=>{const b=add(p,'button',label);b.type='button';b.onclick=e=>b.closest('dialog')&&fn.constructor.name==='AsyncFunction'?busyAction(b,fn,e):fn(e);return b}
-const edit=t('Edit','ویرایش'),save=t('Save','ذخیره'),empty=t('Nothing to display','موردی برای نمایش وجود ندارد')
+let edit,save,empty
+localize(()=>{
+edit=t('Edit','ویرایش'),save=t('Save','ذخیره'),empty=t('Nothing to display','موردی برای نمایش وجود ندارد')
+})
 const fmt=n=>n.toLocaleString(fa?'fa-IR':'en')
 const date=ts=>ts?new Date(ts*1000).toLocaleString(fa?'fa-IR':'en-GB',{dateStyle:'short',timeStyle:'short'}):'—'
-const labels={...messages,telegram:'Telegram Alerts',telegramAlert:t('Telegram notification','اعلان تلگرام'),telegramFailed:t('Delivery failed','ارسال ناموفق'),autoRecovery:t('Auto Recovery','بازیابی خودکار'),recoveryDefaults:t('Recovery defaults','پیش‌فرض بازیابی'),queued:t('Start requested','درخواست شروع'),skipped:t('Already active','از قبل فعال'),ok:t('Success','موفق'),preview:t('Preview','پیش‌نمایش'),stopped:t('Stopped','متوقف'),
+let labels
+localize(()=>{
+labels={...messages,telegram:'Telegram Alerts',telegramAlert:t('Telegram notification','اعلان تلگرام'),telegramFailed:t('Delivery failed','ارسال ناموفق'),autoRecovery:t('Auto Recovery','بازیابی خودکار'),recoveryDefaults:t('Recovery defaults','پیش‌فرض بازیابی'),queued:t('Start requested','درخواست شروع'),skipped:t('Already active','از قبل فعال'),ok:t('Success','موفق'),preview:t('Preview','پیش‌نمایش'),stopped:t('Stopped','متوقف'),
  stale:t('Stale','نیاز به تازه‌سازی'),running:t('Running','در حال اجرا'),unknown:t('Unknown','نامشخص'),
  setup:t('Admin setup','ساخت مدیر'),login:t('Sign in','ورود'),server:pages.servers,
  note:pages.notes,tunnel:pages.tunnels,settings:pages.settings,account:pages.accounts,
@@ -25,6 +33,7 @@ Object.assign(messages,{
  rebootDenied:t('Check systemd and root or passwordless sudo permissions.','systemd و مجوز root یا sudo بدون رمز را بررسی کنید.'),
  rebootUnknown:t('No acknowledgement. Check uptime before retrying.','پاسخ قطعی نرسید. پیش از تلاش دوباره آپ‌تایم را بررسی کنید.'),
  missing:t('Token required','توکن لازم است'),remote:t('Service unavailable or request rejected','سرویس در دسترس نیست یا درخواست رد شد'),invalid:t('Check input or recovery key','ورودی یا کلید بازیابی را بررسی کنید')})
+})
 const main=$('main'),nav=add(document.body,'nav',''),sections={},anchors={}
 const modal=add(document.body,'dialog','')
 modal.id='modal'
@@ -134,8 +143,9 @@ function organizeNav(){
   add(nav,'div',name).className='nav-group'
   for(const key of visible){
    const a=anchors[key]
-   a.title=pages[key]
-   a.setAttribute('aria-label',pages[key])
+   const version=key==='update'&&nav.querySelector('.release-summary span')?.textContent
+   a.title=version?pages[key]+' · '+version:pages[key]
+   a.setAttribute('aria-label',a.title)
    nav.append(a)
   }
  })
@@ -179,7 +189,7 @@ function appearanceCard(parent,colors,sync){
  add(form,'h2',t('Appearance','ظاهر پنل'))
  add(form,'small',t('Preview each theme before saving. Choose a color or enter a HEX code.','رنگ هر تم را انتخاب کنید یا کد HEX وارد کنید و پیش‌نمایش را قبل از ذخیره ببینید.'))
  const grid=box(form,'appearance-grid')
- const draft={}
+ const draft=form.themeDraft={}
  for(const mode of ['light','dark']){
   const panel=box(grid,'appearance-mode')
   const head=box(panel,'appearance-head')
@@ -284,7 +294,10 @@ theme()
 action($('header'),'◐',()=>{localStorage.theme=localStorage.theme==='dark'?'light':'dark';theme()})
 const jump=add(document.body,'dialog','')
 jump.className='quick-nav'
-const jumpTitle=t('Find a page','جستجوی صفحه')
+let jumpTitle
+localize(()=>{
+jumpTitle=t('Find a page','جستجوی صفحه')
+})
 add(jump,'h2',jumpTitle)
 const input=add(jump,'input','')
 input.type='search'
@@ -323,10 +336,13 @@ document.addEventListener('keydown',e=>{
 const liveStatus=add(document.createDocumentFragment(),'small','')
 liveStatus.className='panel-live'
 $('header').prepend(liveStatus)
-const statusFilters={
+let statusFilters
+localize(()=>{
+statusFilters={
  servers:{online:t('Online','آنلاین'),offline:t('Offline','آفلاین')},
  tunnels:{running:t('Running','فعال'),disconnected:t('Disconnected','قطع‌شده')}
 }
+})
 const statusMembers={servers:new Map(),tunnels:new Map()}
 function statusSelection(key){
  const [page,query]=location.hash.slice(1).split('?')
@@ -393,7 +409,8 @@ function updatePage(root){
  })
  apply.className='primary'
  apply.hidden=true
- const hints={
+ let hints
+ localize(()=>{hints={
   checking:t('Checking GitHub…','در حال بررسی گیت‌هاب…'),
   updating:t('Backing up and updating. The panel may disconnect briefly.','در حال پشتیبان‌گیری و به‌روزرسانی؛ ممکن است پنل لحظاتی قطع شود.'),
   checkFailed:t('Could not read the GitHub version. Check connectivity and try again.','دریافت نسخه از گیت‌هاب ناموفق بود. اتصال را بررسی و دوباره تلاش کنید.'),
@@ -401,27 +418,20 @@ function updatePage(root){
   expired:t('Check the latest version again before updating.','قبل از نصب دوباره نسخه را بررسی کنید.'),
   unavailable:t('The host update service is unavailable. Run the installer once and choose Update.','سرویس به‌روزرسانی در دسترس نیست. یک بار نصب‌کننده را با گزینهٔ ۱ اجرا کنید.')
  }
+ card.querySelector('h2').textContent=t('Lightnet Panel updates','به‌روزرسانی پنل Lightnet')
+ current.previousElementSibling.textContent=t('Installed version','نسخهٔ فعلی')
+ latest.previousElementSibling.textContent=t('Latest on GitHub','آخرین نسخهٔ گیت‌هاب')
+ changes.querySelector('h3').textContent=t('What’s new','تغییرات نسخهٔ جدید')
+ link.textContent=t('Full release on GitHub ↗','مشاهدهٔ نسخه در گیت‌هاب ↗')
+ refresh.textContent=t('Check for updates','بررسی نسخهٔ جدید')
+ apply.textContent=t('Update now','به‌روزرسانی')
+ })
  let timer,info,initialVersion,retries=0,pending=false,lastCheck=0
  function schedule(delay){
   clearTimeout(timer)
   timer=setTimeout(()=>{if(!document.hidden)load('status')},delay)
  }
- async function load(action,commit){
-  if(pending)return
-  pending=true
-  clearTimeout(timer)
-  if(action==='check'){
-   lastCheck=Date.now()
-   refresh.disabled=apply.disabled=true
-   status.textContent=hints.checking
-  }
-  if(action==='apply')apply.disabled=refresh.disabled=true
-  const result=await api('panelUpdate',{action,commit,confirm:action==='apply'},false,true)
-  pending=false
-  if(result)retries=0
-  if(!result&&info?.status==='updating'&&++retries<60){schedule(3000);return}
-  info=result||{status:'unavailable',current:initialVersion}
-  initialVersion ||= info.current
+ function paintVersion(){
   current.textContent=info.current||'—'
   installed.textContent=info.current?'v'+info.current:''
   latest.textContent=info.latest||'—'
@@ -444,6 +454,28 @@ function updatePage(root){
   anchors.update.title=pages.update+' · '+label.textContent
   anchors.update.setAttribute('aria-label',anchors.update.title)
   status.textContent=hints[info.status]||message
+  return busy
+ }
+ document.addEventListener('panel-language',()=>{
+  if(info&&!pending)paintVersion()
+ })
+ async function load(action,commit){
+  if(pending)return
+  pending=true
+  clearTimeout(timer)
+  if(action==='check'){
+   lastCheck=Date.now()
+   refresh.disabled=apply.disabled=true
+   status.textContent=hints.checking
+  }
+  if(action==='apply')apply.disabled=refresh.disabled=true
+  const result=await api('panelUpdate',{action,commit,confirm:action==='apply'},false,true)
+  pending=false
+  if(result)retries=0
+  if(!result&&info?.status==='updating'&&++retries<60){schedule(3000);return}
+  info=result||{status:'unavailable',current:initialVersion}
+  initialVersion ||= info.current
+  const busy=paintVersion()
   if(info.status==='done'&&initialVersion&&info.current!==initialVersion){location.reload();return}
   const age=Date.now()-Math.max(lastCheck,(info.checked||0)*1000)
   if(action==='status'&&!busy&&info.status!=='failed'&&info.status!=='unavailable'&&
@@ -511,10 +543,13 @@ function select(parent,items){
  for(const [v,label] of entries(items))el.add(new Option(label,v))
  return el
 }
-const recoveryTitle=t('Auto Recovery','بازیابی خودکار')
-const recoveryLimit=t('Maximum attempts per outage','حداکثر تلاش برای هر قطعی')
-const recoveryDelay=t('Retry interval (seconds)','فاصله تلاش‌ها (ثانیه)')
-const rateLabel=t('Traffic · Mbps','ترافیک · Mbps')
+let recoveryTitle,recoveryLimit,recoveryDelay,rateLabel
+localize(()=>{
+recoveryTitle=t('Auto Recovery','بازیابی خودکار')
+recoveryLimit=t('Maximum attempts per outage','حداکثر تلاش برای هر قطعی')
+recoveryDelay=t('Retry interval (seconds)','فاصله تلاش‌ها (ثانیه)')
+rateLabel=t('Traffic · Mbps','ترافیک · Mbps')
+})
 function retryForm(s,id,v,done){
  const cfg=v?.recovery||s.settings.recoveryDefaults||{}
  const fields={limit:[recoveryLimit,cfg.limit||3,'number'],delay:[recoveryDelay,cfg.delay||60,'number']}
@@ -761,8 +796,8 @@ function workspace(s){
   sections[id==='note'?'notes':id].append(el)
   el.hidden=false
  }
- const dashboard=createDashboard()
- const monitor=monitorInventory(sections.servers,sync,dashboard.metrics,!!s.liveFrame)
+ let dashboard=createDashboard()
+ const monitor=monitorInventory(sections.servers,sync,(...args)=>dashboard.metrics(...args),!!s.liveFrame)
  let showLinks
  function display(frame){
   monitor.receive(frame.servers)
@@ -804,7 +839,7 @@ function workspace(s){
   sections[key].replaceChildren()
   draw(controller.signal)
  }
- function update(next,old){
+ function update(next,old,themeDraft){
   const changed=key=>!old||JSON.stringify(next[key])!==JSON.stringify(old[key])
   const servers=changed('servers')||!!pendingImport
   if(pendingImport){
@@ -862,10 +897,10 @@ function workspace(s){
    $('nav b').textContent=next.settings.title||'Lightnet'
    document.title=$('h1').textContent+' · '+$('nav b').textContent
    const previous=sections.settings.querySelector('.appearance')
-   const keep=previous&&JSON.stringify(activeColors)===JSON.stringify(next.settings.appearance)
+   const keep=old&&previous&&JSON.stringify(activeColors)===JSON.stringify(next.settings.appearance)
    activeColors=next.settings.appearance
    applyAppearance(activeColors)
-   replace('settings',()=>panelSettings(next,sync,keep?previous:null))
+   replace('settings',()=>panelSettings(next,sync,keep?previous:null,themeDraft))
   }
   if(servers||changed('notes'))renderNotes(next,sync)
   if(old)window.scrollTo(0,scroll)
@@ -890,6 +925,30 @@ function workspace(s){
   mutationRevision++
   return sync()
  }
+ document.addEventListener('panel-language',()=>{
+  const scroll=window.scrollY
+  for(const [key,a] of entries(anchors))a.querySelector('span').textContent=pages[key]
+  for(const a of [...tunnelTabs.children,...results.children])a.textContent=pages[a.hash.slice(1)]
+  tunnelTabs.setAttribute('aria-label',pages.tunnels)
+  drawer.setAttribute('aria-label',t('Navigation','منوی صفحات'))
+  closeMenu.setAttribute('aria-label',t('Close menu','بستن منو'))
+  jump.querySelector('h2').textContent=input.placeholder=jumpTitle
+  input.setAttribute('aria-label',jumpTitle)
+  jump.querySelector('button').textContent=t('Close','بستن')
+  finder.firstChild.data=jumpTitle
+  finder.title=jumpTitle+' · Ctrl K'
+  finder.setAttribute('aria-label',jumpTitle)
+  organizeNav()
+  syncRail()
+  const draft=sections.settings.querySelector(".appearance")?.themeDraft
+  sections.dashboard.replaceChildren()
+  dashboard=createDashboard()
+  sections.backup.querySelector('.auto-backups')?.remove()
+  update(s,null,draft)
+  route()
+  status(!liveStatus.classList.contains('retrying'))
+  window.scrollTo(0,scroll)
+ })
  function status(ok){
   liveStatus.classList.toggle('retrying',!ok)
   liveStatus.textContent=ok?t('Live','زنده'):t('Retrying…','تلاش مجدد…')
@@ -951,7 +1010,10 @@ function workspace(s){
  document.addEventListener('close',sync,true)
  timer=setTimeout(sync,delay)
 }
-const nameLabel=t('Label','نام نمایشی'),tokenLabel=t('Scoped token · leave blank to keep','توکن محدود · برای حفظ توکن خالی بگذارید')
+let nameLabel,tokenLabel
+localize(()=>{
+nameLabel=t('Label','نام نمایشی'),tokenLabel=t('Scoped token · leave blank to keep','توکن محدود · برای حفظ توکن خالی بگذارید')
+})
 function serverConfirmation(kind,info,accept){
  const deleting=kind==='removeServer',saved=kind==='saved'
  modal.replaceChildren()
@@ -1121,7 +1183,7 @@ function showSettingsTab(){
   else el.hidden=!current
  }
 }
-function panelSettings(s,sync,previous){
+function panelSettings(s,sync,previous,themeDraft){
  const root=sections.settings
  const tabs=box(root,'settings-tabs')
  for(const [key,name] of [['general',t('General','عمومی')],['themes',t('Themes','تم‌ها')]]){
@@ -1138,13 +1200,11 @@ function panelSettings(s,sync,previous){
  action(settings,t('Edit panel title & language','ویرایش عنوان و زبان پنل'),()=>form('settings',pages.settings,{
   title:[nameLabel,s.settings.title||'Lightnet'],language:[t('Language','زبان'),fa?'fa':'en',{fa:'فارسی',en:'English'}]
  },{},d=>d,()=>{
-  const language=$('#modal [name=language]').value
-  document.cookie='lang='+language+'; Path=/; Max-Age=31536000; SameSite=Strict'
-  if(language!==document.documentElement.lang)return location.reload()
+  changeLanguage($('#modal [name=language]').value)
   syncPanel()
  }))
  if(previous)themes.append(previous)
- else appearanceCard(themes,s.settings.appearance,sync)
+ else appearanceCard(themes,themeDraft||s.settings.appearance,sync)
  const cfg=s.telegram||{}
  const card=box(settings,'overview-panel telegram-card')
  const heading=add(card,'h2',t('Telegram Alerts','اعلان‌های تلگرام'))
@@ -1184,7 +1244,10 @@ function panelSettings(s,sync,previous){
  }
 
 }
-const networks={Cloudflare:'Cloudflare',ArvanCloud:t('ArvanCloud','ابر آروان')}
+let networks
+localize(()=>{
+networks={Cloudflare:'Cloudflare',ArvanCloud:t('ArvanCloud','ابر آروان')}
+})
 function cdn(root,s,signal,previousAccount,syncAfterChange){
  const top=box(root,'cdn-top')
  const home=action(top,'CDN',()=>show(''))
@@ -1502,11 +1565,17 @@ function cdnProvider(root,s,signal,saved,network,updateCount){
  }
 }
 
-const manual=t('Manual','دستی'), sample=t('Sample','نمونه'), provider=t('Provider','ارائه‌دهنده')
-const country=t('Country','کشور'),region=t('Region','منطقه'),statusLabel=t('Status','وضعیت')
-const address=t('IP or hostname','IP یا نام میزبان'),addServer=t('Add server','افزودن سرور')
+let manual,sample,provider,country,region,statusLabel,address,addServer
+localize(()=>{
+manual=t('Manual','دستی'), sample=t('Sample','نمونه'), provider=t('Provider','ارائه‌دهنده')
+country=t('Country','کشور'),region=t('Region','منطقه'),statusLabel=t('Status','وضعیت')
+address=t('IP or hostname','IP یا نام میزبان'),addServer=t('Add server','افزودن سرور')
+})
 const options=values=>Object.fromEntries(values.map(v=>[v,v]))
-const countryNames=new Intl.DisplayNames([fa?'fa':'en'],{type:'region'})
+let countryNames
+localize(()=>{
+countryNames=new Intl.DisplayNames([fa?'fa':'en'],{type:'region'})
+})
 function countryName(code){
  if(!/^[A-Z]{2}$/.test(code))return '—'
  return String.fromCodePoint(...Array.from(code,c=>127397+c.charCodeAt(0)))+' '+countryNames.of(code)
@@ -4020,6 +4089,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
  return applyFrame
 }
 
+localize(()=>{
 Object.assign(messages,{
  cleanupAccess:t('Verify SSH and the original server addresses before deleting.','دسترسی SSH و آدرس اصلی سرورها را برای حذف بررسی کنید.'),
  cleanupUnsafe:t('Preflight failed. Check SSH, service identity and file ownership. Nothing was removed.','بررسی اولیه ناموفق بود. دسترسی SSH، شناسهٔ سرویس‌ها و مالکیت فایل‌ها را بررسی کنید. چیزی حذف نشد.'),
@@ -4086,6 +4156,7 @@ Object.assign(messages,{
  linked:t('Change the tunnel endpoints before removing this server.','ابتدا این سرور را از پروفایل‌های تونل خارج کنید.'),
  closed:t('Terminal closed. Reopen to reconnect.','ترمینال بسته شد. برای اتصال دوباره آن را باز کنید.'),
  busySSH:t('Close an existing terminal first.','ابتدا یکی از ترمینال‌ها را ببندید.')
+})
 })
 function access(id,terminal,onConnected,host){
  return commit(terminal?'terminal':'ssh',terminal?{id,workspace:terminalWorkspace()}:{id},result=>{
@@ -4537,6 +4608,7 @@ function monitorInventory(root,sync,onMetrics,background){
  }}
 }
 
+localize(()=>{
 Object.assign(messages,{
  createdConflict:t('Creation accepted but automatic linking failed. Check the provider before retrying.','ساخت پذیرفته شد اما ثبت خودکار انجام نشد. قبل از تلاش دوباره حساب ارائه‌دهنده را بررسی کنید.'),
  cdnRejected:t('DNS request rejected. Check the record, TTL and proxy settings.','درخواست DNS رد شد. مقدار رکورد، TTL و پروکسی را بررسی کنید.'),
@@ -4548,6 +4620,7 @@ Object.assign(messages,{
  cloudUncertain:t('No definitive response. Check your provider before retrying.','پاسخ قطعی نرسید. پیش از تلاش مجدد وضعیت را در سایت ارائه‌دهنده بررسی کنید.'),
  cloudRejected:t('Provider rejected the request. Check permissions, limits, location and server state.','ارائه‌دهنده درخواست را نپذیرفت. مجوزها، محدودیت‌ها، منطقه و وضعیت سرور را بررسی کنید.'),
  badKey:t('Use an OpenSSH public key (Ed25519 or RSA).','کلید عمومی OpenSSH از نوع Ed25519 یا RSA وارد کنید.')
+})
 })
 function cloudConsole(id,account,sshEnabled,onImported,onChanged){
  const manageIt=account.provider==='ManageIt',doprax=account.provider==='Doprax'

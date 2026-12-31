@@ -1,8 +1,32 @@
 if(localStorage.theme==="dark")document.body.classList.add("dark")
-const fa = document.documentElement.lang === 'fa'
+let fa = document.documentElement.lang === 'fa'
 const t = (en, persian) => fa ? persian : en
 const $ = s => document.querySelector(s)
-const messages = {
+// Keep the original text nodes and controls, including typed values and file inputs.
+const localizedText=Array.from(document.querySelectorAll('[data-i18n]'),el=>{
+ const node=el.firstChild
+ const pair=JSON.parse(el.dataset.i18n)
+ el.replaceWith(node)
+ return {node,pair}
+})
+const languageBindings=[]
+function localize(draw){
+ languageBindings.push(draw)
+ draw()
+}
+function changeLanguage(language){
+ if(!['en','fa'].includes(language))return
+ document.cookie='lang='+language+'; Path=/; Max-Age=31536000; SameSite=Strict'
+ if(document.documentElement.lang===language)return
+ fa=language==='fa'
+ document.documentElement.lang=language
+ document.documentElement.dir=fa?'rtl':'ltr'
+ for(const {node,pair} of localizedText)node.data=t(...pair)
+ for(const draw of languageBindings)draw()
+ document.dispatchEvent(new Event('panel-language'))
+}
+let messages
+localize(()=>{messages = {
   denied:t('Sign-in failed','ورود ناموفق بود'),
   rate:t('Rate limit reached. Try again later.','تعداد درخواست‌ها زیاد است. کمی بعد دوباره تلاش کنید.'),
   backupRunning:t('Stop all tunnels before restoring a backup.','قبل از بازیابی بکاپ، همهٔ تونل‌ها را متوقف کنید.'),
@@ -23,23 +47,20 @@ const messages = {
   cidr:t('Use two non-overlapping private IPv4 networks in CIDR notation.','دو شبکه خصوصی IPv4 بدون هم‌پوشانی با قالب CIDR وارد کنید.'),
   busy:t('Only stopped profiles can be edited.','فقط پروفایل متوقف قابل ویرایش است.'),
   active:t('Active','فعال'), offline:t('External access is disabled. Choose sample data.','دسترسی بیرونی غیرفعال است. داده نمونه را انتخاب کنید.')
-}
+}})
 const loginTheme = $('#login-theme')
 if (loginTheme) {
   const updateLabel = () => {
     loginTheme.textContent = document.body.classList.contains('dark')
       ? t('☀ Light mode','☀ حالت روشن') : t('☾ Dark mode','☾ حالت تاریک')
   }
-  updateLabel()
+  localize(updateLabel)
   loginTheme.onclick = () => {
     localStorage.theme = document.body.classList.toggle('dark') ? 'dark' : 'light'
     updateLabel()
   }
 }
-$('#lang').onclick = () => {
-  document.cookie = 'lang=' + t('fa','en') + '; Path=/; Max-Age=31536000; SameSite=Strict'
-  location.reload()
-}
+$('#lang').onclick=()=>changeLanguage(t('fa','en'))
 const alertBox = $('[role=alert]')
 document.addEventListener('invalid', e => {
   e.target.setCustomValidity(t('Enter a valid value','مقدار معتبر وارد کنید'))
@@ -71,7 +92,8 @@ function notify(message,type='success'){
   },240)
  },type==='failure'?5600:3600)
 }
-const actionMessages={
+let actionMessages
+localize(()=>{actionMessages={
  tunnelStarted:t('Tunnel saved and started','تونل ذخیره و شروع شد'),
  tunnelRestarted:t('Tunnel updated and restarted','تونل به‌روزرسانی و دوباره راه‌اندازی شد'),
  login:t('Signed in','وارد شدید'),logout:t('Signed out','خارج شدید'),
@@ -82,7 +104,7 @@ const actionMessages={
  test:t('Connection successful','اتصال برقرار شد'),refresh:t('Inventory refreshed','فهرست سرورها به‌روز شد'),
  dns:t('DNS changes saved','تغییرات DNS ذخیره شد'),tunnel:t('Tunnel saved','تونل ذخیره شد'),
  removeTunnel:t('Tunnel removed','تونل حذف شد'),link:t('Tunnel status updated','وضعیت تونل به‌روز شد')
-}
+}})
 const sessionActions=new Set(['login','logout'])
 const flash=sessionStorage.getItem('panelFlash')
 sessionStorage.removeItem('panelFlash')
@@ -148,6 +170,7 @@ if (reveal) {
     password.type = visible ? 'text' : 'password'
     reveal.setAttribute('aria-label', visible ? t('Hide password','پنهان کردن رمز عبور') : t('Show password','نمایش رمز عبور'))
   }
+  localize(()=>setVisible(password.type==="text"))
   reveal.onclick = () => setVisible(password.type === 'password')
   window.addEventListener('pagehide', () => setVisible(false))
   bind('login', data => {
@@ -246,10 +269,22 @@ function renderNotes(state,sync){
   text.oninput()
   const cancel=form.querySelector('button[type=button]')
   const heading=form.querySelector('h2')
-  const initial=heading.textContent
+  let initial=heading.textContent
   const warning=add(form,'small','')
   warning.className='warn'
   const ui=form.notesUI={filter,sort,search,count,warning}
+  document.addEventListener('panel-language',()=>{
+   initial=t('New note','یادداشت جدید')
+   heading.textContent=ui.editing?t('Edit note','ویرایش یادداشت'):initial
+   search.placeholder=t('Search notes, servers or IP','جست‌وجوی متن، سرور یا IP')
+   search.setAttribute('aria-label',search.placeholder)
+   filter.setAttribute('aria-label',t('Filter notes','فیلتر یادداشت‌ها'))
+   sort.setAttribute('aria-label',t('Sort notes','ترتیب یادداشت‌ها'))
+   sort.options[0].text=t('Newest first','جدیدترین')
+   sort.options[1].text=t('Oldest first','قدیمی‌ترین')
+   sort.options[2].text=t('By title','عنوان')
+   text.oninput()
+  })
   ui.reset=()=>{
    form.reset()
    servers.selectedIndex=-1
@@ -364,6 +399,7 @@ if ($('#backup')) {
   visible(false)
   generated(true)
  }
+ localize(()=>visible(key.type==="text"))
  reveal.onclick=()=>visible(key.type==='password')
  $('#copy-key').onclick=async()=>{
   if(!key.value)return key.focus()

@@ -1,10 +1,10 @@
 {% set fa = request.cookies.get('lang','fa') == 'fa' %}
-{% macro t(en, persian) %}{{ persian if fa else en }}{% endmacro %}
+{% macro t(en, persian) %}<span data-i18n="{{ [en,persian]|tojson|forceescape }}">{{ persian if fa else en }}</span>{% endmacro %}
 {% macro eye() %}<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
 <path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="M3 3L21 21"/>
 </svg>{% endmacro %}
 <!doctype html>
-<html lang="{{ t('en','fa') }}" dir="{{ t('ltr','rtl') }}">
+<html lang="{{ 'fa' if fa else 'en' }}" dir="{{ 'rtl' if fa else 'ltr' }}">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="csrf" content="{{ csrf }}">
@@ -42,7 +42,7 @@
 <label for="login-password">{{ t('Password','گذرواژه') }}</label>
 <div class="password-input">
 <input id="login-password" type="password" name="password" required autocomplete="current-password" dir="ltr">
-<button type="button" id="show-password" aria-controls="login-password" aria-label="{{ t('Show password','نمایش رمز عبور') }}">
+<button type="button" id="show-password" aria-controls="login-password" aria-label="{{ 'نمایش رمز عبور' if fa else 'Show password' }}">
 {{ eye() }}</button>
 </div></div>
 <label class="remember"><input type="checkbox" name="remember" value="yes">{{ t('Remember me','مرا به خاطر بسپار') }}</label>
