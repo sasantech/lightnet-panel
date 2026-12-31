@@ -16,7 +16,8 @@ cat >"$unit.socket" <<'UNIT'
 [Socket]
 ListenStream=/run/lightnet-updater/backups.sock
 Accept=yes
-SocketUser=10001
+# UID 10001 belongs to the container and need not exist in host NSS.
+ExecStartPost=/usr/bin/chown 10001:10001 /run/lightnet-updater/backups.sock
 SocketMode=0600
 RemoveOnStop=yes
 [Install]
@@ -38,4 +39,14 @@ ReadWritePaths=-/var/backups/lightnet-panel
 CapabilityBoundingSet=
 UNIT
 systemctl daemon-reload
+if systemctl is-failed --quiet lightnet-backup.socket; then
+    systemctl reset-failed lightnet-backup.socket
+fi
 systemctl enable --now lightnet-backup.socket
+socket=/run/lightnet-updater/backups.sock
+if [ ! -S "$socket" ] || [ "$(stat -c '%u:%g:%a' "$socket")" != 10001:10001:600 ]; then
+    # Older, already listening units can retain the original socket ownership.
+    systemctl restart lightnet-backup.socket
+fi
+systemctl is-active --quiet lightnet-backup.socket
+[ -S "$socket" ] && [ "$(stat -c '%u:%g:%a' "$socket")" = 10001:10001:600 ]
