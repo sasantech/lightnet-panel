@@ -1,9 +1,16 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
-if [[ $EUID != 0 || $(uname -sm) != "Linux x86_64" || ! -d /run/systemd/system ]] || (( $(systemctl --version | awk 'NR==1 {print $2}') < 247 )); then
-    echo 'Requires root, Linux x86_64 and systemd 247 or newer.' >&2
-    exit 1
+source_url='@SOURCE@'
+check_only=false
+if [[ ${1:-} == --check-download ]]; then
+    check_only=true
+    shift
+else
+    if [[ $EUID != 0 || $(uname -sm) != "Linux x86_64" || ! -d /run/systemd/system ]] || (( $(systemctl --version | awk 'NR==1 {print $2}') < 247 )); then
+        echo 'Requires root, Linux x86_64 and systemd 247 or newer.' >&2
+        exit 1
+    fi
 fi
 panel=$1
 shift
@@ -19,22 +26,37 @@ if [[ $# == 1 && $1 == --tunnels ]]; then
     tunnels=true
     args+=(--tunnels)
     shift
-    command -v python3 >/dev/null
-    command -v groupadd >/dev/null
-    echo 'Enabling Lightnet tunnel management without SSH.'
+    if ! $check_only; then
+        command -v python3 >/dev/null
+        command -v groupadd >/dev/null
+        echo 'Enabling Lightnet tunnel management without SSH.'
+    fi
 fi
 [[ $# == 0 ]]
 [[ $panel == https://* ]]
-read -r code
+if ! $check_only; then read -r code; fi
+if [[ $source_url == panel ]]; then source_url="$panel/agent"; fi
+download() {
+    echo "Downloading $1"
+    curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 8 --max-time 120 --retry 2 --retry-max-time 130 "$source_url/$1" -o "$2" </dev/null || {
+        echo "Download failed for $1. Pairing has not started." >&2
+        exit 1
+    }
+}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-curl -fsS --proto '=https' --max-time 120 "$panel/agent/linux-amd64" -o "$tmp/agent"
+download linux-amd64 "$tmp/agent"
 printf '%s  %s\n' '@SHA256@' "$tmp/agent" | sha256sum --check -
 chmod 700 "$tmp/agent"
 if $tunnels; then
-    curl -fsS --proto '=https' --max-time 60 "$panel/agent/controller" -o "$tmp/controller.pyz"
+    download controller "$tmp/controller.pyz"
     printf '%s  %s\n' '@CONTROLLER@' "$tmp/controller.pyz" | sha256sum --check -
 fi
+if $check_only; then
+    echo 'PASS: downloads and SHA-256 verified. No installation or pairing attempted.'
+    exit 0
+fi
+echo 'Downloads verified. Contacting the panel for pairing...'
 printf '%s\n' "$code" | "$tmp/agent" pair "$panel" "${args[@]}" >"$tmp/connection"
 unset code
 cat >"$tmp/unit" <<'UNIT'

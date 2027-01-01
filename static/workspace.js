@@ -862,8 +862,9 @@ function subscribeStatus(display,initial){
  open()
 }
 
-let syncPanel
+let syncPanel,agentRelease
 function workspace(s){
+ agentRelease=s.agentRelease
  for(const id of ['notes','note','backup']){
   const el=$('#'+id)
   sections[id==='note'?'notes':id].append(el)
@@ -1816,6 +1817,20 @@ function identityPicker(f,items,onChange){
  render(items,'')
  return picker
 }
+function agentBootstrap(options,code=''){
+ const base=agentRelease?.base
+ const url=base?base+'/github-install.sh':location.origin+'/agent/install'
+ const pin=base?`printf '%s  %s\\n' '${agentRelease.sha}' "$f" | sha256sum -c - && `:''
+ const input=code?`printf '%s\\n' '${code}' | `:''
+ const mode=code?'':'--check-download '
+ return `( f=$(mktemp) || exit 1; trap 'unlink "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 8 --max-time 25 --retry 1 '${url}' -o "$f" && ${pin}${input}bash "$f" ${mode}'${location.origin}'${options} )`
+}
+
+function panelProbe(){
+ // No join code, installation, or dependency on GitHub.
+ return `( for n in 1 2 3; do echo "Panel check $n"; curl -q -sS --proto '=https' --connect-timeout 8 --max-time 15 -X POST '${location.origin}/agent/check' -w '\\nHTTP=%{http_code} DNS=%{time_namelookup}s TCP=%{time_connect}s TLS=%{time_appconnect}s FirstByte=%{time_starttransfer}s Total=%{time_total}s\\n'; done )`
+}
+
 function agentWindow(id,v,invite){
  const modal=add(document.body,'dialog','')
  add(modal,'h2','Lightnet Agent · '+serverName(v))
@@ -1844,6 +1859,24 @@ function agentWindow(id,v,invite){
   if(await api('lightnetAgent',{id,action:'revoke'})){modal.close();notify(t('Agent revoked','دسترسی Agent لغو شد'))}
  })
  revoke.className='danger'
+ const diagnostics=add(card,'details','')
+ add(diagnostics,'summary',t('Connection diagnostics','تشخیص اتصال'))
+ add(diagnostics,'p',t('Run on the target server. Neither check uses a join code or installs anything.','روی سرور مقصد اجرا کنید. هیچ‌کدام از تست‌ها کد عضویت مصرف نمی‌کنند و چیزی نصب نمی‌کنند.'))
+ function probe(label,line,description){
+  add(diagnostics,'strong',label)
+  add(diagnostics,'small',description)
+  const field=add(diagnostics,'textarea','')
+  Object.assign(field,{readOnly:true,dir:'ltr',rows:3,value:line})
+  field.setAttribute('aria-label',label)
+  action(diagnostics,t('Copy test','کپی تست'),async()=>{
+   try{await navigator.clipboard.writeText(line);notify(t('Copied','کپی شد'))}
+   catch{field.select()}
+  })
+ }
+ if(location.protocol==='https:'){
+  if(agentRelease)probe(t('GitHub download','دانلود گیت‌هاب'),agentBootstrap(' --tunnels'),t('Verifies both downloads with SHA-256 without contacting the panel.','هر دو فایل را بدون اتصال به پنل دانلود می‌کند و SHA-256 را می‌سنجد.'))
+  probe(t('Panel HTTPS','ارتباط HTTPS پنل'),panelProbe(),t('Expect HTTP 200 and lightnet-agent-ok three times. TCP without TLS means the handshake did not finish.','سه بار HTTP 200 و lightnet-agent-ok لازم است. اگر TCP زمان دارد و TLS صفر است، مذاکرهٔ TLS کامل نشده است.'))
+ }
  let timer
  function display(data){
   clearInterval(timer)
@@ -1855,13 +1888,14 @@ function agentWindow(id,v,invite){
   issue.textContent=v.agentBinding?t('New command','دستور جدید'):t('Generate command','ساخت دستور نصب')
   status.textContent=!secure?t('Open this panel over HTTPS.','پنل را با HTTPS باز کنید.'):v.agentPaired?t('Paired','جفت‌سازی شده'):t('Waiting for pairing','در انتظار اتصال')
   if(!data||!secure)return
-  command.value="printf '%s\\n' '"+data.code+"' | bash <(curl -fsS '"+location.origin+"/agent/install') '"+location.origin+"'"
+  let options=''
   if(data.tunnels)help.textContent+=t(' Tunnel management uses a local controller and Python 3. No SSH required for tunnels.',' مدیریت تونل با کنترل‌کنندهٔ محلی و پایتون ۳ انجام می‌شود و به SSH نیاز ندارد.')
   if(data.localSSH){
-   command.value+=' --local-ssh '+data.localSSH
+   options+=' --local-ssh '+data.localSSH
    help.textContent=t('Run as root on Linux x86_64 with curl and systemd 247+. Allows authenticated access only to local SSH on port ','روی لینوکس x86_64 با curl و systemd نسخه ۲۴۷ به بالا با root اجرا کنید. دسترسی با احراز هویت فقط به SSH محلی پورت ')+data.localSSH+t('. After pairing, press Reconnect and verify the host fingerprint. Keep this command private.',' فعال می‌شود. بعد از اتصال، اتصال مجدد را بزنید و اثر انگشت میزبان را تأیید کنید. دستور محرمانه است.')
   }
-  if(data.tunnels)command.value+=' --tunnels'
+  if(data.tunnels)options+=' --tunnels'
+  command.value=agentBootstrap(options,data.code)
   status.textContent=t('One-time command · expires at ','دستور یک‌بارمصرف · انقضا ')+new Date(data.expires*1000).toLocaleTimeString()
   timer=setInterval(async()=>{
    if(!card.isConnected||!modal.open)return clearInterval(timer)

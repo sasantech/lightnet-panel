@@ -938,7 +938,7 @@ def workspace_state(d,check_expired=True):
         live=app.extensions.get('live_status')
         if live:
             view['liveFrame']=live.view(live_status.identities(state,tokens))
-        return dict(**view,telegram=telegram_alerts.public(telegram),telegramAvailable=bool(app.config.get('PROVIDER_SOCKET') and app.config['SSH_ENABLED']),sshIdentities=identity_list(json.loads(cfg.get("ssh_identities","{}"))),adminName=cfg.get('admin_name','admin'),revision=revision,auditRevision=audit_revision, tunnelCatalog=[dict(v,kind=k,modes=list(v['modes'].items()),ipx=list(v.get('ipx',{}).items())) for k,v in inventory.TUNNEL_CATALOG.items()], trialsEnabled=os.getenv("LIGHTNET_TEMP_TESTS")=="1",
+        return dict(**view,agentRelease=agent_api.release(),telegram=telegram_alerts.public(telegram),telegramAvailable=bool(app.config.get('PROVIDER_SOCKET') and app.config['SSH_ENABLED']),sshIdentities=identity_list(json.loads(cfg.get("ssh_identities","{}"))),adminName=cfg.get('admin_name','admin'),revision=revision,auditRevision=audit_revision, tunnelCatalog=[dict(v,kind=k,modes=list(v['modes'].items()),ipx=list(v.get('ipx',{}).items())) for k,v in inventory.TUNNEL_CATALOG.items()], trialsEnabled=os.getenv("LIGHTNET_TEMP_TESTS")=="1",
                     cdnEnabled=bool(app.config.get("CDN_ENABLED")),
                     providersEnabled=bool(app.config.get("PROVIDER_SOCKET")) or not app.config.get("LOCAL_DNS"),
                     sshEnabled=app.config["SSH_ENABLED"], backhaul=inventory.BACKHAUL, providers=list(api.providers), offline=bool(app.config.get("LOCAL_DNS")),

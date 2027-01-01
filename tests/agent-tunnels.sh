@@ -2,7 +2,7 @@
 set -eu
 # Run against a locally built personal image. Nothing is published or exposed.
 cd "$(dirname "$0")/.."
-image=${1:-lightnet-dev-agent:1.3.1}
+image=${1:-lightnet-dev-agent:1.3.2}
 d=$(mktemp -d)
 mkdir "$d/tls"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \

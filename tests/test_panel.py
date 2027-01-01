@@ -53,6 +53,8 @@ class TestPanel(unittest.TestCase):
 
     def test_agent_browser(self):
         import re
+        self.enterContext(patch('agent_api.release',return_value=dict(
+            base='https://github.com/sasantech/lightnet-panel/releases/download/v1.3.2',sha='a'*64)))
         # Serve the local Flask client at a synthetic secure browser origin.
         def serve(route):
             req=route.request
@@ -80,11 +82,21 @@ class TestPanel(unittest.TestCase):
             page.fill('#modal [name=label]','Agent NL')
             page.fill('#modal [name=address]','192.0.2.15')
             page.click('#modal .window-actions .primary')
-            cmd=page.locator('.agent-panel textarea')
+            cmd=page.locator('.agent-panel > textarea')
             cmd.wait_for()
             line=cmd.input_value()
-            self.assertTrue('https://panel.test/agent/install' in line and len(line.splitlines())==1)
-            key=re.search('[a-f0-9]{64}',line).group()
+            self.assertIn('releases/download/v1.3.2/github-install.sh',line)
+            self.assertIn('sha256sum -c -',line)
+            self.assertEqual(len(line.splitlines()),1)
+            key=re.findall('[a-f0-9]{64}',line)[-1]
+            self.assertNotEqual(key,'a'*64)
+            page.click('.agent-panel summary')
+            download,probe=page.locator('.agent-panel details textarea').all()
+            self.assertIn('--check-download',download.input_value())
+            self.assertNotIn(key,download.input_value()+probe.input_value())
+            self.assertIn('https://panel.test/agent/check',probe.input_value())
+            self.assertNotIn('github.com',probe.input_value())
+            page.click('.agent-panel summary')
             guest=app.test_client()
             token=guest.post('/agent/pair',headers={'Authorization':'Bearer '+key}).json['token']
             sample=dict(cpu=42,uptime=3661,ram=[10,20],disk=[22,44],ping=120,version='1.3.0')
@@ -110,7 +122,7 @@ class TestPanel(unittest.TestCase):
             page.fill('#modal [name=sshPort]','2222')
             page.click('#modal .window-actions .primary')
             cmd.wait_for(timeout=5000)
-            self.assertTrue(cmd.input_value().endswith('--local-ssh 2222 --tunnels'))
+            self.assertTrue(cmd.input_value().endswith('--local-ssh 2222 --tunnels )'))
             self.assertNotIn('fixture-password',cmd.input_value())
             self.assertFalse(errors)
             browser.close()

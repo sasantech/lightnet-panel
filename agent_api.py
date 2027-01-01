@@ -98,8 +98,18 @@ def snapshot(connect,state,frame):
                 frame[sid]=dict(status='pending',agent=True)
 
 
+def release():
+    path=assets/'release.json'
+    return json.loads(path.read_text()) if path.is_file() else None
+
+
 def routes(connect):
     bp=Blueprint('lightnet_agent',__name__,url_prefix='/agent')
+
+    @bp.post('/check')
+    def check_panel():
+        # No credentials or database writes. Probe the same HTTPS upstream as pairing.
+        return Response('lightnet-agent-ok',mimetype='text/plain',headers={'Cache-Control':'no-store'})
 
     @bp.get('/linux-amd64')
     def binary():
@@ -112,7 +122,7 @@ def routes(connect):
     @bp.get('/install')
     def install():
         checksum=hashlib.sha256((assets/'lightnet-agent').read_bytes()).hexdigest()
-        script=(assets/'install.sh').read_text().replace('@SHA256@',checksum)
+        script=(assets/'install.sh').read_text().replace('@SHA256@',checksum).replace('@SOURCE@','panel')
         if (assets/'controller.pyz').exists():
             digest=hashlib.sha256((assets/'controller.pyz').read_bytes()).hexdigest()
             script=script.replace('@CONTROLLER@',digest)

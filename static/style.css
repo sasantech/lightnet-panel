@@ -1114,3 +1114,7 @@ dialog.engine-preflight{width:min(480px,95vw)}
 .agent-scopes small{color:var(--muted);margin-inline-start:auto}
 .agent-scopes label{display:flex;gap:6px;align-items:center;margin:0;font-size:13px}
 .agent-scopes input[type=checkbox]{width:16px;margin:0}
+.agent-panel details[open]{display:grid;gap:8px;padding:12px;border:1px solid var(--line);border-radius:10px}
+.agent-panel details summary{cursor:pointer;font-weight:600}
+.agent-panel details button{justify-self:start}
+.agent-panel details strong{margin-top:8px}

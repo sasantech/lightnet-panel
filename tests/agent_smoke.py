@@ -34,6 +34,9 @@ assert guest.post('/api/state',json={}).status_code==401
 assert guest.get('/agent/install').status_code==200
 binary=Path('/app/agent/lightnet-agent')
 assert guest.get('/agent/linux-amd64').data==binary.read_bytes()
+assert guest.post('/agent/check').data==b'lightnet-agent-ok'
+assert b'HTTPS OK' in subprocess.check_output([str(binary),'diagnose',base])
+assert subprocess.run([str(binary),'diagnose',base.replace('https:', 'http:')],capture_output=True).returncode!=0
 pair=[str(binary),'pair',base]
 credential=subprocess.check_output(pair,input=inv['code'].encode())
 assert subprocess.run(pair,input=inv['code'].encode(),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode!=0
@@ -46,7 +49,7 @@ try:
         assert child.poll() is None
         row=post('metrics').get(sid,{})
         if row.get('status')=='online':
-            assert row['version']=='1.3.1' and row['disk'][1]>0 and row['ram'][1]>0 and row['uptime']>0
+            assert row['version']=='1.3.2' and row['disk'][1]>0 and row['ram'][1]>0 and row['uptime']>0
             first=first or row['checked']
             if first<row['checked']:
                 break

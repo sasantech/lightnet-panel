@@ -22,6 +22,7 @@ FROM panel AS personal
 COPY benchmark/service/lightnet-link /app/lightnet-link
 COPY benchmark/service/control.py benchmark/service/backpack_exec.py benchmark/service/native.py benchmark/service/*.service /app/benchmark/service/
 USER root
+COPY agent/main.go /app/agent/
 COPY agent/controller.py agent/package.py /app/agent/
 RUN python /app/agent/package.py
 RUN mkdir /ipc && chown 10001 /ipc

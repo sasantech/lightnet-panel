@@ -9,16 +9,18 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
 
-const version = "1.3.1"
+const version = "1.3.2"
 
 type config struct {
 	Panel, Token string
@@ -53,11 +55,22 @@ func post(c config, path string, body any) ([]byte, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	var stage atomic.Int32
+	trace := &httptrace.ClientTrace{
+		ConnectStart:      func(string, string) { stage.Store(1) },
+		TLSHandshakeStart: func() { stage.Store(2) },
+		GotConn:           func(httptrace.GotConnInfo) { stage.Store(3) },
+		WroteRequest:      func(httptrace.WroteRequestInfo) { stage.Store(4) },
+	}
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	req.Header.Set("Content-Type", "application/json")
 	r, err := client.Do(req)
 	if err != nil {
-		return nil, 0, err
+		step := []string{"DNS/connection", "TCP", "TLS handshake or certificate", "HTTP request", "HTTP response"}[stage.Load()]
+		return nil, 0, fmt.Errorf("%s: %w", step, err)
 	}
 	defer r.Body.Close()
 	reply, err := io.ReadAll(io.LimitReader(r.Body, 1024))
@@ -191,6 +204,20 @@ func management(c config, tunnels bool) {
 }
 
 func run() int {
+	if len(os.Args) == 3 && os.Args[1] == "diagnose" {
+		start := time.Now()
+		reply, status, err := post(config{Panel: os.Args[2]}, "check", struct{}{})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if status != 200 || string(reply) != "lightnet-agent-ok" {
+			fmt.Fprintf(os.Stderr, "Unexpected panel response (HTTP %d)\n", status)
+			return 1
+		}
+		fmt.Printf("Panel HTTPS OK (%d ms)\n", time.Since(start).Milliseconds())
+		return 0
+	}
 	tunnels := len(os.Args) >= 4 && os.Args[len(os.Args)-1] == "--tunnels"
 	if tunnels {
 		os.Args = os.Args[:len(os.Args)-1]
@@ -210,7 +237,16 @@ func run() int {
 		reply, status, err := post(c, "pair", map[string]any{"localSSH": c.LocalSSH, "tunnels": tunnels})
 		var answer struct{ Token string }
 		if err != nil || status != 200 || json.Unmarshal(reply, &answer) != nil || len(answer.Token) != 64 {
-			fmt.Fprintln(os.Stderr, "Pairing failed. Check HTTPS connectivity and use a fresh code.")
+			switch {
+			case err != nil:
+				fmt.Fprintln(os.Stderr, "Panel pairing failed:", err)
+			case status == 401:
+				fmt.Fprintln(os.Stderr, "Pairing code expired, invalid or used. Generate a new command.")
+			case status == 409:
+				fmt.Fprintln(os.Stderr, "Agent permissions changed. Generate a new command.")
+			default:
+				fmt.Fprintf(os.Stderr, "Unexpected pairing response (HTTP %d)\n", status)
+			}
 			return 1
 		}
 		c.Token = answer.Token
