@@ -1118,3 +1118,9 @@ dialog.engine-preflight{width:min(480px,95vw)}
 .agent-panel details summary{cursor:pointer;font-weight:600}
 .agent-panel details button{justify-self:start}
 .agent-panel details strong{margin-top:8px}
+
+.agent-connection,.agent-local-ssh{border:1px solid var(--line);border-radius:10px;padding:12px;margin-block:10px;min-width:0}
+.agent-connection>label{margin:0}
+.agent-connection select{width:100%;min-width:0;text-overflow:ellipsis}
+.agent-connection details,.agent-connection label{min-width:0}
+.agent-local-ssh summary{cursor:pointer;font-weight:600}

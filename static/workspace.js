@@ -1832,6 +1832,32 @@ function panelProbe(mode){
  return "python3 - '"+location.origin+"/agent/check' "+mode+" <<'LIGHTNET_CHECK'\n"+qualityScript.trim()+"\nLIGHTNET_CHECK\n"
 }
 
+function agentDiagnostics(card){
+ const diagnostics=add(card,'details','')
+ add(diagnostics,'summary',t('Connection diagnostics','تشخیص اتصال'))
+ add(diagnostics,'p',t('Run on the target server. Neither check uses a join code or installs anything.','روی سرور مقصد اجرا کنید. هیچ‌کدام از تست‌ها کد عضویت مصرف نمی‌کنند و چیزی نصب نمی‌کنند.'))
+ function probe(label,line,description){
+  add(diagnostics,'strong',label)
+  add(diagnostics,'small',description)
+  const field=add(diagnostics,'textarea','')
+  Object.assign(field,{readOnly:true,dir:'ltr',rows:3,value:line})
+  field.setAttribute('aria-label',label)
+  action(diagnostics,t('Copy test','کپی تست'),async()=>{
+   try{await navigator.clipboard.writeText(field.value);notify(t('Copied','کپی شد'))}
+   catch{field.select()}
+  })
+  return field
+ }
+ if(location.protocol==='https:'){
+  if(agentRelease)probe(t('GitHub download','دانلود گیت‌هاب'),agentBootstrap(' --tunnels'),t('Verifies both downloads with SHA-256 without contacting the panel.','هر دو فایل را بدون اتصال به پنل دانلود می‌کند و SHA-256 را می‌سنجد.'))
+  const protocol=select(add(diagnostics,'label',t('Quality test protocol','پروتکل تست کیفیت')),{https:'HTTPS',tls:'Native TLS · TLS 1.3',wss:'WSS · WebSocket'})
+  const output=probe(t('Panel quality','کیفیت اتصال به پنل'),panelProbe(protocol.value),t('Python 3.8+ · Five attempts. TLS checks the certificate and handshake only. This does not change Agent transport.','پایتون ۳.۸ به بالا · پنج تلاش. TLS فقط گواهی و مذاکره را می‌سنجد. روش ارتباط Agent تغییر نمی‌کند.'))
+  protocol.onchange=()=>{output.value=panelProbe(protocol.value)}
+  add(diagnostics,'small',t('TCP Mux and QUIC have no test listener.','برای TCP Mux و QUIC سرویس تست در دسترس نیست.'))
+ }
+ return diagnostics
+}
+
 function agentWindow(id,v,invite){
  const modal=add(document.body,'dialog','')
  add(modal,'h2','Lightnet Agent · '+serverName(v))
@@ -1860,28 +1886,7 @@ function agentWindow(id,v,invite){
   if(await api('lightnetAgent',{id,action:'revoke'})){modal.close();notify(t('Agent revoked','دسترسی Agent لغو شد'))}
  })
  revoke.className='danger'
- const diagnostics=add(card,'details','')
- add(diagnostics,'summary',t('Connection diagnostics','تشخیص اتصال'))
- add(diagnostics,'p',t('Run on the target server. Neither check uses a join code or installs anything.','روی سرور مقصد اجرا کنید. هیچ‌کدام از تست‌ها کد عضویت مصرف نمی‌کنند و چیزی نصب نمی‌کنند.'))
- function probe(label,line,description){
-  add(diagnostics,'strong',label)
-  add(diagnostics,'small',description)
-  const field=add(diagnostics,'textarea','')
-  Object.assign(field,{readOnly:true,dir:'ltr',rows:3,value:line})
-  field.setAttribute('aria-label',label)
-  action(diagnostics,t('Copy test','کپی تست'),async()=>{
-   try{await navigator.clipboard.writeText(field.value);notify(t('Copied','کپی شد'))}
-   catch{field.select()}
-  })
-  return field
- }
- if(location.protocol==='https:'){
-  if(agentRelease)probe(t('GitHub download','دانلود گیت‌هاب'),agentBootstrap(' --tunnels'),t('Verifies both downloads with SHA-256 without contacting the panel.','هر دو فایل را بدون اتصال به پنل دانلود می‌کند و SHA-256 را می‌سنجد.'))
-  const protocol=select(add(diagnostics,'label',t('Quality test protocol','پروتکل تست کیفیت')),{https:'HTTPS',tls:'Native TLS · TLS 1.3',wss:'WSS · WebSocket'})
-  const output=probe(t('Panel quality','کیفیت اتصال به پنل'),panelProbe(protocol.value),t('Python 3.8+ · Five attempts. TLS checks the certificate and handshake only. This does not change Agent transport.','پایتون ۳.۸ به بالا · پنج تلاش. TLS فقط گواهی و مذاکره را می‌سنجد. روش ارتباط Agent تغییر نمی‌کند.'))
-  protocol.onchange=()=>{output.value=panelProbe(protocol.value)}
-  add(diagnostics,'small',t('TCP Mux and QUIC have no test listener.','برای TCP Mux و QUIC سرویس تست در دسترس نیست.'))
- }
+ agentDiagnostics(card)
  let timer
  function display(data){
   clearInterval(timer)
@@ -1963,7 +1968,7 @@ function serverForm(monitor,identities,id='',s={}){
    if(r.needsPair)notify(t('Generate and run a new command to apply Agent capabilities.','برای فعال‌کردن قابلیت‌های جدید، دستور جدید Agent را بسازید و اجرا کنید.'),'info')
    return
   }
-  if(f.elements.savePassword?.checked&&!showingSaved&&(f.elements.sshPassword?.value||f.elements.sshIdentity?.value)&&!f.elements.forget?.checked){
+  if((method!=='agent'||grants.get('terminal')?.checked||grants.get('reboot')?.checked)&&f.elements.savePassword?.checked&&!showingSaved&&(f.elements.sshPassword?.value||f.elements.sshIdentity?.value)&&!f.elements.forget?.checked){
    f.elements.sshPassword.value=''
    if(!s.sshSaved){
     notify(id?t('SSH access saved','دسترسی SSH ذخیره شد'):t('Server added','سرور اضافه شد'))
@@ -2115,7 +2120,14 @@ function serverForm(monitor,identities,id='',s={}){
     btn.title=t('HTTPS required','اتصال HTTPS لازم است')
    }
   }
-  const guide=add(f,'small','')
+  const connection=box(f,'agent-panel agent-connection')
+  const route=select(add(connection,'label',t('Agent connection','روش اتصال Agent')),{
+   agent:t('HTTPS · Agent only','HTTPS · فقط Agent'),
+   auto:t('HTTPS · Agent with direct SSH fallback','HTTPS · Agent با SSH مستقیم به‌عنوان پشتیبان')
+  })
+  route.onchange=()=>choose(route.value)
+  const guide=add(connection,'small','')
+  const diagnostics=agentDiagnostics(connection)
   const scopes=box(f,'agent-scopes')
   add(scopes,'strong',t('Agent permissions','مجوزهای Agent'))
   add(scopes,'small',t('Live monitoring included','پایش زنده فعال است'))
@@ -2130,7 +2142,7 @@ function serverForm(monitor,identities,id='',s={}){
    grants.set(key,input)
   }
   const localHint=add(scopes,'small',t('Tunnels use the local controller. Terminal and reboot require SSH credentials. Terminal access has all rights of that user. Auto may use direct SSH for operations outside the Agent permissions.','تونل‌ها با کنترل‌کنندهٔ محلی مدیریت می‌شوند. ترمینال و ریبوت نیاز به اطلاعات ورود SSH دارند. ترمینال تمام اختیارات آن کاربر را دارد. Auto برای عملیات خارج از مجوز Agent می‌تواند از SSH مستقیم استفاده کند.'))
-  switches.after(guide,scopes)
+  switches.after(connection,scopes)
   const start=f.elements.sshPort.parentElement
   const end=f.elements.notes.parentElement
   const inputs=[]
@@ -2138,6 +2150,10 @@ function serverForm(monitor,identities,id='',s={}){
   const sshFields=add(f,'fieldset','')
   sshFields.className='ssh-fields'
   start.before(sshFields)
+  const local=add(f,'details','')
+  local.className='agent-local-ssh'
+  add(local,'summary',t('Local SSH · Terminal and reboot','SSH محلی · ترمینال و ریبوت'))
+  sshFields.before(local)
   sshFields.append(...inputs)
   function choose(key){
    method=key
@@ -2145,7 +2161,17 @@ function serverForm(monitor,identities,id='',s={}){
    const management=[...grants.values()].some(el=>el.checked)
    localHint.hidden=!management
    sshFields.hidden=sshFields.disabled=method==='agent'&&!grants.get('terminal').checked&&!grants.get('reboot').checked
-   scopes.hidden=guide.hidden=method==='ssh'
+   scopes.hidden=connection.hidden=method==='ssh'
+   if(connection.hidden)diagnostics.open=false
+   else route.value=method
+   local.hidden=method!=='agent'||sshFields.hidden
+   if(local.hidden){
+    local.open=false
+    local.after(sshFields)
+   }else{
+    local.append(sshFields)
+    local.open=!s.sshSaved
+   }
    guide.textContent=method==='auto'?t('Agent first. If unavailable, use verified SSH.','اول Agent و در صورت عدم دسترسی، SSH تأییدشده.'):t('Agent only · no direct SSH connection','فقط Agent · بدون اتصال مستقیم SSH')
    f.querySelector('.window-actions .primary').textContent=method!=='ssh'&&!s.agentBinding?t('Save and get command','ذخیره و دریافت دستور'):save
   }

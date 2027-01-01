@@ -54,7 +54,7 @@ class TestPanel(unittest.TestCase):
     def test_agent_browser(self):
         import re
         self.enterContext(patch('agent_api.release',return_value=dict(
-            base='https://github.com/sasantech/lightnet-panel/releases/download/v1.3.4',sha='a'*64)))
+            base='https://github.com/sasantech/lightnet-panel/releases/download/v1.3.5',sha='a'*64)))
         # Serve the local Flask client at a synthetic secure browser origin.
         def serve(route):
             req=route.request
@@ -78,6 +78,20 @@ class TestPanel(unittest.TestCase):
             self.assertFalse(page.is_visible('#modal [name=sshPassword]'))
             page.check('#modal [data-grant=tunnels]')
             self.assertFalse(page.is_visible('#modal [name=sshPassword]'))
+            method=page.locator('#modal .agent-connection > label select')
+            self.assertEqual(method.input_value(),'agent')
+            page.click('#modal .agent-connection summary')
+            page.select_option('#modal .agent-connection details select','tls')
+            self.assertIn(" tls <<",page.locator('#modal .agent-connection textarea').last.input_value())
+            page.click('#modal .agent-connection summary')
+            method.select_option('auto')
+            self.assertTrue(page.is_visible('#modal [name=sshPassword]'))
+            method.select_option('agent')
+            self.assertFalse(page.is_visible('#modal [name=sshPassword]'))
+            page.check('#modal [data-grant=terminal]')
+            self.assertTrue(page.is_visible('#modal .agent-local-ssh [name=sshPassword]'))
+            page.uncheck('#modal [data-grant=terminal]')
+            self.assertFalse(page.is_visible('#modal [name=sshPassword]'))
             page.uncheck('#modal [data-grant=tunnels]')
             page.fill('#modal [name=label]','Agent NL')
             page.fill('#modal [name=address]','192.0.2.15')
@@ -85,22 +99,22 @@ class TestPanel(unittest.TestCase):
             cmd=page.locator('.agent-panel > textarea')
             cmd.wait_for()
             line=cmd.input_value()
-            self.assertIn('releases/download/v1.3.4/github-install.sh',line)
+            self.assertIn('releases/download/v1.3.5/github-install.sh',line)
             self.assertIn('sha256sum -c -',line)
             self.assertEqual(len(line.splitlines()),1)
             key=re.findall('[a-f0-9]{64}',line)[-1]
             self.assertNotEqual(key,'a'*64)
-            page.click('.agent-panel summary')
-            download,probe=page.locator('.agent-panel details textarea').all()
+            page.click('dialog[open] .agent-panel summary')
+            download,probe=page.locator('dialog[open] .agent-panel details textarea').all()
             self.assertIn('--check-download',download.input_value())
             self.assertNotIn(key,download.input_value()+probe.input_value())
             self.assertIn('https://panel.test/agent/check',probe.input_value())
             self.assertNotIn('github.com',probe.input_value())
             for mode in ('tls','wss','https'):
-                page.select_option('.agent-panel details select',mode)
+                page.select_option('dialog[open] .agent-panel details select',mode)
                 self.assertIn(" "+mode+" <<",probe.input_value())
                 self.assertNotIn(key,probe.input_value())
-            page.click('.agent-panel summary')
+            page.click('dialog[open] .agent-panel summary')
             guest=app.test_client()
             token=guest.post('/agent/pair',headers={'Authorization':'Bearer '+key}).json['token']
             sample=dict(cpu=42,uptime=3661,ram=[10,20],disk=[22,44],ping=120,version='1.3.0')
