@@ -187,7 +187,7 @@ def manifest_for(payload):
 def provision(channel,action,payload):
     # Preflight only needs lengths and hashes, not a second copy of the binary.
     manifest=payload if action=='check' else manifest_for(payload)
-    channel.exec_command(shlex.join(['python3','-I','-c',Path(engine_install.__file__).read_text()]))
+    ssh.task(channel,'engine',shlex.join(['python3','-I','-c',Path(engine_install.__file__).read_text()]))
     channel.sendall((json.dumps([action,manifest])+'\n').encode())
     stream=channel.makefile('rb')
     result=stream.readline(1024).strip()
@@ -213,7 +213,7 @@ stage_seconds = ContextVar('stage_seconds')
 def remote(directory,servers,tokens,sid,action,key,files=None):
     if action=='check':
         files=manifest_for(files)
-    if worker.sessions.get() is not None:
+    if worker.sessions.get() is not None and not ssh.agent_gateway.native(servers[sid]):
         return worker.session_call(directory,servers[sid],tokens,sid,action,key,files,stage_seconds.get())
     return worker.invoke('remote',action,directory,{sid:servers[sid]},tokens,sid,sid,action,key,files)
 
@@ -224,7 +224,7 @@ def control(transport,sock,host,action,key,files):
         channel.settimeout(35 if action=='install' else 24)
         if action in ('check','install'):
             return provision(channel,action,files)
-        channel.exec_command('/usr/local/libexec/lightnet-control')
+        ssh.task(channel,'control','/usr/local/libexec/lightnet-control')
         if action=='start' and 'backpack.toml' in files:
             action_code='startBackpack'
         elif action=='start' and json.loads(files['config.json']).get('Ports'):
@@ -236,7 +236,8 @@ def control(transport,sock,host,action,key,files):
         else:
             action_code=action
         channel.sendall((json.dumps(dict(id=key,action=action_code,files=files))+'\n').encode())
-        channel.shutdown_write()
+        if not isinstance(transport,ssh.TunnelSession):
+            channel.shutdown_write()
         result=channel.makefile('rb').readline(64).strip().decode()
         if result=='backpackMissing':
             raise Failure(result)
@@ -248,7 +249,7 @@ def control(transport,sock,host,action,key,files):
 def _remote(directory,servers,tokens,sid,action,key,files=None):
     def send(transport,sock):
         return control(transport,sock,servers[sid],action,key,files)
-    return ssh.open_session(directory,sid,servers[sid],tokens,None,False,None,monitor=send)
+    return ssh.tunnel_session(directory,sid,servers[sid],tokens,None,False,None,monitor=send)
 
 
 def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve,previous=None,progress=None):
@@ -260,7 +261,7 @@ def operate(directory,servers,tokens,tunnel,key,action,confirm,reserve,previous=
     addresses=[servers[k]['address'] for k in ids]
     for sid,addr in zip(ids,addresses):
         server=servers[sid]
-        if server.get('sample') or not server.get('sshChecked'):
+        if server.get('sample') or not ssh.tunnel_ready(server):
             error=Failure('unverified')
             error.server_id=sid
             raise error
@@ -468,16 +469,17 @@ def _cleanup_host(directory,servers,tokens,sid,key,host,apply):
             raise Failure('linkIP')
         with transport.open_session(timeout=5) as channel:
             channel.settimeout(20)
-            channel.exec_command(shlex.join(['python3','-I','-c',Path(tunnel_cleanup.__file__).read_text()]))
+            ssh.task(channel,'cleanup',shlex.join(['python3','-I','-c',Path(tunnel_cleanup.__file__).read_text()]))
             channel.sendall((json.dumps([key,host['peers'],apply])+'\n').encode())
-            channel.shutdown_write()
+            if not isinstance(transport,ssh.TunnelSession):
+                channel.shutdown_write()
             reply=channel.makefile('rb').readline(64).strip()
             if reply!=(b'removed' if apply is True else b'ready'):
                 detail=reply.decode('ascii',errors='replace')
                 if detail.startswith('unsafe:') and detail[7:] in tunnel_cleanup.REASONS:
                     raise Failure(detail[7:])
                 raise Failure('badReply' if reply else 'noReply')
-    ssh.open_session(directory,sid,servers[sid],tokens,None,False,None,monitor=send)
+    ssh.tunnel_session(directory,sid,servers[sid],tokens,None,False,None,monitor=send)
 
 
 class CleanupFailure(Failure):
@@ -503,7 +505,7 @@ def remove_instances(directory,servers,tokens,key,hosts,progress=None):
     check(re.fullmatch('[a-f0-9]{24}',key))
     for sid,host in hosts.items():
         server=servers[sid]
-        if (server.get('sample') or not server.get('sshChecked') or server['address']!=host['address']
+        if (server.get('sample') or not ssh.tunnel_ready(server) or server['address']!=host['address']
                 or not ipaddress.ip_address(host['address']).is_global):
             raise CleanupFailure('cleanupAccess',[dict(server=sid,reason='cleanupAccess')])
     end=time.monotonic()+worker.OPERATION_LIMIT
@@ -569,7 +571,7 @@ def core_status(files):
 def engine_host(state,tokens,sid):
     host=state['servers'].get(sid)
     check(host and not host.get('sample') and not host.get('pendingSince'))
-    if not host.get('sshChecked') or 'ssh:'+sid not in tokens:
+    if not ssh.agent_gateway.native(host) and (not host.get('sshChecked') or 'ssh:'+sid not in tokens):
         raise Failure('unverified')
     return host
 
@@ -622,7 +624,7 @@ def _engine_status(directory,state,tokens,d):
     def inspect(transport,sock):
         with transport.open_session(timeout=5) as channel:
             channel.settimeout(20)
-            channel.exec_command(shlex.join(['python3','-I','-c',Path(engine_install.__file__).read_text()]))
+            ssh.task(channel,'engine',shlex.join(['python3','-I','-c',Path(engine_install.__file__).read_text()]))
             op='inspectUsage' if d.get('usageOnly') is True else 'inspectCores'
             channel.sendall((json.dumps([op,{}])+'\n').encode())
             raw=channel.makefile('rb').readline(262144).strip()
@@ -631,7 +633,7 @@ def _engine_status(directory,state,tokens,d):
             if not raw.startswith(b'{'):
                 raise Failure('engineInspect')
             return core_usage(state,sid,json.loads(raw))
-    return ssh.open_session(directory,sid,host,tokens,None,False,None,monitor=inspect)
+    return ssh.tunnel_session(directory,sid,host,tokens,None,False,None,monitor=inspect)
 
 
 def install_engine(directory,state,tokens,d,*,stream=False):
@@ -656,6 +658,11 @@ def _install_engine(directory,state,tokens,d,report=None):
         url=d.get('url')
         if not isinstance(url,str) or not re.fullmatch(r'https://[^\s#@]{1,2048}',url) or not url.isascii():
             raise Failure('engineDownload')
+    if ssh.agent_gateway.native(host):
+        if source=='url':
+            raise Failure('agentSource')
+        if name=='lightnet-link':
+            url=''  # Use only the bundled, locally pinned binary.
     bundled=engine_bytes(name) if name=='lightnet-link' else None
     size=len(bundled) if bundled is not None else 36535496
 
@@ -664,7 +671,7 @@ def _install_engine(directory,state,tokens,d,report=None):
             report('inspect')
         with transport.open_session(timeout=5) as channel:
             channel.settimeout(85)
-            channel.exec_command(shlex.join(['python3','-I','-c',Path(engine_install.__file__).read_text()]))
+            ssh.task(channel,'engine',shlex.join(['python3','-I','-c',Path(engine_install.__file__).read_text()]))
             channel.sendall((json.dumps(['core',{'progress':bool(report)}])+'\n'+json.dumps([name,size,ENGINES[name],url])+'\n').encode())
             stream=channel.makefile('rb')
             def read_status():
@@ -696,7 +703,7 @@ def _install_engine(directory,state,tokens,d,report=None):
             if status not in (b'current',b'installed'):
                 raise Failure('installFailed')
             return {'status':status.decode()}
-    return ssh.open_session(directory,sid,host,tokens,None,False,lambda _:False,monitor=send)
+    return ssh.tunnel_session(directory,sid,host,tokens,None,False,lambda _:False,monitor=send)
 
 
 def remove_engine(directory,state,tokens,d):
@@ -716,7 +723,7 @@ def _remove_engine(directory,state,tokens,d):
     def remove(transport,sock):
         with transport.open_session(timeout=5) as channel:
             channel.settimeout(20)
-            channel.exec_command(shlex.join(['python3','-I','-c',Path(engine_install.__file__).read_text()]))
+            ssh.task(channel,'engine',shlex.join(['python3','-I','-c',Path(engine_install.__file__).read_text()]))
             channel.sendall((json.dumps(['removeCore',[name,key,checksum]])+'\n').encode())
             result=channel.makefile('rb').readline(64).strip()
             if result in (b'engineBusy',b'engineChanged',b'installHost'):
@@ -724,4 +731,4 @@ def _remove_engine(directory,state,tokens,d):
             if result!=b'removed':
                 raise Failure('engineRemovalFailed')
             return {'status':'removed'}
-    return ssh.open_session(directory,sid,host,tokens,None,False,None,monitor=remove)
+    return ssh.tunnel_session(directory,sid,host,tokens,None,False,None,monitor=remove)

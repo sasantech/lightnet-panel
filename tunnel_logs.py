@@ -62,7 +62,7 @@ def follow(directory,sid,server,token,unit,item):
     def watch(transport,sock):
         with transport.open_session(timeout=5) as channel:
             channel.settimeout(1)
-            channel.exec_command(shlex.join(['python3','-I','-c',_READER,unit]))
+            ssh.task(channel,"logs "+unit,shlex.join(['python3','-I','-c',_READER,unit]))
             buf=b''
             with _lock:
                 item['status']='live'
@@ -82,7 +82,7 @@ def follow(directory,sid,server,token,unit,item):
                         with _lock:
                             item['rows'].append(value)
     try:
-        ssh.open_session(directory,sid,server,{'ssh:'+sid:token},None,False,None,monitor=watch)
+        ssh.tunnel_session(directory,sid,server,{'ssh:'+sid:token},None,False,None,monitor=watch)
     except Exception:
         with _lock:
             item['status']='logUnavailable'
@@ -108,11 +108,11 @@ def snapshot(directory,state,tokens,key):
             sid=v[side]
             server=state['servers'][sid]
             token=tokens.get('ssh:'+sid)
-            if (not token or not server.get('sshChecked') or server.get('sample')
+            if ((not ssh.agent_gateway.native(server) and (not token or not server.get('sshChecked'))) or server.get('sample')
                     or (sid in ('1','2') and 'lab' in state['accounts'])):
                 result[side]=dict(status='unverified',rows=[])
                 continue
-            k=(directory,unit,sid,tuple(ssh.identity(server)),hashlib.sha256(token.encode()).digest())
+            k=(directory,unit,sid,tuple(ssh.identity(server)),server.get('agentBinding'),ssh.agent_gateway.native(server),hashlib.sha256((token or '').encode()).digest())
             item=_streams.get(k)
             if not item:
                 if len(_streams)>=12:

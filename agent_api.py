@@ -18,11 +18,17 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+def local_port(host):
+    grants=host.get('agentPermissions',[])
+    return host.get('sshPort',22) if any(k in grants for k in ('terminal','reboot')) else 0
+
+
 def manage(db,sid,host,action):
     check(host and not any(host.get(k) for k in ('sample','pendingSince','deletingSince')))
     check(action in ('issue','revoke'))
     db.execute('delete from agents where sid=?',(sid,))
     host.pop('agentPort',None)
+    host.pop('agentTunnels',None)
     host.pop('agentPaired',None)
     host.pop('agentBinding',None)
     if action=='revoke':
@@ -33,7 +39,7 @@ def manage(db,sid,host,action):
     db.execute('insert into agents(sid,binding,invite,expires) values(?,?,?,?)',
                (sid,host['agentBinding'],digest(code),expires))
     return dict(id=sid,code=code,expires=expires,binding=host['agentBinding'],
-                localSSH=host.get('sshPort',22) if host.get('agentPermissions') else 0)
+                tunnels='tunnels' in host.get('agentPermissions',[]),localSSH=local_port(host))
 
 
 def valid(data):
@@ -99,10 +105,18 @@ def routes(connect):
     def binary():
         return send_file(assets/'lightnet-agent',mimetype='application/octet-stream')
 
+    @bp.get('/controller')
+    def controller():
+        return send_file(assets/'controller.pyz',mimetype='application/octet-stream')
+
     @bp.get('/install')
     def install():
         checksum=hashlib.sha256((assets/'lightnet-agent').read_bytes()).hexdigest()
-        return Response((assets/'install.sh').read_text().replace('@SHA256@',checksum),mimetype='text/plain')
+        script=(assets/'install.sh').read_text().replace('@SHA256@',checksum)
+        if (assets/'controller.pyz').exists():
+            digest=hashlib.sha256((assets/'controller.pyz').read_bytes()).hexdigest()
+            script=script.replace('@CONTROLLER@',digest)
+        return Response(script,mimetype='text/plain')
 
     def bearer():
         header=request.headers.get('Authorization','')
@@ -126,9 +140,11 @@ def routes(connect):
                 return {},401
             body=request.get_json(silent=True)
             port=body.get('localSSH',0) if isinstance(body,dict) else 0
-            if type(port)!=int or port!=(host.get('sshPort',22) if host.get('agentPermissions') else 0):
+            tunnels=body.get('tunnels',False) if isinstance(body,dict) else False
+            if type(port)!=int or port!=local_port(host) or tunnels is not ('tunnels' in host.get('agentPermissions',[])):
                 return {},409
             host['agentPort']=port
+            host['agentTunnels']=tunnels
             key=secrets.token_hex(32)
             host['agentPaired']=True
             db.execute('update agents set invite=null,secret=?,expires=unixepoch()+? where sid=?',

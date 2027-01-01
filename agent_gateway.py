@@ -1,4 +1,4 @@
-"""Private rendezvous for enrolled agents and the panel's authenticated SSH client.
+"""Private rendezvous for enrolled agents and the panel's tunnel and SSH clients.
 
 Only the HTTP side is proxied by nginx. The local side is a Unix socket in
 the app's private tmpfs, including for the short-lived tunnel workers.
@@ -18,6 +18,7 @@ import threading
 from adapters import Failure
 
 PROTOCOL='lightnet-ssh'
+TUNNELS='lightnet-tunnels'
 LOCAL='/tmp/lightnet-agent-client.sock'
 PUBLIC='/ipc/lightnet-agent.sock'
 
@@ -43,7 +44,7 @@ class Gateway:
     def close(self,sid=None):
         with self.condition:
             for key,entry in list(self.idle.items()):
-                if sid is None or sid==key:
+                if sid is None or sid==key[0]:
                     del self.idle[key]
                     entry['event'].set()
             for sock,key in list(self.active.items()):
@@ -69,7 +70,7 @@ class Enrollment(BaseHTTPRequestHandler):
     def do_GET(self):
         self.close_connection=True
         auth=self.headers.get('Authorization','')
-        if (self.path!='/agent/ssh' or self.headers.get('Upgrade')!=PROTOCOL or
+        if (self.path!='/agent/ssh' or self.headers.get('Upgrade') not in (PROTOCOL,TUNNELS) or
                 not re.fullmatch('Bearer [a-f0-9]{64}',auth)):
             return self.finish_reply(401)
         secret=hashlib.sha256(auth[7:].encode()).hexdigest()
@@ -79,25 +80,30 @@ class Enrollment(BaseHTTPRequestHandler):
             return self.finish_reply(403)
         sid,binding,host=identity
         port=self.headers.get('Lightnet-Port')
-        if not host.get('agentPermissions') or port!=str(host.get('sshPort',22)) or port!=str(host.get('agentPort')):
+        protocol=self.headers['Upgrade']
+        slot=(sid,protocol)
+        if protocol==TUNNELS:
+            if not native(host):
+                return self.finish_reply(409)
+        elif (host.get('agentTunnels') and not {'terminal','reboot'}.intersection(host.get('agentPermissions',[]))) or not host.get('agentPermissions') or port!=str(host.get('sshPort',22)) or port!=str(host.get('agentPort')):
             return self.finish_reply(409)
         peer=str(ipaddress.ip_address(self.headers['X-Real-IP']))
         item=dict(event=threading.Event(),binding=binding,secret=secret,peer=peer,port=port,
                   sock=self.connection,ready=threading.Event())
         with hub.condition:
-            if sid in hub.idle:
+            if slot in hub.idle:
                 return self.finish_reply(409)
-            hub.idle[sid]=item
+            hub.idle[slot]=item
             hub.condition.notify_all()
         item['event'].wait(20)
         with hub.condition:
-            if hub.idle.get(sid) is item:
-                del hub.idle[sid]
+            if hub.idle.get(slot) is item:
+                del hub.idle[slot]
             if not item.get('accepted'):
                 return self.finish_reply(204)
         self.send_response(101)
         self.send_header('Connection','Upgrade')
-        self.send_header('Upgrade',PROTOCOL)
+        self.send_header('Upgrade',protocol)
         self.end_headers()
         item['ready'].set()
         item['sent'].wait(6)
@@ -109,10 +115,11 @@ class Local(socketserver.BaseRequestHandler):
         self.request.settimeout(4)
         try:
             sid,binding,scope=json.loads(self.request.makefile('rb').readline(1024))
+            slot=(sid,TUNNELS if scope=='native' else PROTOCOL)
             with hub.condition:
-                if not hub.condition.wait_for(lambda:sid in hub.idle,timeout=2):
+                if not hub.condition.wait_for(lambda:slot in hub.idle,timeout=2):
                     return
-                item=hub.idle[sid]
+                item=hub.idle[slot]
                 if item['binding']!=binding:
                     return
             identity=hub.authorized(item['secret'])
@@ -120,10 +127,13 @@ class Local(socketserver.BaseRequestHandler):
                 return
             host=identity[2]
             grants=host.get('agentPermissions',[])
-            if not grants or (scope!='verify' and scope not in grants) or item['port']!=str(host['sshPort']):
+            if scope=='native':
+                if not native(host):
+                    return
+            elif not grants or (scope!='verify' and scope not in grants) or item['port']!=str(host['sshPort']):
                 return
             with hub.condition:
-                if hub.idle.get(sid) is not item:
+                if hub.idle.get(slot) is not item:
                     return
                 if sum(key==sid for key in hub.active.values())>=16:
                     return
@@ -131,7 +141,7 @@ class Local(socketserver.BaseRequestHandler):
                 # closes it even while nginx is completing the upgrade.
                 guard=item['sock'].dup()
                 hub.active[guard]=sid
-                del hub.idle[sid]
+                del hub.idle[slot]
                 item.update(accepted=True,sent=threading.Event())
                 item['event'].set()
             try:
@@ -202,9 +212,13 @@ def acquire(sid,host,scope):
         address,fds,_,_=socket.recv_fds(control,80,1)
         if not fds:
             raise OSError()
-        sock=AgentSocket(fds[0],control,address.decode(),host['sshPort'])
+        sock=AgentSocket(fds[0],control,address.decode(),host.get('sshPort',22))
         sock.settimeout(6)
         return sock
     except OSError:
         control.close()
         raise Failure('agentOffline') from None
+
+def native(host):
+    return bool(host.get('agentPaired') and host.get('agentBinding') and host.get('agentTunnels')
+                and host.get('accessMode')!='ssh' and 'tunnels' in host.get('agentPermissions',[]))

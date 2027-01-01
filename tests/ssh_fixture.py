@@ -59,9 +59,6 @@ class Echo(paramiko.ServerInterface):
                 if channel:
                     channel.settimeout(8)
                     while data:=channel.recv(1024):
-                        if getattr(channel,'inspect_agent',False):
-                            channel.sendall(b'{"files":{},"usage":{"lightnet-link":[],"backpack":[]}}\n')
-                            continue
                         if getattr(channel,'metrics',False):
                             import time
                             time.sleep(1)

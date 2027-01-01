@@ -1822,7 +1822,7 @@ function agentWindow(id,v,invite){
  const card=box(modal,'agent-panel')
  const status=add(card,'strong','')
  status.setAttribute('role','status')
- add(card,'p',t('For management, enable the required permissions in Edit and verify the local SSH service.','برای مدیریت، دسترسی‌های لازم را در ویرایش فعال کنید و سرویس SSH محلی را تأیید کنید.'))
+ add(card,'p',t('Enable tunnel management in Edit. Only terminal and reboot need local SSH.','مدیریت تونل را در ویرایش فعال کنید. فقط ترمینال و ریبوت به SSH محلی نیاز دارند.'))
  const command=add(card,'textarea','')
  command.readOnly=true
  command.dir='ltr'
@@ -1856,10 +1856,12 @@ function agentWindow(id,v,invite){
   status.textContent=!secure?t('Open this panel over HTTPS.','پنل را با HTTPS باز کنید.'):v.agentPaired?t('Paired','جفت‌سازی شده'):t('Waiting for pairing','در انتظار اتصال')
   if(!data||!secure)return
   command.value="printf '%s\\n' '"+data.code+"' | bash <(curl -fsS '"+location.origin+"/agent/install') '"+location.origin+"'"
+  if(data.tunnels)help.textContent+=t(' Tunnel management uses a local controller and Python 3. No SSH required for tunnels.',' مدیریت تونل با کنترل‌کنندهٔ محلی و پایتون ۳ انجام می‌شود و به SSH نیاز ندارد.')
   if(data.localSSH){
    command.value+=' --local-ssh '+data.localSSH
    help.textContent=t('Run as root on Linux x86_64 with curl and systemd 247+. Allows authenticated access only to local SSH on port ','روی لینوکس x86_64 با curl و systemd نسخه ۲۴۷ به بالا با root اجرا کنید. دسترسی با احراز هویت فقط به SSH محلی پورت ')+data.localSSH+t('. After pairing, press Reconnect and verify the host fingerprint. Keep this command private.',' فعال می‌شود. بعد از اتصال، اتصال مجدد را بزنید و اثر انگشت میزبان را تأیید کنید. دستور محرمانه است.')
   }
+  if(data.tunnels)command.value+=' --tunnels'
   status.textContent=t('One-time command · expires at ','دستور یک‌بارمصرف · انقضا ')+new Date(data.expires*1000).toLocaleTimeString()
   timer=setInterval(async()=>{
    if(!card.isConnected||!modal.open)return clearInterval(timer)
@@ -1902,7 +1904,7 @@ function serverForm(monitor,identities,id='',s={}){
    d.connection=method
    d.agentPermissions=method==='ssh'?[]:[...grants].filter(([,el])=>el.checked).map(([k])=>k)
   }
-  if(method==='agent'&&!d.agentPermissions.length){
+  if(method==='agent'&&!d.agentPermissions.some(k=>k!=='tunnels')){
    for(const k of keys(d))if(k.startsWith('ssh')||k==='savePassword'||k==='adminPassword'||k==='forget')delete d[k]
    return {...d,connection:'agent'}
   }
@@ -1919,7 +1921,7 @@ function serverForm(monitor,identities,id='',s={}){
  },r=>{
   if(r.code||r.needsPair){
    agentWindow(r.id,{...s,label:f.elements.label.value,address:f.elements.address?.value||s.address,agentBinding:true},r.code?r:null)
-   if(r.needsPair)notify(t('Generate and run a new Agent command to enable local SSH.','برای فعال‌سازی SSH محلی، دستور جدید Agent را بسازید و اجرا کنید.'),'info')
+   if(r.needsPair)notify(t('Generate and run a new command to apply Agent capabilities.','برای فعال‌کردن قابلیت‌های جدید، دستور جدید Agent را بسازید و اجرا کنید.'),'info')
    return
   }
   if(f.elements.savePassword?.checked&&!showingSaved&&(f.elements.sshPassword?.value||f.elements.sshIdentity?.value)&&!f.elements.forget?.checked){
@@ -1964,7 +1966,7 @@ function serverForm(monitor,identities,id='',s={}){
  })
  let approved=false
  f.addEventListener('submit',async e=>{
-  if((method==='agent'&&![...grants.values()].some(el=>el.checked))||approved||!s.sshSaved||(!picker.value&&(!pass.value||pass.disabled))||showingSaved||forget?.checked)return
+  if((method==='agent'&&!grants.get('terminal')?.checked&&!grants.get('reboot')?.checked)||approved||!s.sshSaved||(!picker.value&&(!pass.value||pass.disabled))||showingSaved||forget?.checked)return
   e.preventDefault()
   e.stopImmediatePropagation()
   const pending=pass.value,selected=picker.value
@@ -2088,7 +2090,7 @@ function serverForm(monitor,identities,id='',s={}){
    label.prepend(input)
    grants.set(key,input)
   }
-  const localHint=add(scopes,'small',t('Management uses the server’s local SSH service, username, password and host fingerprint. Terminal access has all rights of that user. Auto may use direct SSH for operations outside the Agent permissions.','مدیریت از سرویس SSH محلی، نام کاربری، رمز و اثر انگشت میزبان استفاده می‌کند. ترمینال تمام اختیارات آن کاربر را دارد. Auto برای عملیات خارج از مجوز Agent می‌تواند از SSH مستقیم استفاده کند.'))
+  const localHint=add(scopes,'small',t('Tunnels use the local controller. Terminal and reboot require SSH credentials. Terminal access has all rights of that user. Auto may use direct SSH for operations outside the Agent permissions.','تونل‌ها با کنترل‌کنندهٔ محلی مدیریت می‌شوند. ترمینال و ریبوت نیاز به اطلاعات ورود SSH دارند. ترمینال تمام اختیارات آن کاربر را دارد. Auto برای عملیات خارج از مجوز Agent می‌تواند از SSH مستقیم استفاده کند.'))
   switches.after(guide,scopes)
   const start=f.elements.sshPort.parentElement
   const end=f.elements.notes.parentElement
@@ -2103,7 +2105,7 @@ function serverForm(monitor,identities,id='',s={}){
    for(const [name,btn] of choices)btn.setAttribute('aria-pressed',String(name===method))
    const management=[...grants.values()].some(el=>el.checked)
    localHint.hidden=!management
-   sshFields.hidden=sshFields.disabled=method==='agent'&&!management
+   sshFields.hidden=sshFields.disabled=method==='agent'&&!grants.get('terminal').checked&&!grants.get('reboot').checked
    scopes.hidden=guide.hidden=method==='ssh'
    guide.textContent=method==='auto'?t('Agent first. If unavailable, use verified SSH.','اول Agent و در صورت عدم دسترسی، SSH تأییدشده.'):t('Agent only · no direct SSH connection','فقط Agent · بدون اتصال مستقیم SSH')
    f.querySelector('.window-actions .primary').textContent=method!=='ssh'&&!s.agentBinding?t('Save and get command','ذخیره و دریافت دستور'):save
@@ -2198,7 +2200,7 @@ async function ensureEngines(state,pair,profiles){
  const dialog=add(document.body,'dialog','')
  dialog.className='engine-preflight'
  add(dialog,'h2',t('Tunnel engines','هسته‌های تونل'))
- const status=add(dialog,'p',t('Checking both servers over SSH…','در حال بررسی هر دو سرور با SSH…'))
+ const status=add(dialog,'p',t('Checking both servers…','در حال بررسی هر دو سرور…'))
  status.setAttribute('role','status')
  const error=box(dialog,'error')
  error.hidden=true
@@ -2264,6 +2266,10 @@ async function ensureEngines(state,pair,profiles){
    const source=entry.source=select(add(row,'label',t('Install from','روش نصب')),{
     panel:t('Panel via SSH','انتقال از پنل با SSH'),github:t('GitHub · direct download','دانلود مستقیم از GitHub'),url:t('Custom HTTPS link','لینک مستقیم HTTPS')
    })
+   if(state.servers[id]?.agentTunnelReady){
+    source.replaceChildren(new Option('Lightnet Agent','panel'))
+    if(engine==='backpack')source.add(new Option('GitHub','github'))
+   }
    const url=entry.url=add(add(row,'label',t('Engine file URL','لینک فایل هسته')),'input','')
    Object.assign(url,{type:'url',pattern:'https://.+',maxLength:2048,dir:'ltr',required:true,autocomplete:'off'})
    source.onchange=()=>{url.disabled=url.parentElement.hidden=source.value!=='url'}
@@ -2470,18 +2476,19 @@ function manageEngines(id,v){
   github:t('GitHub · direct download','دانلود مستقیم از GitHub'),
   url:t('Custom HTTPS link','لینک مستقیم دلخواه')
  })
+ if(v.agentTunnelReady)source.replaceChildren(new Option('Lightnet Agent','panel'))
  const link=add(add(form,'label',t('Direct HTTPS link','لینک مستقیم HTTPS')),'input','')
  Object.assign(link,{type:'url',dir:'ltr',placeholder:'https://…',pattern:'https://.+',maxLength:2048,autocomplete:'off'})
  const hint=add(form,'small','')
  source.onchange=()=>{
   link.disabled=link.parentElement.hidden=source.parentElement.hidden||source.value!=='url'
   link.required=!link.disabled
-  hint.textContent=source.value==='panel'?t('Transfer over verified SSH. No GitHub access needed on the server.','فایل با SSH تأییدشده منتقل می‌شود. سرور نیازی به دسترسی به گیت‌هاب ندارد.'):
+  hint.textContent=v.agentTunnelReady?t('Transfer via Agent without SSH','انتقال از طریق Agent بدون SSH'):source.value==='panel'?t('Transfer over verified SSH. No GitHub access needed on the server.','فایل با SSH تأییدشده منتقل می‌شود. سرور نیازی به دسترسی به گیت‌هاب ندارد.'):
    source.value==='github'?t('The server downloads the pinned release directly from GitHub.','سرور نسخهٔ تأییدشده را مستقیماً از گیت‌هاب می‌گیرد.'):
    t('Public HTTPS file on port 443, not a script. Only the matching file is accepted.','لینک عمومی HTTPS روی پورت ۴۴۳ به فایل منطبق با نسخهٔ پنل بدهید. اسکریپت پذیرفته نمی‌شود.')+' '+(engine.value==='backpack'?'backpack / backpack_linux_amd64.tar.gz':'lightnet-link')
  }
  source.onchange()
- add(form,'p',t('Requires root SSH, systemd and Linux x86-64. Installs the engine only. No tunnel is started or restarted.','نیازمند SSH روت، systemd و لینوکس x86-64 است. فقط هسته نصب می‌شود و هیچ تونلی اجرا یا ری‌استارت نمی‌شود.'))
+ add(form,'p',t('Requires Agent or root SSH, systemd and Linux x86-64. Installs the engine only. No tunnel is started or restarted.','نیازمند Agent یا SSH روت، systemd و لینوکس x86-64 است. فقط هسته نصب می‌شود و هیچ تونلی اجرا یا ری‌استارت نمی‌شود.'))
  const meterSlot=box(form,'engine-meter-slot')
  const submit=add(form,'button','')
  const retry=action(form,t('Refresh','به‌روزرسانی وضعیت'),refresh)
@@ -2655,7 +2662,8 @@ function serverPage(s,monitor,signal,filtersState){
     flag(box(row,'server-flag'),v.country)
     const name=box(row,'server-label')
     add(name,'strong',v.label||v.name).dir='auto'
-    if(v.agentBinding||v.accessMode==='agent')badge(name,({auto:'Auto',agent:'Agent',ssh:'SSH'})[v.accessMode||'auto'])
+    if(v.agentTunnelReady)badge(name,t('Agent · Tunnels','Agent · تونل‌ها'))
+    else if(v.agentBinding||v.accessMode==='agent')badge(name,({auto:'Auto',agent:'Agent',ssh:'SSH'})[v.accessMode||'auto'])
     if(v.manual)badge(name,manual)
     if(v.sample)badge(name,sample)
    },cell=>{
@@ -2670,7 +2678,7 @@ function serverPage(s,monitor,signal,filtersState){
     if(hardware(v))add(cell,'small',hardware(v))
    },cell=>{
      cell=box(cell,'server-actions')
-     const agentOnly=v.accessMode==='agent'&&(!v.agentBinding||!v.agentPermissions?.length)||v.agentBinding&&!v.sshSaved&&v.accessMode!=='ssh'
+     const agentOnly=v.accessMode==='agent'&&(!v.agentBinding||!v.agentPermissions?.some(k=>k!=='tunnels'))||v.agentBinding&&!v.sshSaved&&v.accessMode!=='ssh'
      const allowed=key=>v.accessMode!=='agent'||v.agentPermissions?.includes(key)
      if(agentOnly)action(cell,'Agent',()=>agentWindow(id,v))
      else{
@@ -2685,7 +2693,7 @@ function serverPage(s,monitor,signal,filtersState){
      const verified=s.sshEnabled&&!v.sample&&v.sshSaved&&v.sshChecked
      reboot.disabled=!verified||!allowed('reboot')
      const installer=action(menu,t('Manage tunnel engines','مدیریت هسته‌های تونل'),()=>manageEngines(id,v))
-     installer.disabled=!verified||!allowed('tunnels')||!!v.pendingSince
+     installer.disabled=(!verified&&!v.agentTunnelReady)||!allowed('tunnels')||!!v.pendingSince
      if(installer.disabled)installer.title=allowed('tunnels')?t('Verify SSH first','ابتدا SSH را تأیید کنید'):messages.agentDenied
      if(reboot.disabled)reboot.title=!allowed('reboot')?messages.agentDenied:t('Requires verified SSH on a real server','نیازمند SSH تأییدشده روی سرور واقعی')
      action(menu,t('Delete','حذف'),()=>commit('removeServer',{id},()=>notify(t('Removed from inventory','از فهرست سرورها حذف شد')))).className='danger'
@@ -3319,7 +3327,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
   f.ensureEngines=data=>ensureEngines(s,data,[data])
   const restarting=!!id&&v.status!=='stopped'
   function unverifiedHosts(){
-   return ['source','destination'].map(k=>s.servers[f.elements[k].value]).filter(host=>!host?.sshChecked||host.sample)
+   return ['source','destination'].map(k=>s.servers[f.elements[k].value]).filter(host=>(!host?.sshChecked&&!host?.agentTunnelReady)||host.sample)
   }
   function canApply(){
    return restarting||s.sshEnabled&&!unverifiedHosts().length
@@ -3525,7 +3533,7 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
    f.elements.mtu.min=direct?1280:576
    f.elements.mtu.max=direct?1380:kernel?1476:1500
    submit.textContent=restarting?t('Save and restart','ذخیره و راه‌اندازی مجدد'):canApply()?t('Save and start','ذخیره و شروع'):save
-   activation.textContent=canApply()?'':t('Profile only. Verify SSH on both servers to start automatically.','فقط پروفایل ذخیره می‌شود. برای شروع خودکار، SSH هر دو سرور را تأیید کنید.')
+   activation.textContent=canApply()?'':t('Profile only. Enable Agent tunnel access or verify SSH on both servers to start automatically.','فقط پروفایل ذخیره می‌شود. در هر دو سمت مجوز تونل Agent یا SSH تأییدشده لازم است.')
    activation.hidden=canApply()
    if(!activation.hidden&&s.sshEnabled){
     for(const host of unverifiedHosts()){
@@ -3551,9 +3559,9 @@ function tunnelsPage(s,signal,focused,runningOnly,onTopology,syncAfterChange){
     backpack?version+t('Start installs or updates both endpoints. Restrict the listener to the peer.','هنگام شروع، موتور روی دو سرور نصب یا به‌روز می‌شود. دسترسی را به سرور مقابل محدود کنید.')+
      (method.value==='udp'?t(' UDP forwards only.',' فقط انتقال UDP.'):'')+
      (['tcp','tcpmux','ws','wsmux','udp'].includes(method.value)?t(' Payload may be unencrypted.',' ممکن است داده‌ها رمزنگاری نشوند.'):''):
-    native?(ipxMode==='gre'?'GRE (47)':'IPIP (4)')+t(' · No encryption or authentication. Protected networks only. Requires kernel support, verified root SSH and an unused peer /32. MTU up to 1476. No firewall changes.',' · بدون رمزنگاری و احراز هویت، فقط شبکه محافظت‌شده. نیازمند پشتیبانی کرنل، دسترسی root در هر دو سمت و آدرس آزاد /32 است. حداکثر MTU برابر ۱۴۷۶ است. فایروال تغییر نمی‌کند.'):
+    native?(ipxMode==='gre'?'GRE (47)':'IPIP (4)')+t(' · No encryption or authentication. Protected networks only. Requires kernel support, Agent or verified root SSH and an unused peer /32. MTU up to 1476. No firewall changes.',' · بدون رمزنگاری و احراز هویت، فقط شبکه محافظت‌شده. نیازمند پشتیبانی کرنل، دسترسی root در هر دو سمت و آدرس آزاد /32 است. حداکثر MTU برابر ۱۴۷۶ است. فایروال تغییر نمی‌کند.'):
     tun?(ipxMode==='udp'?'QUIC / UDP · mTLS · ':'TCP · mTLS · ')+t('Point-to-point IPv4 only. Creates a TUN device and a route to the private peer /32. Use unused private addresses. No IP forwarding or default route change.','فقط ارتباط IPv4 نقطه‌به‌نقطه. رابط TUN و مسیر /32 به طرف مقابل ایجاد می‌شود. از آدرس خصوصی آزاد استفاده کنید. مسیر پیش‌فرض و IP forwarding تغییر نمی‌کند.'):
-    (udp?'QUIC · ':'TCP · ')+t('Mutual TLS. Requires verified root SSH and access to the indicated port from the peer. The destination service stays local. No firewall changes.','TLS دوطرفه. دسترسی root، SSH تأییدشده و دسترسی از سمت مقابل به پورت مشخص‌شده لازم است. سرویس مقصد محلی باقی می‌ماند. فایروال تغییر نمی‌کند.')
+    (udp?'QUIC · ':'TCP · ')+t('Mutual TLS. Requires Agent or verified root SSH and access to the indicated port from the peer. The destination service stays local. No firewall changes.','TLS دوطرفه. مجوز تونل Agent یا SSH روت تأییدشده و دسترسی از سمت مقابل به پورت مشخص‌شده لازم است. سرویس مقصد محلی باقی می‌ماند. فایروال تغییر نمی‌کند.')
   }
   filterModes(initial)
   if(fromResult){
@@ -4691,6 +4699,7 @@ Object.assign(messages,{
  publicOnly:t('Only public server IPs are supported.','فقط آدرس عمومی سرور پشتیبانی می‌شود.'),
  keyChanged:t('Host key changed. Verify independently before forgetting the old key.','کلید میزبان تغییر کرده است. قبل از حذف کلید قبلی آن را جداگانه بررسی کنید.'),
  sshFailed:t('SSH failed. Check hostname, port and network access.','اتصال SSH ناموفق بود. آدرس، پورت و دسترسی شبکه را بررسی کنید.'),
+ agentSource:t('Use the panel as the engine source for this Agent.','برای این Agent انتقال هسته از پنل را انتخاب کنید.'),
  agentOffline:t('Agent connection unavailable. Check HTTPS, local SSH and the installed port.','ارتباط Agent در دسترس نیست. HTTPS، سرویس SSH محلی و پورت نصب‌شده را بررسی کنید.'),
  agentDenied:t('Enable this Agent permission in Servers → Edit.','مجوز این عملیات را در ویرایش سرور برای Agent فعال کنید.'),
  sshOffline:t('SSH is disabled in this deployment or for this sample.','SSH برای این نصب یا سرور نمونه غیرفعال است.'),

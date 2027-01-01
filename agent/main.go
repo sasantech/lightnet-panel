@@ -18,11 +18,12 @@ import (
 	"time"
 )
 
-const version = "1.3.0"
+const version = "1.3.1"
 
 type config struct {
 	Panel, Token string
 	LocalSSH     int
+	Tunnels      bool
 }
 type sample struct {
 	CPU     float64   `json:"cpu"`
@@ -127,7 +128,11 @@ func collect(before, after counters, ping int64) (m sample, err error) {
 
 // The local administrator selects the SSH service at installation. The panel
 // cannot supply a dial address, change the local port or run a command here.
-func localSSH(c config) {
+func management(c config, tunnels bool) {
+	protocol := "lightnet-ssh"
+	if tunnels {
+		protocol = "lightnet-tunnels"
+	}
 	transport := &http.Transport{ResponseHeaderTimeout: 30 * time.Second, TLSHandshakeTimeout: 10 * time.Second,
 		DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext}
 	defer transport.CloseIdleConnections()
@@ -141,7 +146,7 @@ func localSSH(c config) {
 		}
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 		req.Header.Set("Connection", "Upgrade")
-		req.Header.Set("Upgrade", "lightnet-ssh")
+		req.Header.Set("Upgrade", protocol)
 		req.Header.Set("Lightnet-Port", port)
 		response, err := transport.RoundTrip(req)
 		if err != nil {
@@ -150,7 +155,7 @@ func localSSH(c config) {
 			continue
 		}
 		stream, ok := response.Body.(io.ReadWriteCloser)
-		if !ok || response.StatusCode != 101 || response.Header.Get("Upgrade") != "lightnet-ssh" {
+		if !ok || response.StatusCode != 101 || response.Header.Get("Upgrade") != protocol {
 			response.Body.Close()
 			<-slots
 			if response.StatusCode != 204 {
@@ -161,18 +166,24 @@ func localSSH(c config) {
 		go func() {
 			defer func() { <-slots }()
 			defer stream.Close()
-			local, err := net.DialTimeout("tcp4", "127.0.0.1:"+port, 3*time.Second)
+			network, address := "tcp4", "127.0.0.1:"+port
+			if tunnels {
+				network, address = "unix", "/run/lightnet-agent-tunnels.sock"
+			}
+			local, err := net.DialTimeout(network, address, 3*time.Second)
 			if err != nil {
 				return
 			}
 			defer local.Close()
-			local.SetReadDeadline(time.Now().Add(4 * time.Second))
 			reader := bufio.NewReader(local)
-			banner, err := reader.Peek(8)
-			if err != nil || string(banner) != "SSH-2.0-" {
-				return
+			if !tunnels {
+				local.SetReadDeadline(time.Now().Add(4 * time.Second))
+				banner, err := reader.Peek(8)
+				if err != nil || string(banner) != "SSH-2.0-" {
+					return
+				}
+				local.SetReadDeadline(time.Time{})
 			}
-			local.SetReadDeadline(time.Time{})
 			go func() { io.Copy(local, stream); local.Close() }()
 			io.Copy(stream, reader)
 		}()
@@ -180,19 +191,23 @@ func localSSH(c config) {
 }
 
 func run() int {
+	tunnels := len(os.Args) >= 4 && os.Args[len(os.Args)-1] == "--tunnels"
+	if tunnels {
+		os.Args = os.Args[:len(os.Args)-1]
+	}
 	if (len(os.Args) == 3 || len(os.Args) == 4) && os.Args[1] == "pair" {
 		code, err := io.ReadAll(io.LimitReader(os.Stdin, 128))
 		if err != nil {
 			return 1
 		}
-		c := config{Panel: os.Args[2], Token: strings.TrimSpace(string(code))}
+		c := config{Tunnels: tunnels, Panel: os.Args[2], Token: strings.TrimSpace(string(code))}
 		if len(os.Args) == 4 {
 			c.LocalSSH, err = strconv.Atoi(os.Args[3])
 			if err != nil || c.LocalSSH < 1 || c.LocalSSH > 65535 {
 				return 1
 			}
 		}
-		reply, status, err := post(c, "pair", map[string]int{"localSSH":c.LocalSSH})
+		reply, status, err := post(c, "pair", map[string]any{"localSSH": c.LocalSSH, "tunnels": tunnels})
 		var answer struct{ Token string }
 		if err != nil || status != 200 || json.Unmarshal(reply, &answer) != nil || len(answer.Token) != 64 {
 			fmt.Fprintln(os.Stderr, "Pairing failed. Check HTTPS connectivity and use a fresh code.")
@@ -214,7 +229,10 @@ func run() int {
 		return 1
 	}
 	if c.LocalSSH > 0 && c.LocalSSH <= 65535 && strings.HasPrefix(c.Panel, "https://") {
-		go localSSH(c)
+		go management(c, false)
+	}
+	if c.Tunnels && strings.HasPrefix(c.Panel, "https://") {
+		go management(c, true)
 	}
 	prev, err := cpu()
 	if err != nil {

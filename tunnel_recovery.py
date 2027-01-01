@@ -119,18 +119,18 @@ def _start_side(directory,state,tokens,key,index):
     sid=ids[index]
     host=state['servers'][sid]
     peer=state['servers'][ids[1-index]]['address']
-    check(host.get('sshChecked') and not host.get('sample') and 'ssh:'+sid in tokens)
+    check(not host.get('sample') and (ssh.agent_gateway.native(host) or host.get('sshChecked') and 'ssh:'+sid in tokens))
     check(v['installedHosts'][sid]['address']==host['address'] and peer in v['installedHosts'][sid]['peers'])
     def start(transport,sock):
         check(sock.getpeername()[0]==host['address'])
         with transport.open_session(timeout=5) as channel:
             channel.settimeout(15)
-            channel.exec_command(shlex.join(['python3','-I','-c',START]))
+            ssh.task(channel,"recover",shlex.join(['python3','-I','-c',START]))
             channel.sendall((json.dumps([key,peer])+'\n').encode())
             result=channel.makefile('rb').readline(32).strip()
             check(result in (b'queued',b'skipped'))
             return result.decode()
-    return ssh.open_session(directory,sid,host,tokens,None,False,None,monitor=start)
+    return ssh.tunnel_session(directory,sid,host,tokens,None,False,None,monitor=start)
 
 
 class Recovery:

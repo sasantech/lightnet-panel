@@ -24,10 +24,10 @@ fetch() {
         curl "$@"
     fi
 }
-fetch -fL --retry 3 --proto '=https' --proto-redir '=https' https://github.com/sasantech/lightnet-panel/releases/download/v1.3.0/lightnet-amd64.tar.gz -o "$tmp"
+fetch -fL --retry 3 --proto '=https' --proto-redir '=https' https://github.com/sasantech/lightnet-panel/releases/download/v1.3.1/lightnet-amd64.tar.gz -o "$tmp"
 stage verify
-printf '%s  %s\n' 201a6c52d46c0d0c8e4e3fc01bbdcdf6ecce6f9109410fb90f7c022ed76f756f "$tmp" | sha256sum -c -
+printf '%s  %s\n' 95dcbaadf4dae9095bb49da3ad65f1d2fc57e22d2e8d63474712837da2d4b74f "$tmp" | sha256sum -c -
 stage install
 docker load -i "$tmp"
-docker image inspect localhost/lightnet/panel:1.3.0 localhost/lightnet/nginx:1 localhost/lightnet/certbot:1 >/dev/null
+docker image inspect localhost/lightnet/panel:1.3.1 localhost/lightnet/nginx:1 localhost/lightnet/certbot:1 >/dev/null
 sh personal/backup-service.sh install

@@ -83,7 +83,7 @@ def sample(sock,raw):
 
 def measure(directory,sid,server,token,monitor=None):
     try:
-        return ssh.open_session(directory,sid,server,{"ssh:"+sid:token},None,False,None,monitor=monitor or watch_once)
+        return ssh.tunnel_session(directory,sid,server,{"ssh:"+sid:token},None,False,None,monitor=monitor or watch_once)
     except Failure as exc:
         return {"status":str(exc)}
     except Exception:
@@ -115,7 +115,7 @@ def follow(directory,sid,server,token,item,cache,jobs):
             channel.settimeout(5)
             if jobs:
                 import topology
-                channel.exec_command(topology.COMMAND)
+                ssh.task(channel,'watch',topology.COMMAND)
             else:
                 channel.exec_command(STREAM)
         finally:
@@ -186,10 +186,11 @@ def snapshot(directory,state,tokens,enabled,after=None,jobs=None):
             if server.get('sample') or (sid in ('1','2') and 'lab' in state['accounts']):
                 results[sid]={'status':'sample'}
                 continue
-            if not enabled or not token or not server.get('sshChecked'):
+            native=bool(batch and ssh.agent_gateway.native(server))
+            if not enabled or (not native and (not token or not server.get('sshChecked'))):
                 results[sid]={'status':'unverified' if enabled else 'disabled'}
                 continue
-            key=(directory,server.get('sshChecked'),ssh.identity(server),hashlib.sha256(token.encode()).digest(),batch)
+            key=(directory,server.get('sshChecked'),ssh.identity(server),hashlib.sha256((token or '').encode()).digest(),native,server.get('agentBinding'),batch)
             item=cache.get(sid)
             if not item or item['key']!=key:
                 item=cache[sid]=dict(key=key,running=False,retry=0,failures=0,value={'status':'pending'})

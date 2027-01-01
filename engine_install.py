@@ -165,10 +165,14 @@ def fetch_binary(url,size,checksum,report=None):
     raise ValueError()
 
 
-def install_core(root,stream,report=None):
+def install_core(root,stream,report=None,pins=None):
     name,size,checksum,url=json.loads(stream.readline(4096))
     if name not in ('lightnet-link','backpack'):
         raise ValueError()
+    if pins is not None:
+        allowed='https://github.com/AminMGMT/BackPack/releases/download/v2.1.0/backpack_linux_amd64.tar.gz'
+        if checksum!=pins[name] or (url and (name!='backpack' or url!=allowed)):
+            raise ValueError()
     manifest={name:(size,checksum)}
     names=needed(root,manifest)
     if not names:
@@ -287,12 +291,15 @@ def remove_core(root,request):
         os.close(fd)
 
 
-def main():
+def main(pins=None):
     if os.geteuid()!=0 or platform.machine() not in ('x86_64','amd64') or not Path('/run/systemd/system').is_dir():
         return 'installHost'
     os.umask(0o022)
     stream=sys.stdin.buffer
     op,manifest=json.loads(stream.readline(8192))
+    if pins is not None and op in ('check','install'):
+        if not manifest or any(pins[name]!=checksum for name,(_,checksum) in manifest.items()):
+            raise ValueError()
     if op=='inspectUsage':
         return json.dumps(dict(usage=inspect_usage()))
     if op=='inspectCores':
@@ -304,7 +311,7 @@ def main():
                 return remove_core(Path('/'),manifest)
             def report(stage,count=0,total=0):
                 print(stage,count,total,flush=True)
-            return install_core(Path('/'),stream,report if manifest.get('progress') else None)
+            return install_core(Path('/'),stream,report if manifest.get('progress') else None,pins)
     if 'lightnet-bpl3@.service' in manifest or 'lightnet-bpnet@.service' in manifest or 'native.py' in manifest or 'lightnet-tun@.service' in manifest:
         if not shutil.which('ip') or ('lightnet-tun@.service' in manifest and not Path('/dev/net/tun').exists()):
             return 'installTun'

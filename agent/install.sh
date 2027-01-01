@@ -8,11 +8,22 @@ fi
 panel=$1
 shift
 args=()
-if [[ $# != 0 ]]; then
-    [[ $# == 2 && $1 == --local-ssh && $2 =~ ^[1-9][0-9]{0,4}$ ]]
+if [[ ${1:-} == --local-ssh ]]; then
+    [[ $# -ge 2 && $1 == --local-ssh && $2 =~ ^[1-9][0-9]{0,4}$ ]]
     args=("$2")
     echo "Enabling authenticated SSH access to local port $2 via Lightnet Agent."
+    shift 2
 fi
+tunnels=false
+if [[ $# == 1 && $1 == --tunnels ]]; then
+    tunnels=true
+    args+=(--tunnels)
+    shift
+    command -v python3 >/dev/null
+    command -v groupadd >/dev/null
+    echo 'Enabling Lightnet tunnel management without SSH.'
+fi
+[[ $# == 0 ]]
 [[ $panel == https://* ]]
 read -r code
 tmp=$(mktemp -d)
@@ -20,6 +31,10 @@ trap 'rm -rf "$tmp"' EXIT
 curl -fsS --proto '=https' --max-time 120 "$panel/agent/linux-amd64" -o "$tmp/agent"
 printf '%s  %s\n' '@SHA256@' "$tmp/agent" | sha256sum --check -
 chmod 700 "$tmp/agent"
+if $tunnels; then
+    curl -fsS --proto '=https' --max-time 60 "$panel/agent/controller" -o "$tmp/controller.pyz"
+    printf '%s  %s\n' '@CONTROLLER@' "$tmp/controller.pyz" | sha256sum --check -
+fi
 printf '%s\n' "$code" | "$tmp/agent" pair "$panel" "${args[@]}" >"$tmp/connection"
 unset code
 cat >"$tmp/unit" <<'UNIT'
@@ -45,10 +60,46 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 [Install]
 WantedBy=multi-user.target
 UNIT
+if $tunnels; then
+    getent group lightnet-tunnels >/dev/null || groupadd --system lightnet-tunnels
+    sed -i '/^DynamicUser=yes/a SupplementaryGroups=lightnet-tunnels' "$tmp/unit"
+    install -D -m 700 "$tmp/controller.pyz" /usr/local/libexec/lightnet-agent-controller.pyz
+    cat >"$tmp/socket" <<'SOCKET'
+[Socket]
+ListenStream=/run/lightnet-agent-tunnels.sock
+SocketMode=0660
+SocketGroup=lightnet-tunnels
+Accept=yes
+MaxConnections=16
+TriggerLimitIntervalSec=0
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target
+SOCKET
+    cat >"$tmp/controller" <<'SERVICE'
+[Service]
+ExecStart=/usr/bin/python3 -I -u /usr/local/libexec/lightnet-agent-controller.pyz
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+RuntimeMaxSec=15min
+MemoryMax=512M
+TasksMax=32
+SERVICE
+    install -m 644 "$tmp/socket" /etc/systemd/system/lightnet-agent-tunnels.socket
+    install -m 644 "$tmp/controller" /etc/systemd/system/lightnet-agent-tunnels@.service
+elif [[ -f /etc/systemd/system/lightnet-agent-tunnels.socket ]]; then
+    systemctl disable --now lightnet-agent-tunnels.socket
+fi
 install -D -m 755 "$tmp/agent" /usr/local/bin/lightnet-agent
 install -D -m 600 "$tmp/connection" /etc/lightnet-agent/connection
 install -m 644 "$tmp/unit" /etc/systemd/system/lightnet-agent.service
 systemctl daemon-reload
+if $tunnels; then systemctl enable --now lightnet-agent-tunnels.socket; fi
 systemctl enable lightnet-agent.service
 systemctl restart lightnet-agent.service
 echo 'Lightnet Agent paired. Check Servers in your panel for the first sample.'

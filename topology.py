@@ -7,6 +7,7 @@ import time
 
 import inventory
 import monitoring
+import agent_gateway
 
 # One ephemeral SSH channel per host, shared by viewers. No files are installed.
 WATCH = r'''
@@ -113,7 +114,16 @@ def sample(job):
 
 with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
     for line in sys.stdin:
+        if len(line)>262144:
+            break
         jobs=json.loads(line)
+        if not isinstance(jobs,list) or len(jobs)>1024:
+            break
+        if any(not re.fullmatch('[a-f0-9]{24}',key) or family not in
+               ('link','native','tun','bpnet','bpraw','bpl3','backpack')
+               or not isinstance(port,int) or not 1<=port<=65535
+               for key,family,peer,port,probe in jobs):
+            break
         result=dict(zip((j[0] for j in jobs),pool.map(sample,jobs)))
         print(json.dumps(result),flush=True)
         time.sleep(2)
@@ -147,8 +157,8 @@ def snapshot(directory,state,tokens,enabled,after):
             ips=[ipaddress.ip_address(servers[i]['address']) for i in ids]
             if not inventory.managed(cfg) or any(not ip.is_global or ip.is_multicast for ip in ips):
                 continue
-            if any(not servers[i].get('sshChecked') or servers[i].get('sample') or
-                   'ssh:'+i not in tokens or (i in ('1','2') and 'lab' in state['accounts']) for i in ids):
+            if any(servers[i].get('sample') or
+                   (not agent_gateway.native(servers[i]) and (not servers[i].get('sshChecked') or 'ssh:'+i not in tokens)) or (i in ('1','2') and 'lab' in state['accounts']) for i in ids):
                 continue
             mode=cfg['transport']
             family='backpack' if cfg['kind']=='Backpack' else 'link'

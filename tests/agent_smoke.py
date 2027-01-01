@@ -46,7 +46,7 @@ try:
         assert child.poll() is None
         row=post('metrics').get(sid,{})
         if row.get('status')=='online':
-            assert row['version']=='1.3.0' and row['disk'][1]>0 and row['ram'][1]>0 and row['uptime']>0
+            assert row['version']=='1.3.1' and row['disk'][1]>0 and row['ram'][1]>0 and row['uptime']>0
             first=first or row['checked']
             if first<row['checked']:
                 break

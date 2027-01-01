@@ -11,13 +11,6 @@ from ssh_fixture import Echo
 
 assert Path('/data/test-password').is_file()
 
-class AgentEcho(Echo):
-    def check_channel_exec_request(self,channel,command):
-        if b'inspectCores' in command:
-            channel.inspect_agent=True
-            return True
-        return super().check_channel_exec_request(channel,command)
-
 base='https://127.0.0.1:8443'
 client=requests.Session()
 client.verify='/tls/cert'
@@ -41,9 +34,9 @@ def api(op,expected=200,**body):
 
 api('login',username='admin',password=Path('/data/test-password').read_text())
 password=secrets.token_urlsafe()
-peer=AgentEcho(password)
+peer=Echo(password)
 port=peer.endpoint[1][1]
-invite=api('server',label='Test Agent',address='192.0.2.1',connection='agent',agentPermissions=['terminal','tunnels'],
+invite=api('server',label='Test Agent',address='192.0.2.1',connection='agent',agentPermissions=['terminal'],
            sshUser='tester',sshPort=port,sshPassword=password)['data']
 sid=invite['id']
 assert invite['localSSH']==port
@@ -67,16 +60,12 @@ try:
         time.sleep(.1)
         result=api('terminalIO',ticket=ticket)['data']
     assert base64.b64decode(result['output'])==b'lightnet-check'
-    # The worker receives a synthetic inventory. No executable runs.
-    logins=peer.logins
-    report=api('engineStatus',id=sid)['data']
-    assert report['backpack']['usageKnown'] and not report['backpack']['busy']
-    assert peer.logins>logins
+    assert api('engineStatus',id=sid,expected=400)['error']=='agentDenied'
     assert api('reboot',id=sid,expected=400)['error']=='agentDenied'
     api('lightnetAgent',id=sid,action='revoke')
     assert api('terminalIO',ticket=ticket,expected=400)['error']=='closed'
     assert child.wait(timeout=12)==0
-    print('PASS: Agent HTTPS, SSH fingerprint, PTY echo, worker authentication, denied reboot, revocation')
+    print('PASS: Agent HTTPS, SSH fingerprint, PTY echo, denied tunnel access and reboot, revocation')
 finally:
     if child.poll() is None:
         child.kill()

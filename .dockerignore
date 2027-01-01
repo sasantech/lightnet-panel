@@ -11,3 +11,5 @@
 
 !agent/main.go
 !agent/install.sh
+!agent/controller.py
+!agent/package.py

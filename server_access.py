@@ -270,3 +270,47 @@ def reboot(transport, sock):
     if reply != b"accepted":
         raise Failure("rebootUnknown")
     return {"accepted": True}
+
+
+def tunnel_ready(server):
+    return agent_gateway.native(server) or bool(server.get('sshChecked'))
+
+
+class TunnelSession:
+    """One typed operation per authenticated Agent stream, no exec or PTY."""
+    def __init__(self,sock):
+        self.socket=sock
+
+    def open_session(self,timeout):
+        self.socket.settimeout(timeout)
+        return self.socket
+
+    def close(self):
+        self.socket.close()
+
+
+def task(channel,operation,ssh_command):
+    if isinstance(channel,agent_gateway.AgentSocket):
+        channel.sendall(operation.encode('ascii')+b'\n')
+    else:
+        channel.exec_command(ssh_command)
+
+
+def tunnel_session(directory,sid,server,tokens,owner,terminal,confirm,monitor):
+    if agent_gateway.native(server):
+        try:
+            sock=agent_gateway.acquire(sid,server,'native')
+        except Failure as exc:
+            if (server.get('accessMode')!='auto' or str(exc)!='agentOffline'
+                    or not server.get('sshChecked') or not tokens.get('ssh:'+sid)):
+                raise
+            server=dict(server,accessMode='ssh')
+        else:
+            with sock:
+                if sock.getpeername()[0]!=server['address']:
+                    raise Failure('linkIP')
+                try:
+                    return monitor(TunnelSession(sock),sock)
+                except OSError as exc:
+                    raise Failure('agentOffline') from exc
+    return open_session(directory,sid,server,tokens,owner,terminal,confirm,monitor=monitor)

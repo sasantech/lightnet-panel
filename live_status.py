@@ -26,7 +26,7 @@ def digest(value):
 
 def identities(state,tokens):
     hosts={sid:digest([ssh.identity(s),s.get('sshChecked'),s.get('sample'),tokens.get('ssh:'+sid)]
-                      +([s['agentBinding'],s.get('agentPaired'),agent_api.mode(s)] if s.get('agentBinding') else []))
+                      +([s['agentBinding'],s.get('agentPaired'),s.get('agentTunnels'),s.get('agentPermissions'),agent_api.mode(s)] if s.get('agentBinding') else []))
            for sid,s in state['servers'].items()}
     links={tid:digest([v,hosts.get(v.get('source')),hosts.get(v.get('destination'))])
            for tid,v in state['tunnels'].items()}

@@ -153,6 +153,7 @@ def pack(data, password, restore=False, *, private=None):
         s.pop("agentBinding",None)
         s.pop("agentPaired",None)
         s.pop("agentPort",None)
+        s.pop("agentTunnels",None)
         s.pop("agentPermissions",None)
         if s.get("accessMode")!="agent":
             s.pop("accessMode",None)
@@ -584,7 +585,7 @@ def dispatch(op, d, state, tokens, db, new_key=None):
             if active(key) and (d.get("forget") or ssh.identity(old)!=ssh.identity(item)):
                 raise Failure("busy")
             ssh.save_access(app.config["DATA"],key,old,item,d,tokens)
-            if item.get('agentPermissions') and 'ssh:'+key not in tokens:
+            if agent_api.local_port(item) and 'ssh:'+key not in tokens:
                 raise Failure('reenter')
             if old and (agent_api.mode(old)!=agent_api.mode(item) or old.get('agentPermissions',[])!=item.get('agentPermissions',[])
                         or old.get('sshPort')!=item.get('sshPort') or d.get('forget') or d.get('sshPassword')):
@@ -637,7 +638,8 @@ def dispatch(op, d, state, tokens, db, new_key=None):
         if op=='server' and d.get('connection') in ('agent','auto'):
             if not old.get('agentBinding'):
                 return agent_api.manage(db,key,item,'issue')
-            if item.get('agentPermissions') and item.get('agentPort')!=item.get('sshPort'):
+            if (agent_api.local_port(item) and item.get('agentPort')!=item.get('sshPort') or
+                    'tunnels' in item.get('agentPermissions',[]) and not item.get('agentTunnels')):
                 return dict(id=key,needsPair=True)
         return {"id":key}
     elif op in ("test","import","refresh","providerServers"):
@@ -775,7 +777,7 @@ def dispatch(op, d, state, tokens, db, new_key=None):
             links.remember_hosts(tunnel,servers)
         # Older deployments predate host tracking. Check both endpoints if previously used.
         if inventory.managed(tunnel) and "installedHosts" not in tunnel and (
-                "checked" in tunnel or all(servers[tunnel[k]].get("sshChecked") for k in ("source","destination"))):
+                "checked" in tunnel or all(ssh.tunnel_ready(servers[tunnel[k]]) for k in ("source","destination"))):
             links.remember_hosts(tunnel,servers)
         hosts=tunnel.get("installedHosts",{})
         if not confirm([key,tunnel,hosts]):
@@ -857,7 +859,7 @@ def dispatch(op, d, state, tokens, db, new_key=None):
         elif d.get("save") is not True and not confirm([key if old else None,old,cfg,preview]):
             return preview
         if old and inventory.managed(old) and "installedHosts" not in old and (
-                "checked" in old or all(servers[old[k]].get("sshChecked") for k in ("source","destination"))):
+                "checked" in old or all(ssh.tunnel_ready(servers[old[k]]) for k in ("source","destination"))):
             links.remember_hosts(old,servers)
         old.setdefault("installedHosts",{})
         retained = {k:v for k,v in old.items() if k not in ("pendingProfile","operationStage","cleanupIssues","performance","lastEngineVersion","visionDomain","publicForward","portForward","direction","transport","ipxProfile","tunLocal","tunRemote","mtu","forward","target","checked","error","sourceNet","destinationNet")}
@@ -931,7 +933,7 @@ def workspace_state(d,check_expired=True):
         view["servers"] = {}
         for sid, server in servers.items():
             sample = server.get("sample", False) or (sid in ("1","2") and "lab" in accounts and not server.get("account"))
-            view["servers"][sid] = dict(server, sshSaved="ssh:"+sid in tokens, sample=sample, manual=not server.get("account"))
+            view["servers"][sid] = dict(server, agentTunnelReady=ssh.agent_gateway.native(server), sshSaved="ssh:"+sid in tokens, sample=sample, manual=not server.get("account"))
         view['tunnels']={k:dict(v,managed=inventory.managed(v)) for k,v in tunnels.items()}
         live=app.extensions.get('live_status')
         if live:
