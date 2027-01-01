@@ -2010,6 +2010,53 @@ function moreMenu(cell){
  }
  return menu
 }
+function engineMeter(parent){
+ const root=box(parent,'update-report engine-meter')
+ const head=box(root,'update-head')
+ const label=add(head,'span','')
+ label.setAttribute('role','status')
+ const percent=add(head,'bdi','')
+ const bar=add(root,'progress','')
+ bar.max=100
+ const detail=add(root,'small','')
+ const error=box(root,'error')
+ const stages={
+  ssh:[2,t('Connecting via SSH','اتصال SSH')],inspect:[8,t('Checking engine','بررسی هسته')],
+  download:[12,t('Downloading','دانلود فایل')],upload:[12,t('Transferring via SSH','انتقال با SSH')],
+  verify:[85,t('Verifying checksum','بررسی صحت فایل')],install:[92,t('Installing','نصب هسته')],
+  check:[97,t('Checking installation','بررسی نصب')],done:[100,t('Installed and verified','نصب و تأیید شد')]
+ }
+ const bytes=n=>n<1048576?Math.ceil(n/1024)+' KiB':(n/1048576).toFixed(1)+' MiB'
+ function show({stage,count=0,total=0}){
+  if(!Object.hasOwn(stages,stage))return
+  const [base,text]=stages[stage]
+  label.textContent=text
+  bar.setAttribute('aria-label',text)
+  bar.value=base+(total?Math.floor(70*Math.min(1,count/total)):0)
+  percent.textContent=bar.value+'%'
+  detail.hidden=!count
+  detail.dir='ltr'
+  detail.textContent=count?bytes(count)+(total?' / '+bytes(total):''):''
+ }
+ root.hidden=true
+ async function run(data){
+  root.hidden=false
+  error.hidden=true
+  error.textContent=''
+  root.classList.remove('failed')
+  show({stage:'ssh'})
+  const result=await api('installEngine',data,false,false,undefined,error,show)
+  if(result)show({stage:'done'})
+  else{
+   root.classList.add('failed')
+   error.hidden=false
+   if(!error.textContent)error.textContent=messages.installFailed
+  }
+  return result
+ }
+ return {root,run}
+}
+
 // One preflight per user operation, even for an Auto queue with many trials.
 async function ensureEngines(state,pair,profiles){
  const engines=new Set()
@@ -2046,7 +2093,6 @@ async function ensureEngines(state,pair,profiles){
  let installing=false
  dialog.oncancel=e=>{if(installing)e.preventDefault()}
  async function inspect(){
-  list.replaceChildren()
   apply.hidden=true
   error.hidden=true
   const failures=[]
@@ -2078,12 +2124,13 @@ async function ensureEngines(state,pair,profiles){
    return
   }
   if(!needs.length){ready=true;dialog.close();return}
+  list.replaceChildren()
   status.textContent=t('Choose how to install the required engines. Only the listed servers will be changed.','روش نصب هسته‌های مورد نیاز را انتخاب کنید. فقط سرورهای زیر تغییر می‌کنند.')
   for(const entry of needs){
    const {id,engine,item}=entry
    const row=box(list,'engine-need')
    const reason=({missing:t('Not installed','نصب نشده'),update:t('Update required','نیازمند آپدیت'),repair:t('Repair required','نیازمند تعمیر'),alternate:t('Install in managed path','نصب در مسیر پنل')})[item.status]
-   add(row,'strong',name(engine)+' · '+reason)
+   entry.title=add(row,'strong',name(engine)+' · '+reason)
    add(row,'bdi',host(id))
    const source=entry.source=select(add(row,'label',t('Install from','روش نصب')),{
     panel:t('Panel via SSH','انتقال از پنل با SSH'),github:t('GitHub · direct download','دانلود مستقیم از GitHub'),url:t('Custom HTTPS link','لینک مستقیم HTTPS')
@@ -2092,31 +2139,48 @@ async function ensureEngines(state,pair,profiles){
    Object.assign(url,{type:'url',pattern:'https://.+',maxLength:2048,dir:'ltr',required:true,autocomplete:'off'})
    source.onchange=()=>{url.disabled=url.parentElement.hidden=source.value!=='url'}
    source.onchange()
+   entry.meter=engineMeter(row)
+   entry.button=action(row,t('Install','نصب'),()=>install([entry]))
+   entry.button.className='engine-single'
   }
   apply.hidden=false
-  form.onsubmit=async event=>{
-   event.preventDefault()
+  form.onsubmit=event=>{event.preventDefault();install(needs)}
+  async function install(batch){
    if(installing||apply.hidden)return
+   for(const entry of batch)if(!entry.url.reportValidity())return
    installing=true
    form.inert=true
    error.hidden=true
    apply.setAttribute('aria-busy','true')
    try{
-    for(const entry of needs){
-     const {id,engine,source,url}=entry
+    for(const entry of batch){
+     const {id,engine,source,url,meter,button}=entry
      if(entry.installed)continue
      status.textContent=t('Installing','در حال نصب')+' · '+name(engine)+' · '+host(id)
      const data={id,engine,source:source.value,confirm:true}
      if(data.source==='url')data.url=url.value.trim()
-     const result=await api('installEngine',data,false,false,undefined,error)
+     button.hidden=true
+     const task=meter.run(data)
+     meter.root.scrollIntoView({block:'nearest'})
+     const result=await task
      if(!result){
-      status.textContent=t('Installation failed','نصب ناموفق بود')+' · '+host(id)
-      error.hidden=false
-      retry.hidden=false
-      return
+      button.textContent=t('Retry','تلاش دوباره')
+      button.hidden=false
+      entry.failed=true
+      continue
      }
      entry.installed=true
+     entry.title.textContent=name(engine)+' · '+t('Installed','نصب شد')
      source.disabled=url.disabled=true
+     source.parentElement.hidden=url.parentElement.hidden=true
+    }
+    const pending=needs.filter(x=>!x.installed)
+    if(pending.length){
+     status.textContent=pending.some(x=>x.failed)?
+      t('Choose another method or retry the failed installation.','روش نصب را تغییر دهید یا نصب ناموفق را دوباره امتحان کنید.'):
+      t('Install the remaining engines to continue.','برای ادامه، هسته‌های باقی‌مانده را نصب کنید.')
+     apply.textContent=t('Install remaining and continue','نصب باقی‌مانده و ادامه')
+     return
     }
     status.textContent=t('Verifying installation…','در حال تأیید نصب…')
     await inspect()
@@ -2171,6 +2235,7 @@ function manageEngines(id,v){
   else if(!item.tunnels.length)add(usage,'small',t('No related tunnels','تونل مرتبطی وجود ندارد.'))
  }
  const engine={value:'lightnet-link'}
+ const meters={}
  let info
  const labels={current:t('Up to date','به‌روز است'),missing:t('Not installed','نصب نشده'),update:t('Update available','به‌روزرسانی موجود است'),unknown:t('Unknown version','نسخه ناشناخته'),repair:t('Needs repair','نیاز به ترمیم'),alternate:t('Outside service path','خارج از مسیر سرویس')}
  const actions={missing:t('Install','نصب'),update:t('Update','به‌روزرسانی'),current:labels.current,repair:t('Repair','ترمیم'),unknown:t('Replace with panel version','جایگزینی با نسخه پنل'),alternate:t('Install for services','نصب برای سرویس‌ها')}
@@ -2231,11 +2296,12 @@ function manageEngines(id,v){
  window.addEventListener('offline',()=>{pause();if(info)updateUsage(null);schedule()},{signal:lifetime.signal})
  function sync(){
   const item=info?.[engine.value]
+  for(const [key,meter] of entries(meters))meter.root.hidden=key!==engine.value
   renderUsage(item)
   remove.disabled=!item?.usageKnown||item.busy
   remove.hidden=!item?.removal
   submit.disabled=!item||item.status==='current'
-  submit.textContent=item?actions[item.status]:t('Install','نصب')
+  submit.textContent=meters[engine.value]?.root.classList.contains('failed')&&!submit.disabled?t('Retry','تلاش دوباره'):item?actions[item.status]:t('Install','نصب')
   source.parentElement.hidden=hint.hidden=submit.disabled
   source.onchange()
  }
@@ -2287,6 +2353,7 @@ function manageEngines(id,v){
  }
  source.onchange()
  add(form,'p',t('Requires root SSH, systemd and Linux x86-64. Installs the engine only. No tunnel is started or restarted.','نیازمند SSH روت، systemd و لینوکس x86-64 است. فقط هسته نصب می‌شود و هیچ تونلی اجرا یا ری‌استارت نمی‌شود.'))
+ const meterSlot=box(form,'engine-meter-slot')
  const submit=add(form,'button','')
  const retry=action(form,t('Refresh','به‌روزرسانی وضعیت'),refresh)
  const remove=action(form,t('Remove engine','حذف هسته'),async()=>{
@@ -2302,6 +2369,7 @@ function manageEngines(id,v){
   feedback.textContent=t('Checking active tunnels…','در حال بررسی تونل‌های فعال…')
   const result=await api('removeEngine',{id,engine:key,...item.removal,confirm:true})
   form.inert=false
+  if(result){meters[key]?.root.remove();delete meters[key]}
   if(result)notify(serverName(v)+' · '+name+' · '+t('Engine removed','هسته حذف شد'))
   if(form.isConnected)refresh()
  })
@@ -2317,7 +2385,10 @@ function manageEngines(id,v){
   pause()
   form.inert=true
   submit.textContent=t('Installing…','در حال نصب…')
-  const result=await api('installEngine',data)
+  const meter=meters[engine.value]??=engineMeter(meterSlot)
+  const pending=meter.run(data)
+  meter.root.scrollIntoView({block:'nearest'})
+  const result=await pending
   form.inert=false
   if(!result){sync();resume();return}
   if(form.isConnected)refresh()

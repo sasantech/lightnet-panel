@@ -1096,3 +1096,10 @@ dialog.engine-preflight{width:min(480px,95vw)}
 .engine-need bdi{font-size:13px;overflow-wrap:anywhere}
 .engine-need label{margin:0}
 .engine-preflight .window-actions{flex-wrap:wrap}
+.engine-need .engine-single{justify-self:end}
+.engine-meter.update-report{padding:10px 12px;margin:6px 0;font-size:13px;background:var(--surface)}
+.engine-meter progress{margin-block:8px 2px}
+.engine-meter .error{margin:6px 0 0;overflow-wrap:anywhere}
+.engine-meter.failed{border-color:var(--error)}
+.engine-meter.failed progress::-webkit-progress-value{background:var(--error)}
+.engine-meter.failed progress{accent-color:var(--error)}

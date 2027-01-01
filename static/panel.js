@@ -133,14 +133,35 @@ function apiNotice(op,payload,result){
  }else if(sessionActions.has(op))sessionStorage.setItem('panelFlash',op)
  else if(actionMessages[op])notify(actionMessages[op])
 }
-async function api(op, payload = {}, full = false, quiet = false, signal, errorTarget) {
+async function readInstall(response,progress){
+ const reader=response.body.pipeThrough(new TextDecoderStream()).getReader()
+ let pending='',final
+ try{
+  while(true){
+   const {value,done}=await reader.read()
+   if(done)break
+   const lines=(pending+value).split('\n')
+   pending=lines.pop()
+   for(const line of lines){
+    const item=JSON.parse(line)
+    if(item.stage)progress(item)
+    else final=item
+   }
+  }
+  if(pending||!final||(!final.error&&!['current','installed'].includes(final.data?.status)))throw Error('installFailed')
+  return final
+ }finally{reader.releaseLock()}
+}
+async function api(op, payload = {}, full = false, quiet = false, signal, errorTarget, progress) {
   if (!quiet) alertBox.hidden = true
   try {
     const csrf=$('meta[name=csrf]').content
-    const response = await fetch('/api/' + op, {method:'POST',signal,
-      headers:{'Content-Type':'application/json','X-CSRF':csrf},
+    const headers={'Content-Type':'application/json','X-CSRF':csrf}
+    if(progress)headers.Accept='application/x-ndjson'
+    const response = await fetch('/api/' + op, {method:'POST',signal,headers,
       body:JSON.stringify(payload)})
-    const result = await response.json()
+    const streaming=progress&&response.headers.get('Content-Type')?.includes('application/x-ndjson')
+    const result = streaming?await readInstall(response,progress):await response.json()
     if (csrf!==$('meta[name=csrf]').content) return
     if (op==='security'&&response.ok&&result.data?.csrf) $('meta[name=csrf]').content=result.data.csrf
     if (result.error === 'login') return location.reload()
@@ -164,7 +185,7 @@ async function api(op, payload = {}, full = false, quiet = false, signal, errorT
       if(!quiet)notify(cleanupMessage(result.data),'failure')
       return
     }
-    if(!response.ok&&(result.server||result.data?.server)){
+    if((!response.ok||streaming&&result.error)&&(result.server||result.data?.server)){
       if(!quiet){
        const message=tunnelFailure(result.error,result.server||result.data.server)
        if(errorTarget){errorTarget.textContent=message;errorTarget.hidden=false}
@@ -172,7 +193,7 @@ async function api(op, payload = {}, full = false, quiet = false, signal, errorT
       }
       return
     }
-    if (!response.ok) throw Error(result.error)
+    if (!response.ok||streaming&&result.error) throw Error(result.error)
     if(!quiet)apiNotice(op,payload,result)
     return full ? result : result.data
   } catch (e) {

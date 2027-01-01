@@ -50,7 +50,7 @@ def needed(root,manifest):
     return result
 
 
-def apply(root,manifest,names,stream,reload_units):
+def apply(root,manifest,names,stream,reload_units,report=None):
     # Stage and verify the whole change before replacing any installed file.
     from contextlib import ExitStack
     with ExitStack() as stack:
@@ -63,6 +63,8 @@ def apply(root,manifest,names,stream,reload_units):
             new=tmp/'release'
             size,checksum=manifest[name]
             data=stream.read(size)
+            if report:
+                report("verify")
             if len(data)!=size or digest(data)!=checksum:
                 raise ValueError()
             new.write_bytes(data)
@@ -74,9 +76,13 @@ def apply(root,manifest,names,stream,reload_units):
             changes.append((path,new,old))
         done=[]
         try:
+            if report:
+                report("install")
             for path,new,old in changes:
                 os.replace(new,path)
                 done.append((path,old))
+            if report:
+                report("check")
             if needed(root,manifest):
                 raise ValueError()
             reload_units()
@@ -95,7 +101,7 @@ def reload_units():
 
 
 
-def fetch_binary(url,size,checksum):
+def fetch_binary(url,size,checksum,report=None):
     import http.client
     import ipaddress
     import socket
@@ -129,7 +135,11 @@ def fetch_binary(url,size,checksum):
                     continue
                 if response.status!=200:
                     raise ValueError()
+                total=response.length or 0
+                if total>limit:
+                    raise ValueError()
                 data=bytearray()
+                last=-1
                 while len(data)<=limit:
                     if time.monotonic()>deadline:
                         raise ValueError()
@@ -137,6 +147,10 @@ def fetch_binary(url,size,checksum):
                     if not part:
                         break
                     data.extend(part)
+                    tick=len(data)*100//total if total else len(data)//262144
+                    if report and tick!=last:
+                        report("download",len(data),total)
+                        last=tick
         finally:
             conn.close()
         if digest(data)=='40085b14211e496b8f54888d17414544af3ee45e5bf95bef5dcbb858af7c7a38':
@@ -151,7 +165,7 @@ def fetch_binary(url,size,checksum):
     raise ValueError()
 
 
-def install_core(root,stream):
+def install_core(root,stream,report=None):
     name,size,checksum,url=json.loads(stream.readline(4096))
     if name not in ('lightnet-link','backpack'):
         raise ValueError()
@@ -161,12 +175,12 @@ def install_core(root,stream):
         return 'current'
     if url:
         try:
-            stream=fetch_binary(url,size,checksum)
+            stream=fetch_binary(url,size,checksum,report)
         except Exception:
             return 'engineDownload'
     else:
         print('need',flush=True)
-    apply(root,manifest,names,stream,lambda:None)
+    apply(root,manifest,names,stream,lambda:None,report)
     return 'installed'
 
 
@@ -288,7 +302,9 @@ def main():
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             if op=='removeCore':
                 return remove_core(Path('/'),manifest)
-            return install_core(Path('/'),stream)
+            def report(stage,count=0,total=0):
+                print(stage,count,total,flush=True)
+            return install_core(Path('/'),stream,report if manifest.get('progress') else None)
     if 'lightnet-bpl3@.service' in manifest or 'lightnet-bpnet@.service' in manifest or 'native.py' in manifest or 'lightnet-tun@.service' in manifest:
         if not shutil.which('ip') or ('lightnet-tun@.service' in manifest and not Path('/dev/net/tun').exists()):
             return 'installTun'

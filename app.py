@@ -965,7 +965,21 @@ def handle(op):
             if op=="engineStatus":
                 return jsonify(data=links.engine_status(app.config["DATA"],state,json.loads(cfg["tokens"]),d))
             if op=="installEngine":
-                return jsonify(data=links.install_engine(app.config["DATA"],state,json.loads(cfg["tokens"]),d))
+                live=request.headers.get('Accept')=='application/x-ndjson'
+                result=links.install_engine(app.config["DATA"],state,json.loads(cfg["tokens"]),d,stream=live)
+                if not live:
+                    return jsonify(data=result)
+                def events():
+                    yield '{"stage":"ssh"}\n'
+                    try:
+                        for item in result:
+                            yield json.dumps(item)+'\n'
+                    except Exception as exc:
+                        code=str(exc) if isinstance(exc,Failure) else 'installFailed'
+                        yield json.dumps(dict(error=code,server=error_host(state['servers'],d.get('id'))))+'\n'
+                    finally:
+                        result.close()
+                return Response(events(),mimetype='application/x-ndjson',headers={'X-Accel-Buffering':'no'})
             return jsonify(data=path_test.run(app.config["DATA"],state,json.loads(cfg["tokens"]),d,session["csrf"]))
         except Failure as exc:
             sid=getattr(exc,'server_id',None) if op=='pathTest' else d.get('id')

@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import time
+import threading
 
 from adapters import Failure
 
@@ -32,13 +33,39 @@ def execute(command, payload, seconds):
     return result['data']
 
 
-def invoke(name, stage, directory, data, tokens, sid, *args):
+def stream_install(command,payload,seconds):
+    # Keep SSH credentials on stdin. The deadline covers blocked reads and writes.
+    with subprocess.Popen(command+['progress'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as child:
+        timer=threading.Timer(seconds,child.kill)
+        timer.start()
+        try:
+            with child.stdin:
+                child.stdin.write(payload)
+            for line in child.stdout:
+                event=json.loads(line)
+                if 'stage' in event:
+                    yield event
+                elif 'error' in event:
+                    raise Failure(event['error'])
+                elif event.get('data',{}).get('status') in ('installed','current'):
+                    yield event
+                    return
+            raise Failure('operationTimeout' if child.wait()==-9 else 'installFailed')
+        finally:
+            timer.cancel()
+            if child.poll() is None:
+                child.kill()
+
+
+def invoke(name, stage, directory, data, tokens, sid, *args,stream=False):
     end = min(deadline.get() or float('inf'), time.monotonic()+LIMITS[stage])
     key = 'ssh:'+sid
     # Marshal only local Python arguments, including binary engine files, over
     # a private pipe. Never deserialize SSH replies with marshal.
     payload = marshal.dumps((name, str(directory), data, {key:tokens[key]} if key in tokens else {}, args))
-    return execute([sys.executable,'-B',str(Path(__file__).resolve())], payload, end-time.monotonic())
+    runner=stream_install if stream and name=='install' else execute
+    return runner([sys.executable,'-B',str(Path(__file__).resolve())], payload, end-time.monotonic())
 
 
 # Each operation owns its own authenticated clients. No sharing across requests.
@@ -137,7 +164,12 @@ if __name__ == '__main__':
                    remove=links._remove_engine, recovery=tunnel_recovery._start_side)
     name, directory, data, tokens, args = marshal.load(sys.stdin.buffer)
     try:
-        result = dict(data=methods[name](directory, data, tokens, *args))
+        options={}
+        if name=='install' and sys.argv[1:]==['progress']:
+            def report(stage,count=0,total=0):
+                print(json.dumps(dict(stage=stage,count=count,total=total)),flush=True)
+            options['report']=report
+        result = dict(data=methods[name](directory, data, tokens, *args,**options))
     except Failure as exc:
         # open_session normalizes socket exceptions to sshFailed/offline.
         result = dict(error='operationTimeout' if isinstance(exc.__context__, TimeoutError) else str(exc))

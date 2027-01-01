@@ -634,14 +634,14 @@ def _engine_status(directory,state,tokens,d):
     return ssh.open_session(directory,sid,host,tokens,None,False,None,monitor=inspect)
 
 
-def install_engine(directory,state,tokens,d):
+def install_engine(directory,state,tokens,d,*,stream=False):
     sid=d.get('id')
     engine_host(state,tokens,sid)
     subset=dict(servers=state['servers'],tunnels=state.get('tunnels',{}))
-    return worker.invoke('install','download',directory,subset,tokens,sid,d)
+    return worker.invoke('install','download',directory,subset,tokens,sid,d,stream=stream)
 
 
-def _install_engine(directory,state,tokens,d):
+def _install_engine(directory,state,tokens,d,report=None):
     from version import VERSION
     sid,name,source=d.get('id'),d.get('engine'),d.get('source')
     check(d.get('confirm') is True and name in ('lightnet-link','backpack'))
@@ -660,17 +660,37 @@ def _install_engine(directory,state,tokens,d):
     size=len(bundled) if bundled is not None else 36535496
 
     def send(transport,sock):
+        if report:
+            report('inspect')
         with transport.open_session(timeout=5) as channel:
             channel.settimeout(85)
             channel.exec_command(shlex.join(['python3','-I','-c',Path(engine_install.__file__).read_text()]))
-            channel.sendall((json.dumps(['core',{}])+'\n'+json.dumps([name,size,ENGINES[name],url])+'\n').encode())
+            channel.sendall((json.dumps(['core',{'progress':bool(report)}])+'\n'+json.dumps([name,size,ENGINES[name],url])+'\n').encode())
             stream=channel.makefile('rb')
-            status=stream.readline(64).strip()
+            def read_status():
+                # Relay only known stages and bounded byte counters from the peer.
+                for _ in range(256):
+                    line=stream.readline(64).strip()
+                    match=re.fullmatch(rb'(download|verify|install|check) ([0-9]{1,9}) ([0-9]{1,9})',line)
+                    if not match or not report:
+                        return line
+                    stage,count,total=match.groups()
+                    report(stage.decode(),int(count),int(total))
+                raise Failure('installFailed')
+            if report and url:
+                report('download')
+            status=read_status()
             if status==b'need' and not url:
                 data=bundled if bundled is not None else engine_bytes(name)
+                last=-1
                 for offset in range(0,len(data),65536):
                     channel.sendall(data[offset:offset+65536])
-                status=stream.readline(64).strip()
+                    sent=min(offset+65536,len(data))
+                    tick=sent*100//len(data)
+                    if report and tick!=last:
+                        report('upload',sent,len(data))
+                        last=tick
+                status=read_status()
             if status in (b'engineDownload',b'installHost'):
                 raise Failure(status.decode())
             if status not in (b'current',b'installed'):

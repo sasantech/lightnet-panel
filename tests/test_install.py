@@ -78,6 +78,52 @@ class Install(unittest.TestCase):
             self.assertEqual(target.read_bytes(),b'new')
             self.assertFalse((root/'etc').exists())
 
+    def test_core_progress_and_integrity(self):
+        import json
+        with TemporaryDirectory() as d,patch('builtins.print'):
+            header=json.dumps(['lightnet-link',3,inst.digest(b'abc'),'']).encode()+b'\n'
+            events=[]
+            with self.assertRaises(ValueError):
+                inst.install_core(Path(d),BytesIO(header+b'bad'),events.append)
+            self.assertEqual(events,['verify'])
+            events.clear()
+            self.assertEqual(inst.install_core(Path(d),BytesIO(header+b'abc'),events.append),'installed')
+            self.assertEqual(events,['verify','install','check'])
+
+    def test_download_progress(self):
+        for size in (4,None):
+            events=[]
+            with patch('socket.getaddrinfo',return_value=[(0,0,0,0,('8.8.8.8',443))]), \
+                 patch('ssl.create_default_context'),patch('socket.create_connection'), \
+                 patch('http.client.HTTPSConnection') as conn:
+                response=conn.return_value.getresponse.return_value
+                response.status=200
+                response.length=size
+                response.read1.side_effect=[b'ab',b'cd',b'']
+                result=inst.fetch_binary('https://example.test/engine',4,inst.digest(b'abcd'),lambda *v:events.append(v))
+                self.assertEqual(result.read(),b'abcd')
+                self.assertEqual(events[0],('download',2,size or 0))
+                if size:
+                    self.assertEqual(events[-1],('download',4,4))
+
+    def test_stream_worker(self):
+        import sys
+        import tunnel_worker as worker
+        script="""import sys,json,time
+sys.stdin.buffer.read()
+print(json.dumps(dict(stage='upload',count=1,total=2)),flush=True)
+print(json.dumps(dict(data=dict(status='installed'))),flush=True)
+"""
+        stream=worker.stream_install([sys.executable,'-c',script],b'private',3)
+        self.assertEqual(list(stream),[dict(stage='upload',count=1,total=2),dict(data=dict(status='installed'))])
+        with self.assertRaisesRegex(Failure,'operationTimeout'):
+            list(worker.stream_install([sys.executable,'-c','import time;time.sleep(5)'],b'',0.2))
+        with self.assertRaisesRegex(Failure,'installFailed'):
+            list(worker.stream_install([sys.executable,'-c','pass'],b'',2))
+        with self.assertRaisesRegex(Failure,'invalid'):
+            list(links.install_engine('.',dict(servers={'id':dict(sshChecked=True)}),
+                 {'ssh:id':'token'},dict(id='id',confirm=False),stream=True))
+
     def test_core_invalid_source(self):
         with patch('socket.create_connection') as connect:
             for url in ['http://example.org/file','https://127.0.0.1/x','https://169.254.169.254/x','https://10.0.0.1/x','https://example.org:8080/x']:
@@ -93,10 +139,14 @@ class Install(unittest.TestCase):
         for source in ('github','url','panel'):
             transport=MagicMock()
             channel=transport.open_session.return_value.__enter__.return_value
-            channel.makefile.return_value=BytesIO(b'need\ninstalled\n' if source=='panel' else b'installed\n')
+            events=[]
+            reply=b'need\n' if source=='panel' else b'download 100 200\n'
+            channel.makefile.return_value=BytesIO(reply+b'verify 0 0\ninstall 0 0\ncheck 0 0\ninstalled\n')
             with patch.object(links.ssh,'open_session',side_effect=lambda *a,monitor: monitor(transport,None)):
                 links._install_engine('.',state,{'ssh:id':'token'},dict(id='id',engine='lightnet-link',
-                    confirm=True,source=source,url='https://example.org/bin'))
+                    confirm=True,source=source,url='https://example.org/bin'),report=lambda *v:events.append(v))
+            self.assertEqual([x[0] for x in events[-3:]],['verify','install','check'])
+            self.assertEqual(events[-4],('upload',len(binary),len(binary)) if source=='panel' else ('download',100,200))
             header,*body=[call.args[0] for call in channel.sendall.call_args_list]
             self.assertEqual(json.loads(header.splitlines()[1])[:3],['lightnet-link',len(binary),inst.digest(binary)])
             self.assertEqual(b''.join(body),binary if source=='panel' else b'')
