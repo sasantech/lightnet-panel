@@ -211,6 +211,7 @@ def reconcile(connect,config):
                     continue
                 if server.get('deletingSince'):
                     if sid in absent and remove_local(latest,credentials,sid):
+                        db.execute("delete from agents where sid=?",(sid,))
                         changed=True
                     continue
                 row=rows.get(server['providerId'])

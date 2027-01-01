@@ -8,3 +8,6 @@
 !benchmark/service/native.py
 !benchmark/service/*.service
 !benchmark/service/backpack_exec.py
+
+!agent/main.go
+!agent/install.sh

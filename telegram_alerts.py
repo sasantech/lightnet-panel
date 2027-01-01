@@ -105,7 +105,7 @@ def observe(db,state,frame):
             continue
         server=kind=='servers'
         for key,v in state[kind].items():
-            if server and (v.get('sample') or not v.get('sshChecked')):
+            if server and (v.get('sample') or not (v.get('sshChecked') or v.get('agentPaired'))):
                 continue
             if not server and not inventory.managed(v):
                 continue
@@ -126,7 +126,8 @@ def observe(db,state,frame):
             subject=('سرور' if server else 'تونل') if fa else ('Server' if server else 'Tunnel')
             event=('وصل شد' if up else 'قطع شد') if fa else ('connected' if up else 'disconnected')
             if not up and server:
-                event='· دسترسی SSH قطع شد' if fa else 'disconnected · SSH unavailable'
+                method='Agent' if frame[group].get(key,{}).get('agent') else 'SSH'
+                event=f'· دسترسی {method} قطع شد' if fa else f'disconnected · {method} unavailable'
             queue(db,state,('🟢 ' if up else '🔴 ')+subject+' '+event,describe(state,key,server))
     if current!=seen:
         db.execute("insert or replace into config values('telegramSeen',?)",(json.dumps(current),))

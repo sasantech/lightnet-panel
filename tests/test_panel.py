@@ -51,6 +51,116 @@ class TestPanel(unittest.TestCase):
         self.assertEqual(response.status_code,expected)
         return response.json.get("data")
 
+    def test_agent_browser(self):
+        import re
+        # Serve the local Flask client at a synthetic secure browser origin.
+        def serve(route):
+            req=route.request
+            headers={k:v for k,v in req.headers.items() if k in ('x-csrf','content-type')}
+            result=self.client.open(req.url.split('panel.test',1)[1],method=req.method,headers=headers,data=req.post_data_buffer)
+            with result:
+                route.fulfill(status=result.status_code,content_type=result.content_type,body=result.data)
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path='/usr/bin/chromium',args=['--no-sandbox'])
+            page=browser.new_page()
+            page.set_default_timeout(6000)
+            errors=[]
+            page.on('pageerror',lambda e:errors.append(str(e)))
+            page.route('https://panel.test/**',serve)
+            page.goto('https://panel.test/#servers')
+            if page.locator('html').get_attribute('dir')=='rtl':
+                page.click('#lang')
+            page.get_by_role('button',name='Add server',exact=True).click()
+            page.locator('#modal [name=sshPassword]').wait_for()
+            page.locator('#modal .agent-switch button').last.click()
+            self.assertFalse(page.is_visible('#modal [name=sshPassword]'))
+            page.fill('#modal [name=label]','Agent NL')
+            page.fill('#modal [name=address]','192.0.2.15')
+            page.click('#modal .window-actions .primary')
+            cmd=page.locator('.agent-panel textarea')
+            cmd.wait_for()
+            line=cmd.input_value()
+            self.assertTrue('https://panel.test/agent/install' in line and len(line.splitlines())==1)
+            key=re.search('[a-f0-9]{64}',line).group()
+            guest=app.test_client()
+            token=guest.post('/agent/pair',headers={'Authorization':'Bearer '+key}).json['token']
+            sample=dict(cpu=42,uptime=3661,ram=[10,20],disk=[22,44],ping=120,version='1.3.0')
+            self.assertEqual(guest.post('/agent/metrics',json=sample,headers={'Authorization':'Bearer '+token}).status_code,200)
+            page.get_by_text('Connected · Live monitoring',exact=True).wait_for(timeout=9500)
+            self.assertFalse(cmd.input_value())
+            page.locator('dialog[open] .window-actions button').last.click()
+            row=page.locator('[data-view=servers] tr').filter(has_text='Agent NL')
+            row.locator('.signal.online').wait_for()
+            row.locator('.server-more').click()
+            row.locator('.details-button').click()
+            page.get_by_text('Lightnet Agent 1.3.0',exact=True).wait_for()
+            self.assertIn('42%',page.locator('.server-details').inner_text())
+            page.keyboard.press('Escape')
+            page.get_by_role('button',name='Add server',exact=True).click()
+            page.click('#modal [data-route=auto]')
+            page.check('#modal [data-grant=tunnels]')
+            page.check('#modal [data-grant=terminal]')
+            page.fill('#modal [name=label]','Management')
+            page.fill('#modal [name=address]','192.0.2.16')
+            page.fill('#modal [name=sshUser]','tester')
+            page.fill('#modal [name=sshPassword]','fixture-password')
+            page.fill('#modal [name=sshPort]','2222')
+            page.click('#modal .window-actions .primary')
+            cmd.wait_for(timeout=5000)
+            self.assertTrue(cmd.input_value().endswith('--local-ssh 2222'))
+            self.assertNotIn('fixture-password',cmd.input_value())
+            self.assertFalse(errors)
+            browser.close()
+
+    def test_agent_lifecycle(self):
+        import json
+        from app import connect
+        from live_status import LiveStatus
+        def post(path,key,body=None):
+            return app.test_client().post('/agent/'+path,json=body or {},headers={'Authorization':'Bearer '+key})
+        def pair(code):
+            response=post('pair',code)
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(post('pair',code).status_code,401)
+            return response.json['token']
+        self.assertEqual(app.test_client().post('/api/lightnetAgent',json={}).status_code,403)
+        server=self.post('server',label='NL',address='192.0.2.12',connection='agent')
+        sid=server['id']
+        with connect() as db:
+            db.execute('update agents set expires=0')
+        self.assertEqual(post('pair',server['code']).status_code,401)
+        new=self.post('lightnetAgent',id=sid,action='issue')
+        token=pair(new['code'])
+        state=self.post('state')
+        self.assertNotIn(token,json.dumps(state))
+        self.assertNotIn(new['code'],json.dumps(state))
+        self.assertFalse(state['servers'][sid]['sshSaved'])
+        data=dict(cpu=42.5,uptime=99,ram=[10,20],disk=[30,50],ping=73,version='1.3.0')
+        for change in (dict(cpu=101),dict(ram=[5,0]),dict(id=sid),dict(version='<script>'),dict(cpu=True)):
+            self.assertEqual(post('metrics',token,{**data,**change}).status_code,400)
+        self.assertEqual(post('metrics',new['code'],data).status_code,401)
+        self.assertEqual(post('metrics',token,data).status_code,200)
+        sampler=LiveStatus(app.config['DATA'],connect)
+        with patch('monitoring.ssh.open_session',side_effect=AssertionError) as ssh:
+            sampler.tick()
+            row=sampler.view()['servers'][sid]
+            self.assertEqual((row['cpu'],row['status']),(42.5,'online'))
+            with connect() as db:
+                db.execute('update agents set checked=unixepoch()-25')
+            self.assertEqual(self.post('metrics')[sid]['status'],'offline')
+            self.assertEqual(post('metrics',token,data).status_code,200)
+            self.assertEqual(self.post('metrics')[sid]['status'],'online')
+            ssh.assert_not_called()
+        self.post('lightnetAgent',id=sid,action='revoke')
+        self.assertEqual(post('metrics',token,data).status_code,401)
+        token=pair(self.post('lightnetAgent',id=sid,action='issue')['code'])
+        self.client.get('/')
+        with self.client.session_transaction() as session:
+            csrf=session['csrf']
+        preview=self.client.post('/api/removeServer',json=dict(id=sid),headers={'X-CSRF':csrf})
+        self.post('removeServer',id=sid,confirm=preview.json['confirm'])
+        self.assertEqual(post('metrics',token,data).status_code,401)
+
     def test_stop_path_authorization(self):
         rid='1'*32
         self.assertEqual(self.client.post('/api/stopPathTest',json={'requestId':rid}).status_code,403)

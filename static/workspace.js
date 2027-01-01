@@ -715,7 +715,7 @@ function createDashboard(){
   }
  }
  const connecting=t('Connecting','در حال اتصال'),unknown=t('Unknown','نامشخص')
- const health=breakdown(t('Server status · SSH','وضعیت سرورها · SSH'),'servers',[
+ const health=breakdown(t('Server status · SSH / Agent','وضعیت سرورها · SSH / Agent'),'servers',[
   [statusFilters.servers.online,'up','online'],[statusFilters.servers.offline,'down','offline'],[connecting,'waiting'],
   [t('Not monitored','بدون پایش'),'idle'],[t('Check failed','خطا در بررسی'),'issue']
  ])
@@ -728,7 +728,7 @@ function createDashboard(){
  let servers=[],tunnels=[]
  function metrics(frame){
   health(servers,(id,v)=>{
-   if(!v.sshChecked||!v.sshSaved)return 3
+   if(!v.agentBinding&&(!v.sshChecked||!v.sshSaved))return 3
    const status=frame?.[id]?.status
    return ({online:0,offline:1,pending:2,disabled:3,unverified:3})[status]??4
   })
@@ -772,7 +772,7 @@ function createDashboard(){
  }
  function audit(rows){
   recent.replaceChildren()
-  const actions={ssh:'SSH',terminal:t('Terminal','ترمینال'),removeServer:t('Remove server','حذف سرور'),
+  const actions={lightnetAgent:'Lightnet Agent',paired:t('Agent paired','اتصال Agent'),ssh:'SSH',terminal:t('Terminal','ترمینال'),removeServer:t('Remove server','حذف سرور'),
    refresh:t('Refresh inventory','به‌روزرسانی سرورها'),removeTunnel:t('Remove tunnel','حذف تونل'),link:pages.tunnels,
    reboot:t('Reboot','راه‌اندازی مجدد'),test:t('Connection test','آزمون اتصال'),dns:'DNS',logout:t('Sign out','خروج')}
   for(const [ts,,op,,result] of rows.filter(r=>!['zones','records'].includes(r[2])).slice(0,6)){
@@ -814,7 +814,7 @@ function createDashboard(){
    add(row,'bdi',fmt(n))
   }
   if(!counts.size)add(countries,'small',t('No servers yet','هنوز سروری ثبت نشده است'))
-  if(resetServers)health(servers,(_,v)=>s.sshEnabled&&v.sshChecked&&v.sshSaved?2:3)
+  if(resetServers)health(servers,(_,v)=>v.agentBinding||s.sshEnabled&&v.sshChecked&&v.sshSaved?2:3)
   if(resetTunnels)links(tunnels,(_,v)=>v.status==='stopped'?3:s.sshEnabled&&v.managed?2:4)
  }
  return {update,metrics,topology,audit}
@@ -1109,6 +1109,7 @@ function serverConfirmation(kind,info,accept){
   if(info.notes)add(card,'p',t('Linked notes will be kept and unlinked','یادداشت‌ها حفظ می‌شوند و فقط پیوندشان حذف می‌شود')+' ('+fmt(info.notes)+')')
  }else if(!saved){
   if(info.ip!==info.host)field('IP',info.ip)
+  field(t('Connection','روش اتصال'),info.route==='agent'?'Agent':'SSH')
   field(t('SSH port','پورت SSH'),info.port)
   field(t('Username','نام کاربری'),info.username)
   const pin=box(card,'host-pin')
@@ -1815,7 +1816,73 @@ function identityPicker(f,items,onChange){
  render(items,'')
  return picker
 }
+function agentWindow(id,v,invite){
+ const modal=add(document.body,'dialog','')
+ add(modal,'h2','Lightnet Agent · '+serverName(v))
+ const card=box(modal,'agent-panel')
+ const status=add(card,'strong','')
+ status.setAttribute('role','status')
+ add(card,'p',t('For management, enable the required permissions in Edit and verify the local SSH service.','برای مدیریت، دسترسی‌های لازم را در ویرایش فعال کنید و سرویس SSH محلی را تأیید کنید.'))
+ const command=add(card,'textarea','')
+ command.readOnly=true
+ command.dir='ltr'
+ command.rows=4
+ command.setAttribute('aria-label',t('Installation command','دستور نصب'))
+ const help=add(card,'small',t('Run once as root in Bash on the target server. Requires Linux x86_64, curl, systemd 247+ and HTTPS access to this panel. Keep the command private.','دستور را یک بار در Bash با دسترسی root روی سرور مقصد اجرا کنید. به لینوکس x86_64، ابزار curl، نسخهٔ ۲۴۷ یا بالاتر systemd و دسترسی HTTPS به پنل نیاز دارید. دستور را محرمانه نگه دارید.'))
+ const copy=action(card,t('Copy command','کپی دستور'),async()=>{
+  try{await navigator.clipboard.writeText(command.value);notify(t('Copied','کپی شد'))}
+  catch{command.select()}
+ })
+ copy.className='primary'
+ const issue=action(card,t('Generate command','ساخت دستور نصب'),async()=>{
+  if(v.agentBinding&&!await askPanel(t('Replace Agent access?','دسترسی Agent جایگزین شود؟'),t('The old code and connection will stop working immediately.','کد و اتصال قبلی بلافاصله باطل می‌شوند.'),t('Replace','جایگزینی'),[[address,v.address]],true))return
+  const result=await api('lightnetAgent',{id,action:'issue'})
+  if(result){v={...v,agentBinding:true,agentPaired:false};display(result)}
+ })
+ const revoke=action(card,t('Revoke access','لغو دسترسی'),async()=>{
+  if(!await askPanel(t('Revoke Agent access?','دسترسی Agent لغو شود؟'),t('Reporting will stop. The server and SSH credentials stay in inventory.','ارسال آمار متوقف می‌شود. سرور و اطلاعات SSH در پنل باقی می‌مانند.'),t('Revoke','لغو دسترسی'),[[address,v.address]],true))return
+  if(await api('lightnetAgent',{id,action:'revoke'})){modal.close();notify(t('Agent revoked','دسترسی Agent لغو شد'))}
+ })
+ revoke.className='danger'
+ let timer
+ function display(data){
+  clearInterval(timer)
+  const secure=location.protocol==='https:'
+  issue.disabled=!secure
+  revoke.hidden=!v.agentBinding
+  command.value=''
+  command.hidden=help.hidden=copy.hidden=!data||!secure
+  issue.textContent=v.agentBinding?t('New command','دستور جدید'):t('Generate command','ساخت دستور نصب')
+  status.textContent=!secure?t('Open this panel over HTTPS.','پنل را با HTTPS باز کنید.'):v.agentPaired?t('Paired','جفت‌سازی شده'):t('Waiting for pairing','در انتظار اتصال')
+  if(!data||!secure)return
+  command.value="printf '%s\\n' '"+data.code+"' | bash <(curl -fsS '"+location.origin+"/agent/install') '"+location.origin+"'"
+  if(data.localSSH){
+   command.value+=' --local-ssh '+data.localSSH
+   help.textContent=t('Run as root on Linux x86_64 with curl and systemd 247+. Allows authenticated access only to local SSH on port ','روی لینوکس x86_64 با curl و systemd نسخه ۲۴۷ به بالا با root اجرا کنید. دسترسی با احراز هویت فقط به SSH محلی پورت ')+data.localSSH+t('. After pairing, press Reconnect and verify the host fingerprint. Keep this command private.',' فعال می‌شود. بعد از اتصال، اتصال مجدد را بزنید و اثر انگشت میزبان را تأیید کنید. دستور محرمانه است.')
+  }
+  status.textContent=t('One-time command · expires at ','دستور یک‌بارمصرف · انقضا ')+new Date(data.expires*1000).toLocaleTimeString()
+  timer=setInterval(async()=>{
+   if(!card.isConnected||!modal.open)return clearInterval(timer)
+   const frame=await api('metrics',{},false,true)
+   if(!card.isConnected||!modal.open||command.hidden)return
+   if(frame?.[id]?.agent&&frame[id].status==='online'&&frame[id].binding===data.binding){
+    v={...v,agentPaired:true}
+    display()
+    status.textContent=t('Connected · Live monitoring','متصل · پایش زنده')
+   }else if(Date.now()>=data.expires*1000){
+    display()
+    status.textContent=t('Expired. Generate a new command.','کد منقضی شد. دستور جدید بسازید.')
+   }
+  },4000)
+ }
+ dialogFooter(modal,[copy,issue,revoke,action(card,t('Close','بستن'),()=>modal.close())])
+ modal.addEventListener('close',()=>{clearInterval(timer);command.value='';modal.remove();syncPanel()},{once:true})
+ display(invite)
+ openWindow(modal)
+}
 function serverForm(monitor,identities,id='',s={}){
+ let method=s.accessMode||(s.agentBinding?'auto':'ssh')
+ const grants=new Map()
  const fields={label:[t('Server name','نام سرور'),s.label||s.name]}
  if(!s.account)Object.assign(fields,{
   address:[address,s.address],country:[t('Country code (DE, NL, …)','کد دوحرفی کشور (DE، NL و …)'),s.country,'text',true],
@@ -1831,6 +1898,14 @@ function serverForm(monitor,identities,id='',s={}){
  fields.notes=[pages.notes,s.notes,'textarea',true]
  let showingSaved=false
  const f=form('server',id?edit+' · '+serverName(s):addServer,fields,{id},d=>{
+  if(!s.sample){
+   d.connection=method
+   d.agentPermissions=method==='ssh'?[]:[...grants].filter(([,el])=>el.checked).map(([k])=>k)
+  }
+  if(method==='agent'&&!d.agentPermissions.length){
+   for(const k of keys(d))if(k.startsWith('ssh')||k==='savePassword'||k==='adminPassword'||k==='forget')delete d[k]
+   return {...d,connection:'agent'}
+  }
   if(!d.savePassword||d.forget||!d.sshIdentity)delete d.sshIdentity
   if(d.sshIdentity)delete d.sshUser
   if(showingSaved||d.sshIdentity)delete d.sshPassword
@@ -1842,6 +1917,11 @@ function serverForm(monitor,identities,id='',s={}){
   delete d.savePassword
   return d
  },r=>{
+  if(r.code||r.needsPair){
+   agentWindow(r.id,{...s,label:f.elements.label.value,address:f.elements.address?.value||s.address,agentBinding:true},r.code?r:null)
+   if(r.needsPair)notify(t('Generate and run a new Agent command to enable local SSH.','برای فعال‌سازی SSH محلی، دستور جدید Agent را بسازید و اجرا کنید.'),'info')
+   return
+  }
   if(f.elements.savePassword?.checked&&!showingSaved&&(f.elements.sshPassword?.value||f.elements.sshIdentity?.value)&&!f.elements.forget?.checked){
    f.elements.sshPassword.value=''
    if(!s.sshSaved){
@@ -1884,7 +1964,7 @@ function serverForm(monitor,identities,id='',s={}){
  })
  let approved=false
  f.addEventListener('submit',async e=>{
-  if(approved||!s.sshSaved||(!picker.value&&(!pass.value||pass.disabled))||showingSaved||forget?.checked)return
+  if((method==='agent'&&![...grants.values()].some(el=>el.checked))||approved||!s.sshSaved||(!picker.value&&(!pass.value||pass.disabled))||showingSaved||forget?.checked)return
   e.preventDefault()
   e.stopImmediatePropagation()
   const pending=pass.value,selected=picker.value
@@ -1981,6 +2061,55 @@ function serverForm(monitor,identities,id='',s={}){
   update()
  }
  update()
+ {
+  const switches=box(f,'agent-switch')
+  f.elements.label.parentElement.before(switches)
+  const choices=new Map()
+  for(const [key,text] of [['auto','Auto'],['ssh','SSH'],['agent','Agent']]){
+   const btn=action(switches,text,()=>choose(key))
+   btn.dataset.route=key
+   choices.set(key,btn)
+   if(key!=='ssh'&&location.protocol!=='https:'){
+    btn.disabled=true
+    btn.title=t('HTTPS required','اتصال HTTPS لازم است')
+   }
+  }
+  const guide=add(f,'small','')
+  const scopes=box(f,'agent-scopes')
+  add(scopes,'strong',t('Agent permissions','مجوزهای Agent'))
+  add(scopes,'small',t('Live monitoring included','پایش زنده فعال است'))
+  for(const [key,title] of [['tunnels',t('Tunnels & engines','تونل و هسته‌ها')],['terminal',t('Terminal','ترمینال')],['reboot',t('Reboot','ریبوت')]]){
+   const label=add(scopes,'label',title)
+   const input=add(label,'input','')
+   input.type='checkbox'
+   input.checked=(s.agentPermissions||[]).includes(key)
+   input.dataset.grant=key
+   input.onchange=()=>choose(method)
+   label.prepend(input)
+   grants.set(key,input)
+  }
+  const localHint=add(scopes,'small',t('Management uses the server’s local SSH service, username, password and host fingerprint. Terminal access has all rights of that user. Auto may use direct SSH for operations outside the Agent permissions.','مدیریت از سرویس SSH محلی، نام کاربری، رمز و اثر انگشت میزبان استفاده می‌کند. ترمینال تمام اختیارات آن کاربر را دارد. Auto برای عملیات خارج از مجوز Agent می‌تواند از SSH مستقیم استفاده کند.'))
+  switches.after(guide,scopes)
+  const start=f.elements.sshPort.parentElement
+  const end=f.elements.notes.parentElement
+  const inputs=[]
+  for(let el=start;el&&el!==end;el=el.nextElementSibling)inputs.push(el)
+  const sshFields=add(f,'fieldset','')
+  sshFields.className='ssh-fields'
+  start.before(sshFields)
+  sshFields.append(...inputs)
+  function choose(key){
+   method=key
+   for(const [name,btn] of choices)btn.setAttribute('aria-pressed',String(name===method))
+   const management=[...grants.values()].some(el=>el.checked)
+   localHint.hidden=!management
+   sshFields.hidden=sshFields.disabled=method==='agent'&&!management
+   scopes.hidden=guide.hidden=method==='ssh'
+   guide.textContent=method==='auto'?t('Agent first. If unavailable, use verified SSH.','اول Agent و در صورت عدم دسترسی، SSH تأییدشده.'):t('Agent only · no direct SSH connection','فقط Agent · بدون اتصال مستقیم SSH')
+   f.querySelector('.window-actions .primary').textContent=method!=='ssh'&&!s.agentBinding?t('Save and get command','ذخیره و دریافت دستور'):save
+  }
+  choose(method)
+ }
  modal.addEventListener('close',()=>{pass.value=admin.value='';visible(false)},{once:true})
 }
 function moreMenu(cell){
@@ -2446,7 +2575,7 @@ function serverPage(s,monitor,signal,filtersState){
   }
  }
  const total=add(tools,'small','')
- add(root,'small',t('Live · SSH status and server uptime','زنده · وضعیت SSH و آپ‌تایم سرورها'))
+ add(root,'small',t('Live · SSH / Agent · Uptime','زنده · SSH و Agent · آپ‌تایم'))
  const filters=box(root,'tools')
  const query=search(filters,t('Search name, address or notes','جستجوی نام، آدرس یا یادداشت'))
  const selects=['provider','region'].map((key,i)=>{
@@ -2526,6 +2655,7 @@ function serverPage(s,monitor,signal,filtersState){
     flag(box(row,'server-flag'),v.country)
     const name=box(row,'server-label')
     add(name,'strong',v.label||v.name).dir='auto'
+    if(v.agentBinding||v.accessMode==='agent')badge(name,({auto:'Auto',agent:'Agent',ssh:'SSH'})[v.accessMode||'auto'])
     if(v.manual)badge(name,manual)
     if(v.sample)badge(name,sample)
    },cell=>{
@@ -2540,17 +2670,24 @@ function serverPage(s,monitor,signal,filtersState){
     if(hardware(v))add(cell,'small',hardware(v))
    },cell=>{
      cell=box(cell,'server-actions')
-     action(cell,t('Terminal','ترمینال'),()=>openTerminal(id)).disabled=v.sample||!!v.pendingSince
-     action(cell,t('Reconnect','اتصال مجدد'),()=>monitor.reconnect(id)).disabled=v.sample||!!v.pendingSince
+     const agentOnly=v.accessMode==='agent'&&(!v.agentBinding||!v.agentPermissions?.length)||v.agentBinding&&!v.sshSaved&&v.accessMode!=='ssh'
+     const allowed=key=>v.accessMode!=='agent'||v.agentPermissions?.includes(key)
+     if(agentOnly)action(cell,'Agent',()=>agentWindow(id,v))
+     else{
+      action(cell,t('Terminal','ترمینال'),()=>openTerminal(id)).disabled=v.sample||!!v.pendingSince||!allowed('terminal')
+      action(cell,t('Reconnect','اتصال مجدد'),()=>monitor.reconnect(id)).disabled=v.sample||!!v.pendingSince
+     }
      const menu=moreMenu(cell)
      action(menu,t('Details','جزئیات'),()=>monitor.details(id,v)).className='details-button'
      action(menu,edit,()=>serverForm(monitor,s.sshIdentities||{},id,v)).disabled=!!v.pendingSince
+     if(!v.sample&&!v.pendingSince&&!v.deletingSince)action(menu,'Lightnet Agent',()=>agentWindow(id,v))
      const reboot=action(menu,t('Reboot','ریبوت'),()=>commit('reboot',{id},()=>notify(t('Reboot requested. Check live status and uptime to verify recovery.','درخواست ریبوت پذیرفته شد. وضعیت و آپ‌تایم را برای بررسی بازگشت سرور ببینید.'))))
-     reboot.disabled=!s.sshEnabled||v.sample||!v.sshSaved||!v.sshChecked
+     const verified=s.sshEnabled&&!v.sample&&v.sshSaved&&v.sshChecked
+     reboot.disabled=!verified||!allowed('reboot')
      const installer=action(menu,t('Manage tunnel engines','مدیریت هسته‌های تونل'),()=>manageEngines(id,v))
-     installer.disabled=reboot.disabled||!!v.pendingSince
-     if(installer.disabled)installer.title=t('Verify SSH first','ابتدا SSH را تأیید کنید')
-     if(reboot.disabled)reboot.title=t('Requires verified SSH on a real server','نیازمند SSH تأییدشده روی سرور واقعی')
+     installer.disabled=!verified||!allowed('tunnels')||!!v.pendingSince
+     if(installer.disabled)installer.title=allowed('tunnels')?t('Verify SSH first','ابتدا SSH را تأیید کنید'):messages.agentDenied
+     if(reboot.disabled)reboot.title=!allowed('reboot')?messages.agentDenied:t('Requires verified SSH on a real server','نیازمند SSH تأییدشده روی سرور واقعی')
      action(menu,t('Delete','حذف'),()=>commit('removeServer',{id},()=>notify(t('Removed from inventory','از فهرست سرورها حذف شد')))).className='danger'
     }]
    groups.get(key).push(cells)
@@ -4554,6 +4691,8 @@ Object.assign(messages,{
  publicOnly:t('Only public server IPs are supported.','فقط آدرس عمومی سرور پشتیبانی می‌شود.'),
  keyChanged:t('Host key changed. Verify independently before forgetting the old key.','کلید میزبان تغییر کرده است. قبل از حذف کلید قبلی آن را جداگانه بررسی کنید.'),
  sshFailed:t('SSH failed. Check hostname, port and network access.','اتصال SSH ناموفق بود. آدرس، پورت و دسترسی شبکه را بررسی کنید.'),
+ agentOffline:t('Agent connection unavailable. Check HTTPS, local SSH and the installed port.','ارتباط Agent در دسترس نیست. HTTPS، سرویس SSH محلی و پورت نصب‌شده را بررسی کنید.'),
+ agentDenied:t('Enable this Agent permission in Servers → Edit.','مجوز این عملیات را در ویرایش سرور برای Agent فعال کنید.'),
  sshOffline:t('SSH is disabled in this deployment or for this sample.','SSH برای این نصب یا سرور نمونه غیرفعال است.'),
  sshPort:t('Enter an SSH port between 1 and 65535.','پورت SSH باید بین ۱ تا ۶۵۵۳۵ باشد.'),
  identityDuplicate:t('Choose a different login name.','نام این دسترسی تکراری است.'),
@@ -4570,8 +4709,8 @@ Object.assign(messages,{
 })
 function access(id,terminal,onConnected,host){
  return commit(terminal?'terminal':'ssh',terminal?{id,workspace:terminalWorkspace()}:{id},result=>{
-  if(terminal)return shell(result.ticket,id,host)
-  notify(t('SSH successful','اتصال SSH موفق بود')+' · '+(result.country?countryName(result.country):t('Country unknown','کشور نامشخص')))
+  if(terminal)return shell(result.ticket,id,host,null,result.route)
+  notify((result.route==='agent'?'Agent · ':'')+t('SSH successful','اتصال SSH موفق بود')+' · '+(result.country?countryName(result.country):t('Country unknown','کشور نامشخص')))
   onConnected()
  })
 }
@@ -4707,7 +4846,7 @@ function makeTerminalWindow(){
  }
  return {dialog,list,picker,title,expand}
 }
-function shell(ticket,id,host,resume){
+function shell(ticket,id,host,resume,route=resume?.route){
  if(!terminalWindow)terminalWindow=makeTerminalWindow()
  const {dialog,list}=terminalWindow
  const previous=terminalTabs.get(id)
@@ -4895,7 +5034,7 @@ function shell(ticket,id,host,resume){
    keys.inert=true
    return
   }
-  if(!light.classList.contains('online'))showState('online',t('Connected','متصل'))
+  if(!light.classList.contains('online'))showState('online',t('Connected','متصل')+(route==='agent'?' · Agent':''))
   timer=setTimeout(poll,pending?0:dialog.open&&activeTerminal===tab?120:result.output?300:1500)
  }
  if(resume){panel.hidden=true;poll()}else showTerminal(tab)
@@ -4928,7 +5067,7 @@ function monitorInventory(root,sync,onMetrics,background){
  function showStatus(el,data){
   const state=data.pending?'pending':data.status
   el.className='signal '+state
-  el.title=state==='stale'?states.stale+' · '+date(data.checked):states[state]||states.unavailable
+  el.title=data.agent&&state==='offline'?t('Agent offline','Agent آفلاین'):state==='stale'?states.stale+' · '+date(data.checked):states[state]||states.unavailable
   el.setAttribute('role','img')
   el.setAttribute('aria-label',el.title)
  }
@@ -4961,7 +5100,9 @@ function monitorInventory(root,sync,onMetrics,background){
   const dot=add(header,'span','')
   showStatus(dot,data)
   add(header,'strong',dot.title)
-  if(data.checked)add(header,'small',new Date(data.checked*1000).toLocaleTimeString(fa?'fa-IR':'en-GB'))
+  if(data.checked&&!data.lastSeen)add(header,'small',new Date(data.checked*1000).toLocaleTimeString(fa?'fa-IR':'en-GB'))
+  if(!data.agent&&state==='online')add(el,'small','SSH')
+  if(data.agent)add(el,'small','Lightnet Agent '+(data.version||'')+(data.lastSeen?' · '+date(data.lastSeen):''))
   if(state!=='online')return
   const grid=box(el,'metrics')
   for(const [key,name] of [['cpu','CPU'],['ram',t('RAM','رم')],['disk',t('Disk /','دیسک /')]]){
@@ -4976,7 +5117,7 @@ function monitorInventory(root,sync,onMetrics,background){
     if(Array.isArray(value))add(part,'bdi',size(value[0])+' / '+size(value[1])).className='capacity'
    }
   }
-  add(el,'small',t('TCP ping','پینگ TCP')+' '+(data.ping==null?'—':number(data.ping)+' ms')+' · '+t('Uptime','آپتایم')+' '+duration(data.uptime))
+  add(el,'small',(data.agent?t('HTTPS round trip','رفت‌وبرگشت HTTPS'):t('TCP ping','پینگ TCP'))+' '+(data.ping==null||data.agent&&!data.ping?'—':number(data.ping)+' ms')+' · '+t('Uptime','آپتایم')+' '+duration(data.uptime))
  }
  let latest={},timer,busy=false
  function receive(frame){

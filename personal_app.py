@@ -43,6 +43,8 @@ app.config["CDN_ENABLED"] = bool(app.config["PROVIDER_SOCKET"] and os.getenv("LI
 
 @app.before_request
 def restrict():
+    if request.blueprint=="lightnet_agent":
+        return
     if request.path in ("/", "/static/panel.js", "/static/style.css", "/static/lightnet.svg", "/api/login"):
         return
     if not session.get("admin"):
@@ -58,5 +60,8 @@ def restrict():
 
 # Only the web service owns monitoring, never a setup or recovery CLI process.
 if app.config['SSH_ENABLED'] and not os.getenv('FLASK_RUN_FROM_CLI'):
+    if os.getenv('LIGHTNET_AGENT_GATEWAY')=='1':
+        import agent_gateway
+        app.extensions['agent_gateway']=agent_gateway.start(connect)
     from live_status import LiveStatus
     app.extensions['live_status']=LiveStatus(app.config['DATA'],connect).start()

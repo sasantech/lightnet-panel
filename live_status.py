@@ -10,6 +10,7 @@ import threading
 import time
 
 import tunnel_recovery as recovery
+import agent_api
 import monitoring
 import telegram_alerts
 import topology
@@ -24,7 +25,8 @@ def digest(value):
 
 
 def identities(state,tokens):
-    hosts={sid:digest([ssh.identity(s),s.get('sshChecked'),s.get('sample'),tokens.get('ssh:'+sid)])
+    hosts={sid:digest([ssh.identity(s),s.get('sshChecked'),s.get('sample'),tokens.get('ssh:'+sid)]
+                      +([s['agentBinding'],s.get('agentPaired'),agent_api.mode(s)] if s.get('agentBinding') else []))
            for sid,s in state['servers'].items()}
     links={tid:digest([v,hosts.get(v.get('source')),hosts.get(v.get('destination'))])
            for tid,v in state['tunnels'].items()}
@@ -123,7 +125,7 @@ class LiveStatus:
                 old=previous.get('row') if previous.get('key')==key else None
                 status=row['status']
                 # Repeated reads of one sample never count as additional failures.
-                if status in ('offline','partial','sshFailed','unavailable'):
+                if not row.get('agent') and status in ('offline','partial','sshFailed','unavailable'):
                     prior=self.failures.get((group,sid,key))
                     stamp=row.get('checked')
                     count=1 if prior is None else prior[1]+int(stamp!=prior[0])
@@ -160,7 +162,7 @@ class LiveStatus:
                 cfg=dict(db.execute("select k,v from config where k in ('state','tokens','telegram')"))
             state,tokens=json.loads(cfg['state']),json.loads(cfg['tokens'])
         keys=identities(state,tokens)
-        servers=monitoring.snapshot(self.directory,state,tokens,True)
+        servers=agent_api.monitor(self.connect,self.directory,state,tokens,True)
         graph=topology.snapshot(self.directory,state,tokens,True,None)
         try:
             self.recovery.observe(state,graph['links'])

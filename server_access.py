@@ -9,6 +9,7 @@ import socket
 import threading
 import time
 
+import agent_gateway
 import maxminddb
 import paramiko
 from adapters import Failure, check
@@ -96,6 +97,56 @@ def reap():
         disconnect(expired=True)
 
 
+def connection(sid,server,scope,slow=False):
+    mode=server.get('accessMode','auto' if server.get('agentBinding') else 'ssh')
+    grants=server.get('agentPermissions',[])
+    if mode!='ssh':
+        if not grants or (scope!='verify' and scope not in grants):
+            if mode=='agent':
+                raise Failure('agentDenied')
+        elif server.get('agentPaired') and server.get('agentBinding'):
+            try:
+                return agent_gateway.acquire(sid,server,scope)
+            except Failure as exc:
+                if mode!='auto' or str(exc)!='agentOffline' or not server.get('sshChecked'):
+                    raise
+        elif mode=='agent':
+            raise Failure('agentOffline')
+    # Never retry authentication errors, changed keys, or a dispatched command.
+    return direct(server,slow)
+
+
+def direct(server,slow):
+    connector = os.getenv("LIGHTNET_SSH_SOCKET")
+    if connector:
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
+            client.settimeout(28 if slow else 16)
+            client.connect(connector)
+            endpoint={k:server[k] for k in ("address","sshPort")}
+            if slow:
+                endpoint['slow']=True
+            client.sendall(json.dumps(endpoint).encode())
+            reply, fds, _, _ = socket.recv_fds(client,16,1)
+            if reply == b"offline":
+                raise Failure("offline")
+            if not fds:
+                raise Failure("publicOnly" if reply == b"denied" else "sshFailed")
+            sock = socket.socket(fileno=fds[0])
+    else:
+        family,addr = target(server)
+        sock = socket.socket(family,socket.SOCK_STREAM)
+        sock.settimeout(12 if slow else 6)
+        try:
+            sock.connect(addr)
+        except (ConnectionRefusedError,TimeoutError):
+            sock.close()
+            raise Failure("offline") from None
+        except OSError:
+            sock.close()
+            raise
+    return sock
+
+
 def open_session(directory,sid,server,tokens,owner,terminal,confirm,monitor=None,workspace=None,*,slow=False):
     access = read_access(directory,sid,server,tokens)
     if monitor and not access.get("pin"):
@@ -103,31 +154,13 @@ def open_session(directory,sid,server,tokens,owner,terminal,confirm,monitor=None
     transport = sock = None
     keep = False
     try:
-        connector = os.getenv("LIGHTNET_SSH_SOCKET")
-        if connector:
-            with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
-                client.settimeout(28 if slow else 16)
-                client.connect(connector)
-                endpoint={k:server[k] for k in ("address","sshPort")}
-                if slow:
-                    endpoint['slow']=True
-                client.sendall(json.dumps(endpoint).encode())
-                reply, fds, _, _ = socket.recv_fds(client,16,1)
-                if reply == b"offline":
-                    raise Failure("offline")
-                if not fds:
-                    raise Failure("publicOnly" if reply == b"denied" else "sshFailed")
-                sock = socket.socket(fileno=fds[0])
-                addr = sock.getpeername()
-        else:
-            family,addr = target(server)
-            sock = socket.socket(family,socket.SOCK_STREAM)
-            sock.settimeout(12 if slow else 6)
-            try:
-                sock.connect(addr)
-            except (ConnectionRefusedError,TimeoutError):
-                raise Failure("offline") from None
+        scope='terminal' if terminal else 'reboot' if monitor is reboot else 'tunnels' if monitor else 'verify'
+        sock=connection(sid,server,scope,slow)
+        addr=sock.getpeername()
+        route='agent' if isinstance(sock,agent_gateway.AgentSocket) else 'ssh'
         transport = paramiko.Transport(sock)
+        if route=="agent":
+            transport.set_keepalive(15)
         transport.auth_timeout = 16 if slow else 8
         transport.start_client(timeout=transport.auth_timeout)
         key = transport.get_remote_server_key()
@@ -137,7 +170,7 @@ def open_session(directory,sid,server,tokens,owner,terminal,confirm,monitor=None
             raise Failure("keyChanged")
         if not access.get("pin"):
             preview = dict(id=sid,host=server["address"],ip=addr[0],port=addr[1],
-                           username=server["sshUser"],fingerprint=pin)
+                           username=server["sshUser"],fingerprint=pin,route=route)
             if not confirm(preview):
                 return preview
         transport.auth_password(server["sshUser"],access["password"],fallback=False)
@@ -150,9 +183,10 @@ def open_session(directory,sid,server,tokens,owner,terminal,confirm,monitor=None
         country=locate(addr[0])
         server.update(sshCountry=country,sshChecked=int(time.time()))
         if not terminal:
-            return dict(country=country)
+            return dict(country=country,route=route)
         check(workspace is None or isinstance(workspace,str) and len(workspace)==36)
         channel=transport.open_session(timeout=6)
+        channel.panel_route=route
         channel.panel_workspace=workspace
         channel.panel_output=bytearray()
         channel.get_pty(term="xterm-256color")
@@ -168,7 +202,7 @@ def open_session(directory,sid,server,tokens,owner,terminal,confirm,monitor=None
                 reap.started=True
             _sessions[ticket]=(owner,sid,channel,time.monotonic())
             keep=True
-        return dict(ticket=ticket,country=country)
+        return dict(ticket=ticket,country=country,route=route)
     except paramiko.AuthenticationException:
         raise Failure("sshAuth") from None
     except (paramiko.SSHException,OSError,EOFError):
@@ -187,7 +221,7 @@ def exchange(owner,data):
         check(isinstance(workspace,str) and len(workspace)==36)
         with _lock:
             disconnect(expired=True)
-            return dict(tabs=[dict(ticket=ticket,id=sid,output=base64.b64encode(channel.panel_output).decode())
+            return dict(tabs=[dict(ticket=ticket,id=sid,route=channel.panel_route,output=base64.b64encode(channel.panel_output).decode())
                               for ticket,(who,sid,channel,_) in _sessions.items()
                               if who==owner and channel.panel_workspace==workspace and not channel.closed])
     ticket=data["ticket"]

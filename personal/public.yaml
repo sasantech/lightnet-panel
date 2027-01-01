@@ -14,6 +14,7 @@ services:
       LIGHTNET_CDN: "1"
       LIGHTNET_PROVIDER_SOCKET: /provider/inventory.sock
       LIGHTNET_SSH: "1"
+      LIGHTNET_AGENT_GATEWAY: "1"
       LIGHTNET_TEMP_TESTS: "1"
       LIGHTNET_SSH_SOCKET: /outbound/connect.sock
     volumes:

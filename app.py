@@ -12,6 +12,7 @@ import click
 from flask import Flask, g, request, session, render_template, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
+import agent_api
 import auto_backups
 import backup_zip
 import cloud_ops
@@ -46,6 +47,8 @@ def connect():
 def init():
     with connect() as db:
         db.executescript("""
+        create table if not exists agents(sid text primary key,binding text not null,invite text unique,
+            expires integer not null,secret text unique,checked integer,sample text);
         create table if not exists telegram_queue(id integer primary key autoincrement,body text,tries integer,due integer);
         create table if not exists config(k text primary key,v text);
         create table if not exists audit(ts integer,actor text,action text,target text,result text);
@@ -57,6 +60,7 @@ def init():
 
 
 init()
+app.register_blueprint(agent_api.routes(connect))
 
 
 @app.cli.command()
@@ -146,6 +150,12 @@ def pack(data, password, restore=False, *, private=None):
         if "recovery" in t or "armed" in t:
             t.update(armed=False, manualStop=True)
     for s in state["servers"].values():
+        s.pop("agentBinding",None)
+        s.pop("agentPaired",None)
+        s.pop("agentPort",None)
+        s.pop("agentPermissions",None)
+        if s.get("accessMode")!="agent":
+            s.pop("accessMode",None)
         s["status"] = "stale"
         s.pop("sshChecked",None)
         s.pop("pendingSince",None)
@@ -187,6 +197,13 @@ def manage_identity(data, profiles, db):
         profiles[key]=dict(label=label,user=user,secret=secret)
     db.execute("insert or replace into config values('ssh_identities',?)",(json.dumps(profiles),))
     return dict(id=key,items=identity_list(profiles))
+
+
+def close_management(sid=None):
+    ssh.disconnect(sid=sid)
+    gateway=app.extensions.get('agent_gateway')
+    if gateway:
+        gateway.close(sid)
 
 
 def error_host(servers,sid):
@@ -408,6 +425,16 @@ def dispatch(op, d, state, tokens, db, new_key=None):
                 return conflict
         return run_link(tunnels[key],d["action"],confirm)
 
+    if op=="lightnetAgent":
+        check(key in servers and not (key in ('1','2') and 'lab' in accounts))
+        op_action=d.get('action')
+        result=agent_api.manage(db,key,servers[key],op_action)
+        close_management(key)
+        if op_action=='revoke':
+            servers[key].update(accessMode=agent_api.mode(servers[key]),agentPermissions=[])
+        elif agent_api.mode(servers[key])=='ssh':
+            servers[key]['accessMode']='auto'
+        return result
     if op in ("ssh","terminal","removeServer","reboot"):
         server = servers[key]
         if op == "removeServer":
@@ -418,10 +445,14 @@ def dispatch(op, d, state, tokens, db, new_key=None):
             if not confirm([key,server,preview]):
                 return preview
             check(provision.remove_local(state,tokens,key))
+            close_management(key)
+            db.execute('delete from agents where sid=?',(key,))
             return {}
         if not app.config["SSH_ENABLED"] or server.get("sample") or (key in ("1","2") and "lab" in accounts):
             raise Failure("sshOffline")
         if op == "reboot":
+            if agent_api.mode(server)=='agent' and 'reboot' not in server.get('agentPermissions',[]):
+                raise Failure('agentDenied')
             if not server.get("sshChecked") or "ssh:"+key not in tokens:
                 raise Failure("unverified")
             ticket = "reboot:"+key
@@ -460,9 +491,10 @@ def dispatch(op, d, state, tokens, db, new_key=None):
             raise Failure("backupRunning")
         if confirm([hashlib.sha256(archive).hexdigest() if op=="autoBackup" else archive, state,tokens]):
             saved, config = backup_zip.rekey(app.config["DATA"],restored,private) if private else ({},{})
-            ssh.disconnect()
+            close_management()
             telegram_alerts.clear(db)
             db.executemany("insert or replace into config values(?,?)",config.items())
+            db.execute('delete from agents')
             state.update(restored)
             tokens.clear()
             tokens.update(saved)
@@ -537,6 +569,14 @@ def dispatch(op, d, state, tokens, db, new_key=None):
         if op == "server":
             check(not old.get("pendingSince"))
             item = inventory.server(old, d)
+            if 'connection' in d:
+                method=d['connection']
+                check(method in ('auto','agent','ssh') and not item.get('sample'))
+                permissions=d.get('agentPermissions',old.get('agentPermissions',[]))
+                check(isinstance(permissions,list) and len(permissions)<=3 and
+                      all(k in ('terminal','tunnels','reboot') for k in permissions))
+                item['accessMode']=method
+                item['agentPermissions']=sorted(set(permissions)) if method!='ssh' else []
             if d.get("sshPassword") and (item.get("sample") or (key in ("1","2") and "lab" in accounts)):
                 raise Failure("sshOffline")
             if d.get("sshIdentity"):
@@ -544,6 +584,11 @@ def dispatch(op, d, state, tokens, db, new_key=None):
             if active(key) and (d.get("forget") or ssh.identity(old)!=ssh.identity(item)):
                 raise Failure("busy")
             ssh.save_access(app.config["DATA"],key,old,item,d,tokens)
+            if item.get('agentPermissions') and 'ssh:'+key not in tokens:
+                raise Failure('reenter')
+            if old and (agent_api.mode(old)!=agent_api.mode(item) or old.get('agentPermissions',[])!=item.get('agentPermissions',[])
+                        or old.get('sshPort')!=item.get('sshPort') or d.get('forget') or d.get('sshPassword')):
+                close_management(key)
         else:
             provider = d["provider"]
             if provider not in [*api.providers,*api.cdn_providers]:
@@ -589,6 +634,11 @@ def dispatch(op, d, state, tokens, db, new_key=None):
                         server.pop('deletingSince',None)
             tokens[key] = inventory.encrypt(app.config["DATA"], d["token"])
         group[key] = item
+        if op=='server' and d.get('connection') in ('agent','auto'):
+            if not old.get('agentBinding'):
+                return agent_api.manage(db,key,item,'issue')
+            if item.get('agentPermissions') and item.get('agentPort')!=item.get('sshPort'):
+                return dict(id=key,needsPair=True)
         return {"id":key}
     elif op in ("test","import","refresh","providerServers"):
         acc = accounts[key]
@@ -895,7 +945,7 @@ def workspace_state(d,check_expired=True):
 
 @app.post("/api/<op>")
 def handle(op):
-    if op not in {"appearance","autoBackup","stopPathTest","telegram","telegramTest","recoveryDefaults","autoRecovery","removeEngine","engineStatus","installEngine","panelUpdate","sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
+    if op not in {"lightnetAgent","appearance","autoBackup","stopPathTest","telegram","telegramTest","recoveryDefaults","autoRecovery","removeEngine","engineStatus","installEngine","panelUpdate","sshIdentity","providerServers","revealSSH","security","removeCDN","provisionStatus","cloud","removeProvider","tunnelLogs","removeTunnel","topology","reboot","link","pathTest","metrics","ssh","terminal","terminalIO","removeServer","login","logout","state","settings","account","server","test","import","refresh",
                   "zones","records","dns","note","export","restore","tunnel","tunnelPorts"}:
         return {"error":"unknown"},404
     if not session.get("csrf") or request.headers.get("X-CSRF") != session["csrf"]:
@@ -1001,11 +1051,11 @@ def handle(op):
         if live:
             frame=live.view()
             return jsonify(data=frame['servers'] if op=='metrics' else dict(links=frame['links'],after={}))
-        reader=topology if op=="topology" else monitoring
         with connect() as db:
             cfg = dict(db.execute("select k,v from config where k in ('state','tokens')"))
-        return jsonify(data=reader.snapshot(app.config["DATA"],json.loads(cfg["state"]),
-                                              json.loads(cfg["tokens"]),app.config["SSH_ENABLED"],d.get("after")))
+        state=json.loads(cfg["state"])
+        args=app.config["DATA"],state,json.loads(cfg["tokens"]),app.config["SSH_ENABLED"],d.get("after")
+        return jsonify(data=agent_api.monitor(connect,*args) if op=="metrics" else topology.snapshot(*args))
     if op == "terminalIO":
         try:
             return jsonify(data=ssh.exchange(session["csrf"],d))
