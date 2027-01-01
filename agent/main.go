@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -20,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "1.3.3"
+const version = "1.3.4"
 
 type config struct {
 	Panel, Token string
@@ -42,6 +43,23 @@ var client = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
+type beforeSendTimeout struct{ error }
+
+// Only retry before HTTP obtains a connection. After that the one-use
+// invitation may already have been consumed even if no reply arrived.
+func pair(c config, tunnels bool, pause func(time.Duration)) ([]byte, int, error) {
+	body := map[string]any{"localSSH": c.LocalSSH, "tunnels": tunnels}
+	for attempt := 1; ; attempt++ {
+		reply, status, err := post(c, "pair", body)
+		var timeout beforeSendTimeout
+		if attempt >= 3 || !errors.As(err, &timeout) {
+			return reply, status, err
+		}
+		fmt.Fprintf(os.Stderr, "Connection timed out before sending pairing request. Retrying (%d/3).\n", attempt+1)
+		pause(time.Duration(attempt) * time.Second)
+	}
+}
+
 func post(c config, path string, body any) ([]byte, int, error) {
 	u, err := url.Parse(c.Panel)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
@@ -59,10 +77,11 @@ func post(c config, path string, body any) ([]byte, int, error) {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
 	var stage atomic.Int32
+	var connected atomic.Bool
 	trace := &httptrace.ClientTrace{
 		ConnectStart:      func(string, string) { stage.Store(1) },
 		TLSHandshakeStart: func() { stage.Store(2) },
-		GotConn:           func(httptrace.GotConnInfo) { stage.Store(3) },
+		GotConn:           func(httptrace.GotConnInfo) { connected.Store(true); stage.Store(3) },
 		WroteRequest:      func(httptrace.WroteRequestInfo) { stage.Store(4) },
 	}
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
@@ -70,7 +89,12 @@ func post(c config, path string, body any) ([]byte, int, error) {
 	r, err := client.Do(req)
 	if err != nil {
 		step := []string{"DNS/connection", "TCP", "TLS handshake or certificate", "HTTP request", "HTTP response"}[stage.Load()]
-		return nil, 0, fmt.Errorf("%s: %w", step, err)
+		failure := fmt.Errorf("%s: %w", step, err)
+		var timeout net.Error
+		if path == "pair" && !connected.Load() && errors.As(err, &timeout) && timeout.Timeout() {
+			return nil, 0, beforeSendTimeout{failure}
+		}
+		return nil, 0, failure
 	}
 	defer r.Body.Close()
 	reply, err := io.ReadAll(io.LimitReader(r.Body, 1024))
@@ -234,7 +258,7 @@ func run() int {
 				return 1
 			}
 		}
-		reply, status, err := post(c, "pair", map[string]any{"localSSH": c.LocalSSH, "tunnels": tunnels})
+		reply, status, err := pair(c, tunnels, time.Sleep)
 		var answer struct{ Token string }
 		if err != nil || status != 200 || json.Unmarshal(reply, &answer) != nil || len(answer.Token) != 64 {
 			switch {

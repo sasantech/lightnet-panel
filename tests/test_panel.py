@@ -54,7 +54,7 @@ class TestPanel(unittest.TestCase):
     def test_agent_browser(self):
         import re
         self.enterContext(patch('agent_api.release',return_value=dict(
-            base='https://github.com/sasantech/lightnet-panel/releases/download/v1.3.3',sha='a'*64)))
+            base='https://github.com/sasantech/lightnet-panel/releases/download/v1.3.4',sha='a'*64)))
         # Serve the local Flask client at a synthetic secure browser origin.
         def serve(route):
             req=route.request
@@ -85,7 +85,7 @@ class TestPanel(unittest.TestCase):
             cmd=page.locator('.agent-panel > textarea')
             cmd.wait_for()
             line=cmd.input_value()
-            self.assertIn('releases/download/v1.3.3/github-install.sh',line)
+            self.assertIn('releases/download/v1.3.4/github-install.sh',line)
             self.assertIn('sha256sum -c -',line)
             self.assertEqual(len(line.splitlines()),1)
             key=re.findall('[a-f0-9]{64}',line)[-1]

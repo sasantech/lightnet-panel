@@ -9,8 +9,8 @@ set -eu
 while [[ $# -gt 3 ]]; do shift; done
 [[ $2 == -o ]]
 case $1 in
-  https://github.com/sasantech/lightnet-panel/releases/download/v1.3.3/linux-amd64) cp /app/agent/lightnet-agent "$3";;
-  https://github.com/sasantech/lightnet-panel/releases/download/v1.3.3/controller) cp /app/agent/controller.pyz "$3";;
+  https://github.com/sasantech/lightnet-panel/releases/download/v1.3.4/linux-amd64) cp /app/agent/lightnet-agent "$3";;
+  https://github.com/sasantech/lightnet-panel/releases/download/v1.3.4/controller) cp /app/agent/controller.pyz "$3";;
   *) exit 88;;
 esac
 if [[ $1 == */${CORRUPT:-none} ]]; then echo damaged >> "$3"; fi
