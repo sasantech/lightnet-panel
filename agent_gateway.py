@@ -5,6 +5,7 @@ the app's private tmpfs, including for the short-lived tunnel workers.
 """
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler
+import base64
 import hashlib
 import ipaddress
 import json
@@ -67,8 +68,29 @@ class Enrollment(BaseHTTPRequestHandler):
         self.send_header('Connection','close')
         self.end_headers()
 
+    def quality_reply(self):
+        key = self.headers.get('Sec-WebSocket-Key', '')
+        try:
+            valid = len(base64.b64decode(key, validate=True)) == 16
+        except ValueError:
+            valid = False
+        if (not valid or self.request_version != 'HTTP/1.1'
+                or self.headers.get('Upgrade','').lower() != 'websocket'
+                or self.headers.get('Sec-WebSocket-Version') != '13'
+                or 'upgrade' not in self.headers.get('Connection','').lower().replace(' ','').split(',')):
+            return self.finish_reply(400)
+        digest = hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()
+        self.send_response(101)
+        self.send_header('Connection','Upgrade')
+        self.send_header('Upgrade','websocket')
+        self.send_header('Sec-WebSocket-Accept',base64.b64encode(digest).decode())
+        self.end_headers()
+        self.wfile.write(b'\x81\x02ok\x88\x02\x03\xe8')
+
     def do_GET(self):
         self.close_connection=True
+        if self.path == '/agent/check-wss':
+            return self.quality_reply()
         auth=self.headers.get('Authorization','')
         if (self.path!='/agent/ssh' or self.headers.get('Upgrade') not in (PROTOCOL,TUNNELS) or
                 not re.fullmatch('Bearer [a-f0-9]{64}',auth)):

@@ -862,8 +862,9 @@ function subscribeStatus(display,initial){
  open()
 }
 
-let syncPanel,agentRelease
+let syncPanel,agentRelease,qualityScript
 function workspace(s){
+ qualityScript=s.agentProbe
  agentRelease=s.agentRelease
  for(const id of ['notes','note','backup']){
   const el=$('#'+id)
@@ -1826,9 +1827,9 @@ function agentBootstrap(options,code=''){
  return `( f=$(mktemp) || exit 1; trap 'unlink "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 8 --max-time 25 --retry 1 '${url}' -o "$f" && ${pin}${input}bash "$f" ${mode}'${location.origin}'${options} )`
 }
 
-function panelProbe(){
- // No join code, installation, or dependency on GitHub.
- return `( for n in 1 2 3; do echo "Panel check $n"; curl -q -sS --proto '=https' --connect-timeout 8 --max-time 15 -X POST '${location.origin}/agent/check' -w '\\nHTTP=%{http_code} DNS=%{time_namelookup}s TCP=%{time_connect}s TLS=%{time_appconnect}s FirstByte=%{time_starttransfer}s Total=%{time_total}s\\n'; done )`
+function panelProbe(mode){
+ if(!['https','tls','wss'].includes(mode)||!qualityScript||location.origin.includes("'"))return ''
+ return "python3 - '"+location.origin+"/agent/check' "+mode+" <<'LIGHTNET_CHECK'\n"+qualityScript.trim()+"\nLIGHTNET_CHECK\n"
 }
 
 function agentWindow(id,v,invite){
@@ -1869,13 +1870,17 @@ function agentWindow(id,v,invite){
   Object.assign(field,{readOnly:true,dir:'ltr',rows:3,value:line})
   field.setAttribute('aria-label',label)
   action(diagnostics,t('Copy test','کپی تست'),async()=>{
-   try{await navigator.clipboard.writeText(line);notify(t('Copied','کپی شد'))}
+   try{await navigator.clipboard.writeText(field.value);notify(t('Copied','کپی شد'))}
    catch{field.select()}
   })
+  return field
  }
  if(location.protocol==='https:'){
   if(agentRelease)probe(t('GitHub download','دانلود گیت‌هاب'),agentBootstrap(' --tunnels'),t('Verifies both downloads with SHA-256 without contacting the panel.','هر دو فایل را بدون اتصال به پنل دانلود می‌کند و SHA-256 را می‌سنجد.'))
-  probe(t('Panel HTTPS','ارتباط HTTPS پنل'),panelProbe(),t('Expect HTTP 200 and lightnet-agent-ok three times. TCP without TLS means the handshake did not finish.','سه بار HTTP 200 و lightnet-agent-ok لازم است. اگر TCP زمان دارد و TLS صفر است، مذاکرهٔ TLS کامل نشده است.'))
+  const protocol=select(add(diagnostics,'label',t('Quality test protocol','پروتکل تست کیفیت')),{https:'HTTPS',tls:'Native TLS · TLS 1.3',wss:'WSS · WebSocket'})
+  const output=probe(t('Panel quality','کیفیت اتصال به پنل'),panelProbe(protocol.value),t('Python 3.8+ · Five attempts. TLS checks the certificate and handshake only. This does not change Agent transport.','پایتون ۳.۸ به بالا · پنج تلاش. TLS فقط گواهی و مذاکره را می‌سنجد. روش ارتباط Agent تغییر نمی‌کند.'))
+  protocol.onchange=()=>{output.value=panelProbe(protocol.value)}
+  add(diagnostics,'small',t('TCP Mux and QUIC have no test listener.','برای TCP Mux و QUIC سرویس تست در دسترس نیست.'))
  }
  let timer
  function display(data){

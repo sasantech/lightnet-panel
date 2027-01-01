@@ -34,6 +34,13 @@ def api(op,expected=200,**body):
 
 api('login',username='admin',password=Path('/tmp/test-password').read_text())
 assert os.geteuid()==0 and Path('/run/lightnet-test-only').is_file()
+script=api('state')['data']['agentProbe']
+assert client.get(base+'/agent/check-wss',timeout=3).status_code==400
+for mode in ('tls','https','wss'):
+    result=subprocess.run([sys.executable,'-',base+'/agent/check',mode],input=script,
+                          capture_output=True,text=True,timeout=25)
+    print(result.stdout,flush=True)
+    assert result.returncode==0 and 'success=5/5' in result.stdout,result.stderr
 listener=socket.socket(socket.AF_UNIX)
 listener.bind('/run/lightnet-agent-tunnels.sock')
 listener.listen()
